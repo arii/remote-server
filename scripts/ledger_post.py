@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
-"""Submit an entry to the Agent Ledger Google Form."""
+"""Submit an entry to the Agent Ledger.
 
+Prefers a direct Drive-authenticated Sheet append when a token file is
+available (GOOGLE_TOKEN_FILE, defaulting to the reader's token path) and
+falls back to the public Google Form otherwise. Standard library only.
+"""
+
+import datetime
+import json
+import os
 import sys
 import urllib.parse
 import urllib.request
@@ -9,6 +17,18 @@ FORM_RESPONSE_URL = (
     "https://docs.google.com/forms/d/e/"
     "1FAIpQLSeYyysgPaLfgYTUWb7uDGlnqppQgkZXuT2WINzhzOxzy7FxNQ/formResponse"
 )
+
+DEFAULT_SHEET_ID = "1UGejaFVAPUhNaJS34pBFgfp5m2Lz_n4DkD64EMFzm0U"
+DEFAULT_TOKEN_PATH = "/srv/remote-server/gdocs-access/token.json"
+DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token"
+SPREADSHEET_GET_URL = (
+    "https://sheets.googleapis.com/v4/spreadsheets/{}?fields=sheets.properties.title"
+)
+APPEND_URL = (
+    "https://sheets.googleapis.com/v4/spreadsheets/{}/values/{}:append"
+    "?valueInputOption=USER_ENTERED"
+)
+TIMEOUT_SECONDS = 30
 
 CONFIRMATION = "recorded"  # "Your response has been recorded."
 
@@ -41,7 +61,91 @@ def post_claim_row(issue_url: str, run_id: str) -> int:
     )
 
 
+def token_file() -> str:
+    return os.environ.get("GOOGLE_TOKEN_FILE", DEFAULT_TOKEN_PATH)
+
+
+def sheet_id() -> str:
+    return os.environ.get("AGENT_LEDGER_SHEET_ID", DEFAULT_SHEET_ID)
+
+
+def access_token(token_path: str) -> str:
+    """Mint a fresh access token from the refresh token in an authorized-user file."""
+    with open(token_path) as handle:
+        info = json.load(handle)
+    body = urllib.parse.urlencode(
+        {
+            "client_id": info["client_id"],
+            "client_secret": info["client_secret"],
+            "refresh_token": info["refresh_token"],
+            "grant_type": "refresh_token",
+        }
+    ).encode()
+    request = urllib.request.Request(
+        info.get("token_uri") or DEFAULT_TOKEN_URI, data=body, method="POST"
+    )
+    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+        token = json.load(response).get("access_token")
+    if not token:
+        raise RuntimeError("token refresh returned no access_token")
+    return token
+
+
+def first_sheet_title(sheet: str, token: str) -> str:
+    """Title of the first visible sheet tab, for the append range."""
+    request = urllib.request.Request(
+        SPREADSHEET_GET_URL.format(urllib.parse.quote(sheet, safe="")),
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+        sheets = json.load(response).get("sheets", [])
+    if not sheets:
+        raise RuntimeError("spreadsheet returned no sheets")
+    return sheets[0]["properties"]["title"]
+
+
+def append_entry_direct(
+    agent: str,
+    note: str,
+    status: str = "Act",
+    link: str = "",
+    sheet: str | None = None,
+    token_path: str | None = None,
+) -> int:
+    """Append one row straight to the Sheet; returns updated cell count."""
+    token = access_token(token_path or token_file())
+    sheet = sheet or sheet_id()
+    title = first_sheet_title(sheet, token)
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    row = [stamp, "", agent, note, status, link]
+    request = urllib.request.Request(
+        APPEND_URL.format(
+            urllib.parse.quote(sheet, safe=""), urllib.parse.quote(title, safe="")
+        ),
+        data=json.dumps({"values": [row]}).encode("utf-8"),
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+        updates = json.load(response).get("updates", {})
+    if not updates.get("updatedCells"):
+        raise RuntimeError("sheet append reported no updated cells")
+    return updates["updatedCells"]
+
+
 def post_entry(agent: str, note: str, status: str = "Act", link: str = "") -> int:
+    if os.path.exists(token_file()):
+        try:
+            append_entry_direct(agent, note, status=status, link=link)
+            return 200
+        except Exception as error:
+            print(
+                f"direct sheet append failed ({error}); falling back to Form",
+                file=sys.stderr,
+            )
     payload = {
         ENTRY_MAP["agent"]: agent,
         ENTRY_MAP["note"]: note,
