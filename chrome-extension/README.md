@@ -75,7 +75,7 @@ Model inference runs on-device by default via Chrome's built-in Gemini Nano APIs
 ![Hybrid inference flow: every prompt prefers on-device Gemini Nano and falls back to Firebase AI Logic cloud Gemini only when on-device is unavailable](docs/hybrid-flow-diagram.png)
 
 - Setup: copy `extension/lib/firebase-config.example.js` to `extension/lib/firebase-config.js` (gitignored), fill in your own Firebase project's web config, then `npm run build` (this also bundles the vendored Firebase SDK). Full setup steps: `extension/lib/firebase-config.example.js`.
-- Firebase AI Logic requires App Check; it is initialized from the same config. For local development use an App Check debug token from your own Firebase project, kept on your machine only and never committed.
+- App Check is not active in the current build. `lib/hybrid-session.js` calls `initializeAppCheck` without a `provider`, which the Firebase SDK rejects, so the call fails, the failure is logged, and the AI Model tab reports it (`appCheckActive` is false). The cloud fallback therefore runs without App Check attestation, which only works while your Firebase project does not enforce App Check for AI Logic. Wiring App Check (the Firebase web debug-token flow, with a token from your own project kept on your machine and never committed) is not done and has not been verified against this build. On-device inference does not call the cloud API and is unaffected.
 - Whenever this config is active the AI Model tab shows a "Hybrid mode active" line, so it is explicit that prompts may use cloud inference. Without the config file the extension behaves exactly as before: built-in APIs only, no keys, no cloud calls.
 
 ---
