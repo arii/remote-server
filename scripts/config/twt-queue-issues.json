@@ -246,5 +246,54 @@
     "created_at": "2026-11-19T10:21:07Z",
     "group": "filed-followups",
     "skip_reason": "Explicit hold: non-remote-server pipeline generalization/design"
+  },
+  {
+    "repo": "arii/remote-server",
+    "number": 1827,
+    "title": "Cut unit tests from CI gates: only functional integration tests block, and stop requiring tests per change",
+    "created_at": "2026-11-27T18:47:48Z",
+    "group": "proof-dispatch"
+  },
+  {
+    "repo": "arii/remote-server",
+    "number": 1814,
+    "title": "Single-source deep-agent run receipts in DEEP_AGENT_STATE_DIR/ledger.jsonl and remove per-job EVAL_LEDGER override",
+    "created_at": "2026-11-27T10:28:20Z",
+    "group": "proof-dispatch"
+  },
+  {
+    "repo": "arii/boomtick",
+    "number": 1489,
+    "title": "Cut unit tests from CI gates: only functional integration tests block, and stop requiring tests per change",
+    "created_at": "2026-11-27T18:48:12Z",
+    "group": "proof-dispatch"
+  },
+  {
+    "repo": "arii/portfolio",
+    "number": 467,
+    "title": "Cut unit tests from CI gates: only functional integration tests block, and stop requiring tests per change",
+    "created_at": "2026-11-27T18:50:54Z",
+    "group": "proof-dispatch"
+  },
+  {
+    "repo": "arii/tech-dancer",
+    "number": 4950,
+    "title": "Cut unit tests from CI gates: only functional integration tests block, and stop requiring tests per change",
+    "created_at": "2026-11-27T18:51:04Z",
+    "group": "proof-dispatch"
+  },
+  {
+    "repo": "arii/hrm",
+    "number": 9946,
+    "title": "Cut unit tests from CI gates: only functional integration tests block, and stop requiring tests per change",
+    "created_at": "2026-11-27T18:51:25Z",
+    "group": "proof-dispatch"
+  },
+  {
+    "repo": "arii/sf-promises",
+    "number": 126,
+    "title": "Cut unit tests from CI gates: only functional integration tests block, and stop requiring tests per change",
+    "created_at": "2026-11-27T18:51:57Z",
+    "group": "proof-dispatch"
   }
 ]

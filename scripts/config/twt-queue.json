@@ -6,7 +6,11 @@
   "pipeline_checkout": "/srv/remote-server",
   "repo_paths": {
     "arii/remote-server": "/srv/remote-server",
-    "arii/boomtick": "/srv/repos/boomtick"
+    "arii/boomtick": "/srv/repos/boomtick",
+    "arii/portfolio": "/srv/repos/portfolio",
+    "arii/tech-dancer": "/srv/repos/tech-dancer",
+    "arii/hrm": "/srv/repos/hrm",
+    "arii/sf-promises": "/srv/repos/sf-promises"
   },
   "discover_repos": [
     "arii/remote-server",
