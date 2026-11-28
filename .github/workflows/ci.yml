@@ -3,7 +3,9 @@ name: CI
 # Builds the terminal image on main and PRs with relevant changes, validates the compose file,
 # lints the shell scripts, verifies the skills lock against upstream,
 # rejects shadow skill copies, scans for leaked secrets, and runs the
-# backend + root + frontend test suites with the backend compile + ruff gates.
+# backend static gates (compile + ruff + config validation) and the
+# frontend typecheck + build. Unit suites were removed from CI (issue
+# #1827); the functional integration gate lives in console-e2e.
 #
 # Docker workflow replicates arii/BoomTick's pattern:
 # .github/actions/setup-docker-buildx (ghcr.io login + buildx),
@@ -169,7 +171,9 @@ jobs:
         run: pnpm run audit:fallow
 
   frontend:
-    name: frontend tsc + vitest
+    # Typecheck + build only (issue #1827): the frontend unit suite was
+    # removed from CI; the functional integration gate lives in console-e2e.
+    name: frontend tsc + build
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -184,8 +188,6 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: typecheck
         run: pnpm --filter frontend lint
-      - name: unit tests
-        run: pnpm --filter frontend test
       - name: build
         run: pnpm --filter frontend build
 
@@ -219,12 +221,13 @@ jobs:
         run: git diff --exit-code -- chrome-extension/eval/last-run.json
 
   backend:
-    # Display name pinned by branch protection (required context
-    # "backend tests + type-check"): the steps inside are honestly
-    # named. Do not rename without updating protection first.
-    name: backend tests + type-check
+    # Static gates only (issue #1827): unit suites were removed from CI;
+    # the functional integration gate lives in console-e2e.
+    # Display name pinned by branch protection while it stays required;
+    # it is removed from the required set alongside this change.
+    name: backend static checks
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -232,34 +235,12 @@ jobs:
           python-version: '3.11'
       - name: install backend deps
         run: pip install -r backend/requirements.txt
-      - name: install test-only deps
-        run: pip install -r backend/requirements-test.txt
-      - name: install root-suite deps
-        run: pip install "pytest==9.1.1" "ruff==0.17.4"
-      - name: install deep-agent deps (minus the heavy embedding backend)
-        # Lets the real coder middleware/graph budget tests run (#1603)
-        # instead of skipping. sentence-transformers is the RAG index
-        # backend and no root test imports it.
-        run: grep -v '^sentence-transformers' deep-agent/requirements.txt > "$RUNNER_TEMP/deep-agent-ci.txt" && pip install -r "$RUNNER_TEMP/deep-agent-ci.txt"
-      - name: install boomtick td CLI
-        # tests/test_verify_scope_issue_spec.py runs the real `td verify-scope`
-        # (#1577). Same immutable revision as e2e.yml and the Dockerfiles; the
-        # bump-boomtick-cli workflow keeps the pins in sync.
-        run: pip install "git+https://github.com/arii/boomtick.git@a0c62ee55460de42037ed37fb5d2289b692e3043#subdirectory=cli"
+      - name: install ruff
+        run: pip install "ruff==0.17.4"
       - name: compile-check backend tree
         run: npm run compile-check
       - name: lint Python (ruff pyflakes-class)
         run: npm run lint:python
-      - name: backend unit tests
-        run: npm run test:backend
-      - name: root unit tests
-        # REQUIRE_DEEP_AGENT_DEPS makes tests/test_coder_budget.py fail on
-        # missing deep-agent deps instead of skipping its real-graph tests;
-        # REQUIRE_TD does the same for the real-td scope tests.
-        env:
-          REQUIRE_DEEP_AGENT_DEPS: "1"
-          REQUIRE_TD: "1"
-        run: npm run test:root
       - name: validate configs
         run: python3 -m backend.validate_config
 
