@@ -1,1 +1,0 @@
-{"tool":"agent.submit_pr","session":"/srv/remote-server/.worktrees/fix-1800-router","ok":false,"ms":1,"ts":"2026-11-28T20:04:35.591Z","detail":"missing mandatory tool receipts (usedRag=false, usedScope=true). Run td init (or init-and-rag) or repo read-agent-context first, then td verify-scope and td audit-worktree."}
