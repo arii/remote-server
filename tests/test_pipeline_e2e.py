@@ -665,7 +665,9 @@ class QueueWorkerGateEnv(unittest.TestCase):
     def load_runner(self):
         import importlib.util
 
-        path = Path(__file__).resolve().parent.parent / "scripts" / "queue_runner.py"
+        from backend.shared.cli import repo_root
+
+        path = Path(repo_root()) / "scripts" / "queue_runner.py"
         spec = importlib.util.spec_from_file_location("queue_runner_under_test", path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
