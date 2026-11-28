@@ -1256,6 +1256,52 @@ def archive_retry_worktree(config, root, archive):
         )
 
 
+def reconcile_completed(config, root, status):
+    """Drop completed entries whose issue is open without a success.
+
+    A failed (or missing) run must never complete an issue: the bulk-close
+    wave and BLOCKED/LIMITED dispatches both left open issues in
+    ``completed``, hiding them from discovery ("IDLE" with ready work
+    open). Exit-0 runs stay completed, and closed issues stay completed.
+    Returns the dropped keys.
+    """
+    gh = config.get("gh_command", ["gh"])
+    dropped = []
+    for key in list(status.get("completed", [])):
+        try:
+            repo, number = key.rsplit("#", 1)
+            number = str(int(number))
+        except ValueError:
+            continue
+        try:
+            fresh = json.loads(
+                subprocess.check_output(
+                    gh + ["api", f"repos/{repo}/issues/{number}"],
+                    text=True,
+                    timeout=30,
+                )
+            )
+        except Exception:
+            continue
+        if fresh.get("state") != "open":
+            continue
+        name = repo.replace("/", "_") + "-" + number
+        try:
+            ok = read_json(root / name / "summary.json").get("exit_code") == 0
+        except (OSError, ValueError):
+            ok = False
+        if not ok:
+            status["completed"] = [i for i in status["completed"] if i != key]
+            status.get("skipped", {}).pop(key, None)
+            dropped.append(key)
+    if dropped:
+        print(
+            "RECONCILE dropped unverified completions: " + ", ".join(sorted(dropped)),
+            flush=True,
+        )
+    return dropped
+
+
 def finish_retry(root, status_path, status, config):
     intent = status.get("retry_intent")
     if not intent:
@@ -1438,6 +1484,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
             write_json(status_path, status)
             return 2
         finish_retry(root, status_path, status, config)
+        reconcile_completed(config, root, status)
+        write_json(status_path, status)
         ledger = QueueLedger(config, status, status_path)
         ledger.boundary(merges=True)
         if status.get("current"):
@@ -1728,9 +1776,12 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                     write_json(status_path, status)
                     ledger.result(key, None)
                     return 2
-                status["completed"].append(key)
                 status.update(last=summary, current=None)
                 if summary["exit_code"] == 0:
+                    # Only successful runs complete: failed runs stay
+                    # discoverable so a later tick (or --retry) picks the
+                    # issue up again instead of losing it.
+                    status["completed"].append(key)
                     # Failed runs keep their tree as evidence for --retry.
                     prune_landed_worktrees(config)
                 failures = status.setdefault("tier_failures", {})
