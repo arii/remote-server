@@ -65,6 +65,26 @@ describe('queue row (issue #853)', () => {
     );
     expect(withGates).toContain('repair worker is busy');
   });
+
+  it('hides dispatch on gate-blocked rows but keeps unchecked rows dispatchable', () => {
+    const blocked = renderToStaticMarkup(
+      <QueueRow
+        item={mkItem()}
+        gates={['needs human review']}
+        ready={false}
+        onDispatch={noop}
+        onCancel={noop}
+        onGates={noop}
+      />,
+    );
+    expect(blocked).toContain('data-testid="queue-blocked-remote-server-853"');
+    expect(blocked).not.toContain('data-testid="queue-dispatch"');
+    expect(blocked).toContain('>Blocked<');
+    const unchecked = renderToStaticMarkup(
+      <QueueRow item={mkItem()} gates={null} ready={null} onDispatch={noop} onCancel={noop} onGates={noop} />,
+    );
+    expect(unchecked).toContain('data-testid="queue-dispatch"');
+  });
 });
 
 describe('queue repo group (issue #853)', () => {

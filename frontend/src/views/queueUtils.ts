@@ -37,18 +37,40 @@ export function queueListActive(items: DispatchItem[]): boolean {
   return items.some((i) => i.state === 'queued' || i.state === 'running');
 }
 
-// Next dispatchable item in a group: the first queued row. null
-// when the group has nothing to dispatch (per-repo taps disable).
-export function nextDispatchable(group: DispatchRepoGroup): DispatchItem | null {
-  return group.items.find((i) => i.state === 'queued') ?? null;
+// A row the gates check marked not-ready must not be offered for
+// dispatch anywhere in the console: the row tap, the per-repo tap
+// and Dispatch-all all skip it. Unknown (never checked) rows stay
+// eligible; the server still re-checks live on every start.
+export function gateBlocked(ready: boolean | null | undefined): boolean {
+  return ready === false;
 }
 
-// Cross-group sweep for Dispatch-all: every queued row across
-// every group, in group/item order. Gates stay server-side (each
-// start re-checks live; 409s report per item), so the sweep needs
-// no gate snapshot to be correct.
-export function allQueuedAcrossGroups(groups: DispatchRepoGroup[]): DispatchItem[] {
-  return groups.flatMap((g) => g.items.filter((i) => i.state === 'queued'));
+// Next dispatchable item in a group: the first queued, unblocked row.
+// null when the group has nothing to dispatch (per-repo taps disable).
+export function nextDispatchable(
+  group: DispatchRepoGroup,
+  readyByKey: Record<string, boolean> = {},
+): DispatchItem | null {
+  return (
+    group.items.find(
+      (i) => i.state === 'queued' && !gateBlocked(readyByKey[queueItemKey(i.repo, i.issue)]),
+    ) ?? null
+  );
+}
+
+// Cross-group sweep for Dispatch-all: every queued, unblocked row
+// across every group, in group/item order. Gates stay server-side
+// (each start re-checks live; 409s report per item), so the sweep
+// needs no gate snapshot to be correct.
+export function allQueuedAcrossGroups(
+  groups: DispatchRepoGroup[],
+  readyByKey: Record<string, boolean> = {},
+): DispatchItem[] {
+  return groups.flatMap((g) =>
+    g.items.filter(
+      (i) => i.state === 'queued' && !gateBlocked(readyByKey[queueItemKey(i.repo, i.issue)]),
+    ),
+  );
 }
 
 // Stable key for one queue row, shared by gates/ready state.

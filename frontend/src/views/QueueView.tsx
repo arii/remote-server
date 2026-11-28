@@ -15,6 +15,7 @@ import { isTabVisible, onTabVisible } from './jobsUtils';
 import type { DispatchRepoGroup } from './queueUtils';
 import {
   allQueuedAcrossGroups,
+  gateBlocked,
   groupQueueByRepo,
   nextDispatchable,
   parseIssueNumber,
@@ -112,6 +113,7 @@ export function QueueRow({
   const [confirmingRetry, setConfirmingRetry] = useState(false);
   const [retryMode, setRetryMode] = useState<'fresh' | 'resume'>('fresh');
   const actions = queueRowActions(item.state);
+  const blocked = item.state === 'queued' && gateBlocked(ready);
   const terminal = item.state === 'done' || item.state === 'failed';
   const label = (
     <>
@@ -157,7 +159,7 @@ export function QueueRow({
         </ul>
       )}
       <div className="actions">
-        {actions.dispatch && (
+        {actions.dispatch && !blocked && (
           <button
             type="button"
             data-testid="queue-dispatch"
@@ -311,7 +313,7 @@ export function QueueRepoGroup({
   onGates: (item: DispatchItem) => void;
   onRetry?: (item: DispatchItem, mode: 'fresh' | 'resume') => void;
 }) {
-  const next = nextDispatchable(group);
+  const next = nextDispatchable(group, readyByKey);
   return (
     <section aria-label={`Queue for ${group.repo}`}>
       <h3>{group.repo}</h3>
@@ -572,7 +574,7 @@ export default function QueueView({ repo }: { repo: string }) {
   }
 
   function onDispatchNext(group: DispatchRepoGroup) {
-    const next = nextDispatchable(group);
+    const next = nextDispatchable(group, readyByKey);
     if (next) void guarded(() => onDispatch(next));
   }
 
@@ -620,7 +622,7 @@ export default function QueueView({ repo }: { repo: string }) {
 
   const list = items ?? [];
   const groups = groupQueueByRepo(list);
-  const dispatchable = allQueuedAcrossGroups(groups);
+  const dispatchable = allQueuedAcrossGroups(groups, readyByKey);
   const queuedKeys = new Set(list.map((i) => queueItemKey(i.repo, i.issue)));
 
   return (
