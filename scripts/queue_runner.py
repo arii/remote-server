@@ -898,6 +898,8 @@ def worker(job_dir):
         S5_LOCAL_ONLY="0",
         OLLAMA_STRICT="0",
         S5_BUDGET_STATE=str(directory / "budget.json"),
+        PIPELINE_REQUIRE_CLAIM="1",
+        PIPELINE_REQUIRE_RECEIPTS="1",
     )
     for key in ("CODER_MODEL", "S5_AUDIT_MODEL", "S5_START_MODEL_TIER"):
         os.environ.pop(key, None)
