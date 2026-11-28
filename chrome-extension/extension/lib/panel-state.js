@@ -37,6 +37,15 @@ export function modelPanelView(report) {
   return { phase, allReady, promptReady, showProgress: !allReady, showDownloadButton, summary, ctaText };
 }
 
+// Label of the Auto-Fill button. Saved facts always fill without a model; only
+// long answers use the Prompt model, so "with AI" is claimed only when it is
+// ready. `report` is as for modelPanelView.
+export const AUTOFILL_LABEL_AI = "\u2728 Auto-Fill Active Form with AI";
+export const AUTOFILL_LABEL_FACTS = "\u2728 Auto-Fill Active Form (saved facts)";
+export function autofillButtonLabel(report) {
+  return report?.languageModel === "available" ? AUTOFILL_LABEL_AI : AUTOFILL_LABEL_FACTS;
+}
+
 // Hostname of a regular web page, or "" for anything else. chrome-extension://
 // pages parse with the extension ID as their hostname, so only http(s) counts.
 export function webHostname(url) {

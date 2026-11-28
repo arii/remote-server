@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { modelPanelView, observeView, webHostname } from "../extension/lib/panel-state.js";
+import { autofillButtonLabel, modelPanelView, observeView, webHostname } from "../extension/lib/panel-state.js";
 
 const r = (languageModel, summarizer, writer) => ({ languageModel, summarizer, writer });
 
@@ -66,5 +66,15 @@ describe("observeView", () => {
   });
   it("stop when on", () => {
     expect(observeView({ hostname: "a.com", enabled: true })).toMatchObject({ label: "Stop observing a.com", pressed: true });
+  });
+});
+
+describe("autofillButtonLabel", () => {
+  it("claims AI only when the Prompt model is available", () => {
+    expect(autofillButtonLabel(r("available", "available", "available"))).toMatch(/with AI/);
+    for (const st of ["unavailable", "downloadable", "downloading"]) {
+      expect(autofillButtonLabel(r(st, st, st))).not.toMatch(/AI/);
+    }
+    expect(autofillButtonLabel(null)).not.toMatch(/AI/);
   });
 });

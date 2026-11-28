@@ -21,7 +21,7 @@ import { improvementSummary } from "./lib/improvement-summary.js";
 import { errorInfo as syncErrorInfo, formatSyncFailure } from "./lib/drive-sync.js";
 import { INTERNALS_URL, MODEL_APIS, collapseRepeatedErrors, describeModelError, describeTaskFailure, formatModelError, makeDownloadMonitor, modelProgressState, redactSecrets } from "./lib/model-download.js";
 import { buildTraceEntry } from "./lib/trace.js";
-import { modelPanelView, observeView, webHostname } from "./lib/panel-state.js";
+import { autofillButtonLabel, modelPanelView, observeView, webHostname } from "./lib/panel-state.js";
 import { getPrompt, guidanceChanged, PROMPT_IDS } from "./lib/prompts.js";
 import {
   SUGGESTION_SCHEMA,
@@ -548,8 +548,12 @@ async function checkBuiltInAIStatus() {
 
 // Show only what the current model state needs: progress and download button
 // until everything is ready, prompt tools only once the Prompt model is ready.
+let lastModelReport = null;
 function applyModelView(report) {
+  lastModelReport = report;
   const view = modelPanelView(report);
+  const fillBtn = document.getElementById("btn-autofill-now");
+  if (fillBtn && !fillBtn.disabled) fillBtn.textContent = autofillButtonLabel(report);
   const show = (id, on) => {
     const el = document.getElementById(id);
     if (el) el.style.display = on ? "" : "none";
@@ -1527,7 +1531,7 @@ document.getElementById("btn-autofill-now").addEventListener("click", async () =
   } finally {
     Telemetry.endTask();
     btn.disabled = false;
-    btn.textContent = "✨ Auto-Fill Active Form with AI";
+    btn.textContent = autofillButtonLabel(lastModelReport);
   }
 });
 
