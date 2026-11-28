@@ -1,14 +1,15 @@
 """Direct Sheet append for the Agent Ledger poster (no network; all IO faked)."""
 
 import importlib.util
-import io
 import json
 import os
 import tempfile
 import unittest
 from unittest import mock
 
-_SCRIPT = os.path.join(os.path.dirname(__file__), "..", "scripts", "ledger_post.py")
+from backend.shared.cli import repo_root
+
+_SCRIPT = os.path.join(repo_root(), "scripts", "ledger_post.py")
 _spec = importlib.util.spec_from_file_location("ledger_post_under_test", _SCRIPT)
 ledger_post = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ledger_post)
@@ -151,10 +152,4 @@ class Helpers(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    stream = io.StringIO()
-    runner = unittest.TextTestRunner(stream=stream, verbosity=0)
-    with mock.patch.dict(os.environ, {"GOOGLE_TOKEN_FILE": "/nonexistent/t.json"}):
-        program = runner.run(unittest.defaultTestLoader.loadTestsFromName(__name__))
-    print(stream.getvalue(), end="")
-    if not program.wasSuccessful():
-        raise SystemExit(1)
+    unittest.main()
