@@ -65,5 +65,5 @@ export function observeView({ hostname, enabled } = {}) {
   if (enabled) {
     return { label: `Stop observing ${hostname}`, disabled: false, pressed: true, hint: "What you type here is saved as drafts at form submits and step buttons. Review them in the queue; nothing reaches your vault until you approve." };
   }
-  return { label: `Start observing ${hostname}`, disabled: false, pressed: false, hint: "Record your form edits on this site so you can review them for your vault." };
+  return { label: `Start observing ${hostname}`, disabled: false, pressed: false, hint: "" };
 }

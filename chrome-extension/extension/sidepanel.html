@@ -234,7 +234,7 @@
     <div class="card">
       <div class="card-title">Auto-Fill this page</div>
       <div class="card-desc">
-        Facts are answers you saved in the Vault, such as name, email and phone. Auto-Fill uses them on this page and lists every other suggestion below for you to accept, edit or reject.
+        Fills the facts you saved in the Vault (name, email, phone). Other suggestions are listed below for you to accept, edit or reject.
       </div>
 
       <!-- Active Target Context Indicator in Auto-Fill Tab -->
@@ -260,7 +260,7 @@
     <div class="card">
       <div class="card-title">Fill from a JSON file</div>
       <div class="card-desc">
-        Load an exported .json schema file to populate matching fields via React-safe native setters.
+        Fill matching fields from an exported .json file.
       </div>
 
       <input type="file" id="file-import-input" accept=".json" style="margin-bottom: 8px;" />
@@ -278,7 +278,7 @@
         <span id="vault-count-badge" class="badge badge-available">0 entries</span>
       </div>
       <div class="card-desc">
-        Your transparent, private on-device facts and recurring application answers.
+        Your private facts, stored on this device.
       </div>
 
       <div class="filter-bar">
@@ -331,7 +331,7 @@
     <details class="card" id="vault-onboarding-card">
       <summary class="card-title" id="vault-onboarding-title" style="cursor:pointer;">Add more from my chatbot</summary>
       <div style="font-size:11px; color:#94a3b8; margin-bottom:6px;">
-        Copy this prompt into the chatbot you already use (ChatGPT, Claude, Gemini). It lists what it knows about you as JSON, so you do not have to type everything. Review its reply and delete anything private or wrong before pasting it below.
+        Copy this prompt into a chatbot you already use. Delete anything private or wrong in its JSON reply, then paste it below.
       </div>
       <label id="vault-onboarding-include-row" style="display:none; font-size:11px; margin:6px 0; align-items:center; gap:6px;">
         <input type="checkbox" id="vault-onboarding-include-existing" checked />
@@ -351,16 +351,13 @@
 
   <!-- TAB 5: OBSERVER (PHASE 7) -->
   <main id="tab-observer" class="tab-pane" style="display: none;">
-  <div class="card" id="observer-intro-card">
-    <div class="card-desc obs-u1">Learn from your sources, watch your form edits, then review what was found before using Auto-Fill.</div>
-  </div>
   
   <div class="card" id="observe-card">
     <div class="card-title card-title-step">
       <span class="step-number">1</span>
       <span>Learn from my sources</span>
     </div>
-    <div class="card-desc">Add your website, GitHub, public LinkedIn page or portfolio. Facts found go to the Review &amp; Merge Queue below, never straight to your vault.</div>
+    <div class="card-desc">Add your website, GitHub, LinkedIn or portfolio. Facts go to the queue below, not to your vault.</div>
     <button class="btn btn-secondary obs-u2" id="btn-snapshot-user-facts">👤 Learn from this page</button>
     <div class="obs-u3">
       <input class="obs-u4" type="url" id="source-url-input" placeholder="https://your-site.example" />
@@ -398,7 +395,7 @@
       <span class="step-number">2</span>
       <span>Watch my form edits</span>
     </div>
-    <div class="card-desc">Saves what you typed as drafts when you submit a form or click Next, Continue, Review or Submit on a step. A button click does not prove a form was sent, so every draft waits in the queue below. Nothing reaches your vault until you approve it.</div>
+    <div class="card-desc">Saves what you type as drafts when you submit or click Next. Nothing reaches your vault until you approve it.</div>
     <button class="btn btn-primary obs-u2" id="btn-observe-toggle" aria-pressed="false">Open a website to start observing</button>
     <div id="observe-hint" class="card-desc"></div>
   </div>
@@ -440,16 +437,16 @@
     <div class="obs-u30" id="session-context-summary"></div>
   </div>
   
-  <div class="card" id="improve-card">
-    <div class="card-title">How LocalForm improves</div>
+  <details class="card" id="improve-card">
+    <summary class="card-title" style="cursor:pointer;">How LocalForm improves (details)</summary>
     <div id="improve-loop" class="card-desc"></div>
     <div id="improve-items"></div>
     <div id="improve-next" class="card-desc"></div>
-  </div>
+  </details>
   </main>
 
   <!-- Persistent Observability & Telemetry Footer Drawer -->
-  <div id="obs-drawer" style="border-top:1px solid #1e293b; background:#090d16; font-size:11px; margin:16px -12px -12px -12px; position:sticky; bottom:0; z-index:90;">
+  <div id="obs-drawer" style="border-top:1px solid #1e293b; background:#090d16; font-size:11px; margin:16px -12px -12px -12px;">
     <div id="obs-drawer-toggle" style="display:flex; justify-content:space-between; align-items:center; padding:6px 12px; cursor:pointer; user-select:none;">
       <span style="color:#94a3b8; font-weight:600;">📡 Observability & AI Trace (<span id="obs-log-count">0</span> events)</span>
       <span id="obs-token-pill" style="font-family:monospace; font-size:10px; color:#64748b;">Tokens: 0 / 9216</span>

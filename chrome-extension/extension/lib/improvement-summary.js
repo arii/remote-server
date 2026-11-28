@@ -24,16 +24,16 @@ export const LINK_TARGETS = {
 export const LOOP = [
   {
     kind: "auto",
-    text: "On sites where Observer is on, after a fill LocalForm records per field whether you kept, edited or cleared it (the class only, never the value)."
+    text: "After a fill, it notes whether you kept, edited or cleared each field (never the value)."
   },
   {
     kind: "auto",
-    text: "When you change a field to a different vault entry it learns a field mapping. A new mapping is never used to fill until you confirm it or 3 submissions agree."
+    text: "If you pick a different vault entry for a field, it learns that mapping. It is not used until you confirm it."
   },
-  { kind: "auto", text: "The Observer queues facts it sees you type, as suggestions only." },
+  { kind: "auto", text: "Facts it sees you type are only suggestions." },
   {
     kind: "you",
-    text: "You approve suggested facts, confirm or delete mappings, accept prompt guidance suggestions, and save and run samples. Nothing changes your vault or prompts without your accept."
+    text: "You approve facts, mappings and prompt suggestions. Nothing changes without your accept."
   }
 ];
 
