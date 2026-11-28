@@ -2954,9 +2954,9 @@ def run_coder(
                     and time.monotonic() < deadline
                 ):
                     malformed_escalated = True
-                    meter["malformed_escalations"] = meter.get(
-                        "malformed_escalations", 0
-                    ) + 1
+                    meter["malformed_escalations"] = (
+                        meter.get("malformed_escalations", 0) + 1
+                    )
                     meter["strong_escalations"] = meter.get("strong_escalations", 0) + 1
                     kwargs["model_tier"] = "strong"
                     kwargs["model_override"] = "route:strong"
