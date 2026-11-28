@@ -467,6 +467,7 @@ async function renderImprovement() {
 // ----------------------------------------------------------------------------
 const failedModelDetails = {};
 
+let wasDownloading = false;
 async function checkBuiltInAIStatus() {
   const report = {
     languageModel: "unavailable",
@@ -543,6 +544,12 @@ async function checkBuiltInAIStatus() {
 
   document.getElementById("model-details-box").textContent = JSON.stringify(report, null, 2);
   applyModelView(report);
+  // Diagnostics stay collapsed unless a download is running; the status pills and the button carry the summary.
+  // Open only when a download starts, so a user who collapses it is not overridden on every status check.
+  const progressDetails = document.getElementById("model-progress-details");
+  const downloadingNow = MODEL_APIS.some((api) => report[api.key] === "downloading");
+  if (progressDetails && downloadingNow && !wasDownloading) progressDetails.open = true;
+  wasDownloading = downloadingNow;
   return report;
 }
 
@@ -578,6 +585,8 @@ function renderModelError(key, detail) {
   if (!el) return;
   el.hidden = !detail;
   el.textContent = detail ? formatModelError(detail) : "";
+  const pd = document.getElementById("model-progress-details");
+  if (detail && pd) pd.open = true;
 }
 
 function renderModelProgress(key, { state, pct, label }, errorText = "") {
@@ -2319,8 +2328,7 @@ function currentVaultPrompt() {
 function renderVaultOnboarding(vault) {
   const card = document.getElementById("vault-onboarding-card");
   onboardingVault = vault;
-  // Open only when the vault is empty; never force it closed on later renders.
-  if (vault.length === 0) card.open = true;
+  // Optional import setup stays collapsed; the title says what it is.
   document.getElementById("vault-onboarding-title").textContent = vault.length === 0 ? "New here? Start from your AI chatbot" : "Add more from my chatbot";
   document.getElementById("vault-onboarding-include-row").style.display = vault.length === 0 ? "none" : "flex";
   document.getElementById("vault-onboarding-prompt").value = currentVaultPrompt();

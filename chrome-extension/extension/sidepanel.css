@@ -616,3 +616,7 @@ html{scroll-padding-bottom:56px}
 .review-confirm{background:#334155;color:#e2e8f0}
 
 .review-result{font-weight:600;color:#e2e8f0}
+
+#vault-onboarding-card > summary::before { content: "\25B8  "; }
+#vault-onboarding-card[open] > summary::before { content: "\25BE  "; }
+#vault-onboarding-card > summary { display: block; }
