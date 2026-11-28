@@ -1256,6 +1256,36 @@ def archive_retry_worktree(config, root, archive):
         )
 
 
+def archive_failed_leftover(root, name, key):
+    """Archive a leftover job dir from a recorded failed run.
+
+    Returns the archive name when the directory held a summary with a
+    nonzero exit code (safe to redispatch: evidence is preserved under
+    archive/), else None (ambiguous: keep the halt).
+    """
+    directory = root / name
+    summary_path = directory / "summary.json"
+    try:
+        recorded = read_json(summary_path) if summary_path.is_file() else {}
+    except ValueError:
+        recorded = {}
+    if not (
+        isinstance(recorded, dict)
+        and isinstance(recorded.get("exit_code"), int)
+        and recorded["exit_code"] != 0
+    ):
+        return None
+    archive_root = root / "archive"
+    archive_root.mkdir(mode=0o700, exist_ok=True)
+    archived = archive_root / f"{name}-{time.time_ns()}"
+    directory.rename(archived)
+    print(
+        f"ARCHIVE {key} failed run preserved at {archived.name}; redispatching",
+        flush=True,
+    )
+    return archived.name
+
+
 def reconcile_completed(config, root, status):
     """Drop completed entries whose issue is open without a success.
 
@@ -1660,13 +1690,14 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                 name = issue["repo"].replace("/", "_") + "-" + str(issue["number"])
                 directory = root / name
                 if directory.exists():
-                    status.update(
-                        halted=True,
-                        reason="unfinished issue directory requires inspection",
-                        current=key,
-                    )
-                    write_json(status_path, status)
-                    return 2
+                    if archive_failed_leftover(root, name, key) is None:
+                        status.update(
+                            halted=True,
+                            reason="unfinished issue directory requires inspection",
+                            current=key,
+                        )
+                        write_json(status_path, status)
+                        return 2
                 try:
                     remaining_cap = checked_cap(
                         cap - status.get("retry_spend", {}).get(key, 0)
