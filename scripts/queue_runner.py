@@ -1703,7 +1703,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                 try:
                     from backend.shared import task_router
 
-                    routing = task_router.route_issue(fresh, remaining_cap)
+                    routing = task_router.route_issue(fresh)
                     if routing["tier"] == "strong" and tier != "strong":
                         tier = "strong"
                         tier_reason = f"{tier_reason}+{routing['tier_rule']}"

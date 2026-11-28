@@ -561,7 +561,7 @@ Every decision is logged to the run ledger as a `routing-decision` event row
 auditing and a learned router.
 
 Standalone check: `python3 -m backend.shared.task_router --issue-file
-<job-or-issue.json> --cap-usd 1.0` prints the decision JSON.
+<job-or-issue.json>` prints the decision JSON.
 
 Spend: strong attempts use the same per-issue cap (`NEBIUS_SPEND_CAP_USD` is set
 from the remaining issue budget) and the same `install_budget_guard`; there is
