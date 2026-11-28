@@ -3,9 +3,9 @@
 Peer side: `origin/main` @ `466c6d6`.
 Agent side: `origin/arii/muse-set-up` @ `ec63d35`.
 Code refs below are symbol anchors (file + function/route
-name), never line numbers — they survive line shifts.
-`backend/tests/test_doc_anchors.py` fails when a cited
-backend/ or deep-agent/ symbol disappears.
+name), never line numbers — they survive line shifts. Anchor
+accuracy is by convention (the doc-anchor unit test was removed
+with the unit suites, issue #1827); update refs when renaming.
 New contract only — no Pi/legacy endorsement.
 
 Agent contract source of truth:

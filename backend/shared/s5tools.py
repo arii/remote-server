@@ -67,10 +67,8 @@ REPO_CHECK_PREFIXES = {
 }
 CHECK_TIMEOUT = 300
 CHECK_OUTPUT_LIMIT = 4000
-TEST_FILE_RE = re.compile(r"^(?:backend/)?tests/test_[A-Za-z0-9_]+\.py$")
-UNITTEST_MODULE_RE = re.compile(
-    r"(?:backend\.)?tests\.test_[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*"
-)
+TEST_FILE_RE = re.compile(r"^tests/test_[A-Za-z0-9_]+\.py$")
+UNITTEST_MODULE_RE = re.compile(r"tests\.test_[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*")
 UNITTEST_PREFIX = ("python3", "-m", "unittest")
 TEST_COMMANDS = (
     ("pytest",),
@@ -326,8 +324,8 @@ def allowed_commands_text(repo=None):
     """Human list of the allowlisted command heads (tool prompts)."""
     return ", ".join(" ".join(p) for p in check_prefixes(repo)) + (
         ", pnpm install --frozen-lockfile"
-        ", python3 -m unittest [backend.]tests.test_<module>"
-        ", PYTHONPATH=./deep-agent python3 -m unittest [backend.]tests.test_<module>"
+        ", python3 -m unittest tests.test_<module>"
+        ", PYTHONPATH=./deep-agent python3 -m unittest tests.test_<module>"
     )
 
 
@@ -346,15 +344,17 @@ def verification_guidance(repo=None):
         )
     return (
         "Verification policy for run_check (overrides commands suggested in the issue):\n"
-        f"Allowed command heads: {heads}; python3 [backend/]tests/test_NAME.py; "
-        "python3 -m unittest [backend.]tests.test_NAME[.<TestCase>[.<test_method>]] "
-        "(optionally prefixed with PYTHONPATH=./deep-agent).\n"
+        f"Allowed command heads: {heads}; python3 tests/test_NAME.py; "
+        "python3 -m unittest tests.test_NAME[.<TestCase>[.<test_method>]] "
+        "(optionally prefixed with PYTHONPATH=./deep-agent); "
+        "python3 -m pytest tests/test_pipeline_e2e.py for the integration remainder.\n"
         "Replace NAME with an existing test module; read the repository's tests first. "
-        "For Python changes prefer targeted python3 -m unittest "
-        "[backend.]tests.test_NAME or python3 -m pytest with existing test paths. "
+        "Unit suites were removed from CI (issue #1827): verify Python changes "
+        "through the integration suite (console-e2e) plus targeted runs of the "
+        "remaining tests, never by adding new unit tests. "
         "Run one command per call, without shell operators. "
         f"{extra}"
-        "Do not use npm run test:backend, arbitrary npm scripts, or dependency installs. "
+        "Do not use arbitrary npm scripts or dependency installs. "
         "Git inspection alone does not verify an implementation."
     )
 

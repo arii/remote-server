@@ -6,17 +6,15 @@ module may climb from __file__ to the repo root, except the canonical
 places that own those jobs:
 
 - backend/shared/cli.py::bootstrap() — adds deep-agent/ for its flat
-  sibling modules (coder.py is Issue-7 frozen) + pinned by
-  tests/test_cli.py::TestBootstrap.
+  sibling modules.
 - backend/shared/cli.py::repo_root() — the one checkout-root derivation
   (#540 per-checkout hermeticity: .env, chroma_db).
 - backend/shared/cli.py::deep_agent_dir() — the deep-agent/ source dir
   (run-ledger default state dir, bootstrap target), same location rule.
 - backend/api/routers/chat.py::_repo_root() — spawn paths for the
   deep_chat child (env-overridable via DEEP_AGENT_DIR).
-- tests/test_deep_agent_paths.py::derived_root() — the test oracle that
-  independently re-derives the root to pin repo_root() (a copy here is
-  the point of the test).
+(Root-derivation test oracles were removed with the unit suites,
+issue #1827; repo_root() is now pinned by convention.)
 
 Everywhere else: entry points declare the search path (Dockerfile ENV
 PYTHONPATH, package.json test scripts, compose env), tests run from the
@@ -47,7 +45,6 @@ ALLOW_ROOT_CLIMB = {
     ("backend/shared/cli.py", "repo_root"),
     ("backend/shared/cli.py", "deep_agent_dir"),
     ("backend/api/routers/chat.py", "_repo_root"),
-    ("tests/test_deep_agent_paths.py", "derived_root"),
 }
 
 

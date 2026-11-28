@@ -4,9 +4,8 @@
 # context, job runs) against a live backend + built SPA with
 # stubbed gh/docker — no models, no daemons, no side effects.
 #
-# Deliberately NON-REQUIRED until three consecutive green runs
-# prove it stable; only then make it a required context. (No
-# branch-protection change ships with this workflow.)
+# Required context (issue #1827): the sole blocking gate. Unit suites
+# were removed from CI; branch protection requires only this check.
 name: console-e2e
 
 on:
@@ -14,6 +13,9 @@ on:
     paths:
       - 'frontend/**'
       - 'backend/**'
+      - 'deep-agent/**'
+      - 'scripts/**'
+      - 'chrome-extension/**'
       - 'tests/e2e/**'
       - '.github/workflows/e2e.yml'
       - 'package.json'
@@ -31,7 +33,7 @@ concurrency:
 
 jobs:
   e2e:
-    name: console E2E smoke (non-required)
+    name: console E2E
     runs-on: ubuntu-latest
     timeout-minutes: 25
     # td shells to the Actions API (workflow runs) and Checks API
