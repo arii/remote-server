@@ -9,6 +9,7 @@ test skips when no td binary is on PATH.
 import json
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -656,6 +657,88 @@ class TestClaimAndReceiptGates(unittest.TestCase):
         ):
             result = pipe.run()
         self.assertEqual(result["status"], pipeline_mod.APPROVED)
+
+
+class QueueWorkerGateEnv(unittest.TestCase):
+    """Dispatched queue runs must enable the pipeline claim and receipt gates."""
+
+    def load_runner(self):
+        import importlib.util
+
+        from backend.shared.cli import repo_root
+
+        path = Path(repo_root()) / "scripts" / "queue_runner.py"
+        spec = importlib.util.spec_from_file_location("queue_runner_under_test", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_worker_exports_claim_and_receipt_gates(self):
+        runner = self.load_runner()
+        seen = {}
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root) / "job"
+            directory.mkdir()
+            runner.write_json(
+                directory / "job.json",
+                {
+                    "issue": {
+                        "repo": "owner/repo",
+                        "number": 7,
+                        "title": "t",
+                        "body": "",
+                    },
+                    "cap_usd": 0.5,
+                    "checkout": str(root),
+                    "environment": {},
+                    "model_tier": "default",
+                    "tier_reason": "default",
+                },
+            )
+            cli = mock.Mock()
+            original = os.getcwd()
+
+            def capture(argv):
+                seen.update(
+                    {
+                        "claim": os.environ.get("PIPELINE_REQUIRE_CLAIM"),
+                        "receipts": os.environ.get("PIPELINE_REQUIRE_RECEIPTS"),
+                    }
+                )
+                return 0
+
+            cli.main.side_effect = capture
+            with (
+                mock.patch.dict(os.environ, {}, clear=False),
+                mock.patch.object(runner, "install_budget_guard"),
+                mock.patch.object(runner, "refresh_spend", return_value=0.0),
+                mock.patch.object(
+                    runner, "coverage", return_value={"reconciled": True}
+                ),
+                mock.patch.dict(sys.modules, {"pipeline": mock.MagicMock()}),
+                mock.patch.object(
+                    sys.modules["backend.shared"], "cli", cli, create=True
+                ),
+                mock.patch.object(
+                    sys.modules["backend.shared"],
+                    "runs",
+                    mock.MagicMock(),
+                    create=True,
+                ),
+                mock.patch.object(
+                    sys.modules["backend.shared"],
+                    "task_router",
+                    mock.MagicMock(),
+                    create=True,
+                ),
+            ):
+                try:
+                    runner.worker(directory)
+                finally:
+                    os.chdir(original)
+        self.assertEqual(
+            seen, {"claim": "1", "receipts": "1"}, f"worker env gates missing: {seen}"
+        )
 
 
 class TestRealTdSmoke(unittest.TestCase):
