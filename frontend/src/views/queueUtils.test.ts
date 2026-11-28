@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DispatchItem } from '../apiTypes';
 import {
   allQueuedAcrossGroups,
+  gateBlocked,
   groupQueueByRepo,
   nextDispatchable,
   queueItemKey,
@@ -50,6 +51,29 @@ describe('nextDispatchable (issue #853)', () => {
     ).toMatchObject({ issue: 7 });
     expect(nextDispatchable({ repo: 'r', items: [mkItem({ state: 'done' })] })).toBeNull();
   });
+
+  it('skips gate-blocked rows but keeps unchecked ones eligible', () => {
+    const group = {
+      repo: 'r',
+      items: [
+        mkItem({ repo: 'r', issue: 1 }),
+        mkItem({ repo: 'r', issue: 2 }),
+        mkItem({ repo: 'r', issue: 3 }),
+      ],
+    };
+    expect(nextDispatchable(group, { 'r#1': false })).toMatchObject({ issue: 2 });
+    expect(nextDispatchable(group, { 'r#1': false, 'r#2': false, 'r#3': false })).toBeNull();
+    expect(nextDispatchable(group)).toMatchObject({ issue: 1 });
+  });
+});
+
+describe('gateBlocked', () => {
+  it('treats only an explicit false as blocked', () => {
+    expect(gateBlocked(false)).toBe(true);
+    expect(gateBlocked(true)).toBe(false);
+    expect(gateBlocked(null)).toBe(false);
+    expect(gateBlocked(undefined)).toBe(false);
+  });
 });
 
 describe('queueRowMeta (issue #853)', () => {
@@ -97,6 +121,13 @@ describe('cross-group dispatch sweep (issue #882)', () => {
     const groups = groupQueueByRepo([mkItem({ state: 'running' }), mkItem({ state: 'done' })]);
     expect(allQueuedAcrossGroups(groups)).toEqual([]);
     expect(allQueuedAcrossGroups([])).toEqual([]);
+  });
+
+  it('excludes gate-blocked rows from the dispatch-all sweep', () => {
+    const groups = groupQueueByRepo([mkItem({ issue: 1 }), mkItem({ issue: 2 })]);
+    expect(
+      allQueuedAcrossGroups(groups, { 'remote-server#1': false }).map((i) => i.issue),
+    ).toEqual([2]);
   });
 
   it('keys rows stably for gates state', () => {
