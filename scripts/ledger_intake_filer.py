@@ -89,6 +89,23 @@ def dedup_key(row):
     return source[:16]
 
 
+INLINE_FIELD_RE = re.compile(r",[ \t]+(Problem|Done when|Out of scope):[ \t]*")
+
+
+def normalize_note(note):
+    """Split inline fields of single-line agent notes onto their own lines.
+
+    Agents submit one-line notes ("..., Problem: x, Done when: y"); the
+    hook's line-anchored parser ignores those rows entirely. Splitting
+    lets the same validation apply. Multi-line notes pass through
+    untouched.
+    """
+    text = note or ""
+    if "\n" not in text.strip() and INLINE_FIELD_RE.search(text):
+        return INLINE_FIELD_RE.sub(r"\n\1: ", text)
+    return text
+
+
 def task_fields(note):
     fields = {"Problem": "", "Done when": "", "Out of scope": ""}
     current = None
@@ -104,6 +121,7 @@ def task_fields(note):
 
 def task_record(note):
     """Short repo name (owner prefix accepted but stripped), like the hook."""
+    note = normalize_note(note)
     match = ISSUE_PREFIX.match(note or "")
     if not match:
         return {"title": "", "repo": "", "problem": "", "scope": "", "done_when": ""}
@@ -296,7 +314,11 @@ def issue_body(row, key, row_number, missing):
         "Item / Note: " + row["note"],
         "Status: " + row["status"],
         "Link: " + row["link"],
+        "",
     ]
+    for name in ("Problem", "Done when", "Out of scope"):
+        value = task_fields(normalize_note(row["note"])).get(name) or "(not specified)"
+        lines += ["## " + name, "", "```text", value, "```", ""]
     return "\n".join(lines)
 
 
@@ -462,16 +484,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--sheet-id",
-        default=os.environ.get(
-            "AGENT_LEDGER_SHEET_ID", "1UGejaFVAPUhNaJS34pBFgfp5m2Lz_n4DkEMFzm0U"
-        ),
+        default=os.environ.get("AGENT_LEDGER_SHEET_ID"),
     )
-    parser.add_argument(
-        "--token-file",
-        default=os.environ.get(
-            "GOOGLE_TOKEN_FILE", "/srv/remote-server/gdocs-access/token.json"
-        ),
-    )
+    parser.add_argument("--token-file", default=os.environ.get("GOOGLE_TOKEN_FILE"))
     parser.add_argument(
         "--state-file",
         default=os.environ.get(
@@ -501,16 +516,18 @@ def main(argv=None):
         state = load_state(args.state_file)
         reader = _reader()
         poster = _poster()
-        rows = reader.read_ledger(args.sheet_id, args.token_file)
+        sheet = args.sheet_id or reader.DEFAULT_SHEET_ID
+        token_path = args.token_file or reader.DEFAULT_TOKEN_PATH
+        rows = reader.read_ledger(sheet, token_path)
         headers = list(rows[0].keys()) if rows else []
-        token = reader.access_token(args.token_file) if args.live else ""
+        token = reader.access_token(token_path) if args.live else ""
         if args.live:
 
             def post(source, note, status, link):
                 poster.post_entry(source, note, status=status, link=link)
 
             def update(row_number, keys):
-                write_intake_columns(args.sheet_id, token, row_number, headers, keys)
+                write_intake_columns(sheet, token, row_number, headers, keys)
         else:
 
             def post(source, note, status, link):

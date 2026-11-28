@@ -58,6 +58,21 @@ class Eligibility(unittest.TestCase):
             )
         )
 
+    def test_single_line_note_validates(self):
+        one_line = (
+            "[issue] arii/boomtick: Fix it, Problem: it breaks, "
+            "Done when: it works, Out of scope: Nothing."
+        )
+        self.assertTrue(
+            filer.eligible(
+                {"source": "Gemini", "note": one_line, "status": "Act", "link": ""}
+            )
+        )
+        record = filer.task_record(one_line)
+        self.assertEqual(record["title"], "Fix it")
+        self.assertEqual(record["repo"], "boomtick")
+        self.assertEqual(record["problem"], "it breaks")
+
     def test_rejects_unknown_repo(self):
         self.assertFalse(
             filer.eligible(
