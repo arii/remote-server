@@ -228,6 +228,16 @@ class ProcessRows(unittest.TestCase):
         self.assertEqual(len(caps), 1)
         self.assertEqual(state["filed"], 5)
 
+    def test_later_not_reposted_on_rerun(self):
+        bad = "[issue] arii/boomtick: T\nProblem: x\nOut of scope: y"
+        actions, state, _, _ = self.run_filer([row(note=bad)])
+        self.assertEqual(len([a for a in actions if a[0] == "later-missing"]), 1)
+        actions2, _, posted2, _ = self.run_filer(
+            [row(note="old news"), row(note=bad)], state=state
+        )
+        self.assertNotIn("later-missing", [k for k, _, _ in actions2])
+        self.assertEqual(len(posted2), 0)
+
     def test_duplicate_title_repo_skipped(self):
         _, state, _, _ = self.run_filer([row(note=GOOD_NOTE)])
         # Same title+repo in a later scan is a duplicate: no filing.

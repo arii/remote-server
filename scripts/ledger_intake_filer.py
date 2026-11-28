@@ -401,15 +401,21 @@ def process_rows(rows, headers, state, today, max_per_day, live, post, update):
         if (raw.get("intake_id") or "").strip() or (raw.get("status") or "").strip():
             continue
         if not eligible(row):
-            update(
-                row_number,
-                {
-                    "intake_id": "",
-                    "dedupe_hash": "",
-                    "missing_fields": "",
-                    "status": "SKIPPED",
-                },
-            )
+            try:
+                update(
+                    row_number,
+                    {
+                        "intake_id": "",
+                        "dedupe_hash": "",
+                        "missing_fields": "",
+                        "status": "SKIPPED",
+                    },
+                )
+            except Exception as error:
+                print(
+                    f"warning: cannot mark row {row_number} SKIPPED ({error})",
+                    file=sys.stderr,
+                )
             actions.append(("skipped", row_number, row["source"]))
             continue
         record = task_record(row["note"])
@@ -417,11 +423,20 @@ def process_rows(rows, headers, state, today, max_per_day, live, post, update):
         repo_full = full_repo(record["repo"])
         seen = dedupe_hash(record["title"], repo_full) in filed_hashes
         keys = intake_keys(record["title"], repo_full, record, seen)
-        update(row_number, keys)
+        try:
+            update(row_number, keys)
+        except Exception as error:
+            print(
+                f"warning: cannot claim row {row_number} ({error}); "
+                "local state remains the dedupe record",
+                file=sys.stderr,
+            )
         actions.append(("claimed", row_number, keys["intake_id"]))
         if keys["status"] == "DUPLICATE":
             continue
         if keys["status"] == "NEEDS_INFO":
+            if key in later:
+                continue
             names = ", ".join(
                 {
                     "title": "title",
