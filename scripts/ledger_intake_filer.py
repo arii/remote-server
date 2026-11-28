@@ -522,6 +522,9 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
 
+    parent = os.path.dirname(os.path.abspath(args.state_file))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     with open(args.state_file, "a+") as lock_handle:
         try:
             fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
