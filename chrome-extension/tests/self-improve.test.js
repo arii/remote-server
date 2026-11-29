@@ -51,4 +51,17 @@ describe("improveGuidance", () => {
   it("refuses to run without a proposer", async () => {
     await expect(improveGuidance({ cases, guidance: EMPTY_GUIDANCE, generate: async () => "" })).rejects.toThrow(/No proposer/);
   });
+  it("stops on abort between model calls and returns nothing to save", async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    const run = improveGuidance({
+      cases,
+      guidance: EMPTY_GUIDANCE,
+      signal: controller.signal,
+      generate: async (g, i) => { calls += 1; if (calls === 4) controller.abort(); return fakeModel(g, i); },
+      propose: async () => "Keep answers under 12 words."
+    });
+    await expect(run).rejects.toThrow();
+    expect(calls).toBe(4);
+  });
 });
