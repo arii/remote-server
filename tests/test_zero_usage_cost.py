@@ -1,7 +1,8 @@
 """Sorry-sentinel zero rows quote $0; real-model zeros stay unknown.
 
 #1159/#1870: harness routing labels ("unknown", "unknown:model",
-"default", "route:default") with an explicit all-zero token triple
+"default", "route:default", "route:strong") with an explicit all-zero
+token triple
 prove no model call happened — they must not fail-close the spend
 gate (#1870 halted the queue on a zero-token slop-review row).
 #1121: bare real-model labels with zeros stay fail-closed, since
@@ -40,6 +41,17 @@ class SorrySentinels(unittest.TestCase):
 
     def test_route_default_sentinel_explicit_zeros(self):
         self.assertEqual(runs._row_cost(row("route:default", "twt")), (0.0, False))
+
+    def test_route_strong_sentinel_explicit_zeros(self):
+        # The #1814 tripper: gateway-refused verify-fix turn, never executed.
+        self.assertEqual(runs._row_cost(row("route:strong", "twt")), (0.0, False))
+
+    def test_route_strong_with_tokens_stays_unknown(self):
+        cost, metered = runs._row_cost(
+            row("route:strong", "twt", {"input_tokens": 10, "output_tokens": 0})
+        )
+        self.assertTrue(metered)
+        self.assertIsNone(cost)
 
     def test_sentinel_partial_usage_stays_unknown(self):
         cost, metered = runs._row_cost(row("default", "twt", {"input_tokens": 5}))

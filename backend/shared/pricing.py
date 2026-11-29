@@ -56,7 +56,14 @@ def is_free_openrouter(model):
 # missing/partial usage that proves nothing — stays fail-closed.
 # Bare real-model labels with zeros stay fail-closed: usage may have
 # been lost in a crash (#1121).
-SORRY_MODELS = frozenset({"unknown", "unknown:model", "default", "route:default"})
+# "route:strong" is the same kind of routing label as "route:default":
+# a verify-fix turn refused by the gateway (502, all providers
+# exhausted) records model="route:strong" with an explicit zero
+# triple — no provider executed, nothing metered (#1814 halt; 61 such
+# rows in queue history).
+SORRY_MODELS = frozenset(
+    {"unknown", "unknown:model", "default", "route:default", "route:strong"}
+)
 
 ZERO_TRIPLE = ("input_tokens", "output_tokens", "total_tokens")
 
