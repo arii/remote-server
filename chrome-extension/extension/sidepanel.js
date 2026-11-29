@@ -33,6 +33,7 @@ import {
   recordDeltaFeedback,
   revertGuidance
 } from "./lib/prompt-guidance.js";
+import { improveGuidance } from "./lib/self-improve.js";
 import { MAX_EVAL_CASES, casesKey, normalizeCases, removeCase, scoreOutput, suggestFromFailures, summarizeRun } from "./lib/prompt-eval.js";
 import { summarizeHydrationResult } from "./lib/hydration.js";
 import { MAX_PENDING_DELTAS } from "./lib/storage-mutations.js";
@@ -1031,6 +1032,34 @@ document.getElementById("btn-eval-run").addEventListener("click", async () => {
     row2.append(accept, dismiss);
     row.append(label, row2);
     list.append(row);
+  }
+});
+
+// Runs up to 5 rounds: each proposed guidance line is kept only if training
+// samples improve and the held-out sample does not drop (lib/self-improve.js).
+document.getElementById("btn-eval-improve").addEventListener("click", async () => {
+  const out = document.getElementById("sandbox-eval-results");
+  const { promptEvalCases = [], userContextVault = [] } = await chrome.storage.local.get(["promptEvalCases", "userContextVault"]);
+  try {
+    const result = await improveGuidance({
+      cases: normalizeCases(promptEvalCases),
+      guidance: promptGuidance,
+      vaultValues: userContextVault.map((v) => v.value),
+      generate: async (guidance, input) => {
+        const session = await createPromptSession();
+        try {
+          return await session.prompt(getPrompt("ask", { guidance, vars: { question: input } }));
+        } finally {
+          session.destroy?.();
+        }
+      }
+    });
+    if (result.guidance !== promptGuidance) await saveGuidance(result.guidance);
+    const pct = (n) => `${Math.round(n * 100)}%`;
+    out.textContent = `Training ${pct(result.start.train)} to ${pct(result.end.train)}, held-out ${pct(result.start.holdout)} to ${pct(result.end.holdout)}.\n` +
+      (result.rounds.map((r) => `Round ${r.round}: ${r.decision.toUpperCase()} "${r.line}" (train ${pct(r.train[0])} to ${pct(r.train[1])}, held-out ${pct(r.holdout[0])} to ${pct(r.holdout[1])}; ${r.reason})`).join("\n") || "No changes proposed.");
+  } catch (err) {
+    out.textContent = `Not improved: ${err.message}`;
   }
 });
 
