@@ -44,7 +44,7 @@ export function isUserConfirmed(entry, query) {
 
 const STOP = new Set(["about", "which", "their", "there", "would", "could", "should", "these", "those", "where", "while", "being", "other", "using", "through"]);
 // Light stemming so "sets"/"setting" and "controls"/"controlling" count as the same word.
-const stem = (w) => (w.length > 6 ? w.replace(/(ing|ed|es|s)$/, "") : w.replace(/s$/, ""));
+const stem = (w) => (w.length > 6 ? w.replace(/(ing|ed|es|s)$/, "") : w.replace(/s$/, "")).replace(/([^aeiou])\1$/, "$1");
 const words = (s) => (norm(s).match(/[a-z]{5,}/g) || []).filter((w) => !STOP.has(w)).map(stem);
 
 // Keep only sentences whose content words are mostly present in one fact line.
