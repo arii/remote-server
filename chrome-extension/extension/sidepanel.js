@@ -1049,21 +1049,38 @@ document.getElementById("btn-eval-run").addEventListener("click", async () => {
 
 // Runs up to 5 rounds: each proposed guidance line is kept only if training
 // samples improve and the held-out sample does not drop (lib/self-improve.js).
-document.getElementById("btn-eval-improve").addEventListener("click", async () => {
+// One run at a time: the module-level flag is the exclusion, not just the
+// disabled button. The run is bounded by IMPROVE_TIMEOUT_MS and by the Stop
+// button; both abort the same signal, which cancels the in-flight model
+// request and stops the loop before it can save anything.
+const IMPROVE_TIMEOUT_MS = 5 * 60 * 1000;
+let improveRunning = false;
+document.getElementById("btn-eval-improve").addEventListener("click", async (event) => {
+  if (improveRunning) return;
+  improveRunning = true;
+  const button = event.currentTarget;
   const out = document.getElementById("sandbox-eval-results");
-  const { promptEvalCases = [], userContextVault = [] } = await chrome.storage.local.get(["promptEvalCases", "userContextVault"]);
+  button.disabled = true;
+  const signal = AbortSignal.any([
+    Telemetry.startTask("Improving guidance: up to 5 rounds over your samples...", 10),
+    AbortSignal.timeout(IMPROVE_TIMEOUT_MS)
+  ]);
+  out.textContent = "Improving: up to 5 rounds, each one runs your samples through the model. Use Stop to cancel; it stops by itself after 5 minutes. Nothing is saved unless the run finishes.";
   try {
+    const { promptEvalCases = [], userContextVault = [] } = await chrome.storage.local.get(["promptEvalCases", "userContextVault"]);
     const result = await improveGuidance({
       cases: normalizeCases(promptEvalCases),
       guidance: promptGuidance,
       vaultValues: userContextVault.map((v) => v.value),
+      signal,
       propose: async ({ failures, history, guidance }) => {
-        const session = await createPromptSession();
+        const session = await createPromptSession(undefined, { signal });
         try {
           const tried = history.map((h) => `- "${h.line}" was ${h.decision} (${h.reason})${h.brokeSamples.length ? `; it made these samples worse: ${h.brokeSamples.map((x) => `"${x}"`).join(", ")}` : ""}`).join("\n") || "- none yet";
           const failed = failures.map((f) => `- sample "${f.sample}": ${f.type}${f.term ? ` "${f.term}"` : ""}${f.limit ? ` (limit ${f.limit} words)` : ""}`).join("\n");
           const text = await session.prompt(
-            `You improve the guidance text for an assistant that answers job-application questions.\nCurrent guidance:\n${guidance.perPrompt.ask || guidance.global || "(empty)"}\n\nFailed checks:\n${failed}\n\nAlready tried:\n${tried}\n\nWrite ONE new guidance sentence, different from everything already tried, that would fix these failures without making other answers worse. Reply with the sentence only.`
+            `You improve the guidance text for an assistant that answers job-application questions.\nCurrent guidance:\n${guidance.perPrompt.ask || guidance.global || "(empty)"}\n\nFailed checks:\n${failed}\n\nAlready tried:\n${tried}\n\nWrite ONE new guidance sentence, different from everything already tried, that would fix these failures without making other answers worse. Reply with the sentence only.`,
+            { signal }
           );
           return String(text).trim().split("\n")[0];
         } finally {
@@ -1071,9 +1088,9 @@ document.getElementById("btn-eval-improve").addEventListener("click", async () =
         }
       },
       generate: async (guidance, input) => {
-        const session = await createPromptSession();
+        const session = await createPromptSession(undefined, { signal });
         try {
-          return await session.prompt(getPrompt("ask", { guidance, vars: { question: input } }));
+          return await session.prompt(getPrompt("ask", { guidance, vars: { question: input } }), { signal });
         } finally {
           session.destroy?.();
         }
@@ -1084,7 +1101,13 @@ document.getElementById("btn-eval-improve").addEventListener("click", async () =
     out.textContent = `Your own samples: training ${pct(result.start.train)} to ${pct(result.end.train)}. Held-out check (no-regression only, not proof of generalization): ${pct(result.start.holdout)} to ${pct(result.end.holdout)}.\n` +
       (result.rounds.map((r) => `Round ${r.round}: ${r.decision.toUpperCase()} "${r.line}" (train ${pct(r.train[0])} to ${pct(r.train[1])}, held-out ${pct(r.holdout[0])} to ${pct(r.holdout[1])}; ${r.reason})`).join("\n") || "No changes proposed.");
   } catch (err) {
-    out.textContent = `Not improved: ${err.message}`;
+    out.textContent = signal.aborted
+      ? `Stopped: ${signal.reason?.name === "TimeoutError" ? "timed out after 5 minutes" : "cancelled"}. Nothing was saved.`
+      : `Not improved: ${err.message}`;
+  } finally {
+    Telemetry.endTask();
+    improveRunning = false;
+    button.disabled = false;
   }
 });
 
