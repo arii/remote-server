@@ -5,7 +5,7 @@
 
 import { matchField } from "./lib/matcher.js";
 import { deriveNamePart } from "./lib/name-parts.js";
-import { checkGrounding, groundedEntries, isCommitmentQuery, isConsentField, isUserConfirmed, makeSuggestion, supportedSentences } from "./lib/answer-policy.js";
+import { checkGrounding, groundedEntries, pageFactLines, isCommitmentQuery, isConsentField, isUserConfirmed, makeSuggestion, supportedSentences } from "./lib/answer-policy.js";
 import { createHybridPromptSession, getHybridStatus, isHybridConfigured } from "./lib/hybrid-session.js";
 import { deduplicateVault, sanitizeVaultEntries, describeVaultImport } from "./lib/vault.js";
 import { MAX_CHUNKS_PER_PAGE, MAX_CHUNKS_PER_RUN, PROFILE_FACTS_SCHEMA, collectSourcePages, extractFactsFromText, htmlToText } from "./lib/profile-ingest.js";
@@ -901,14 +901,14 @@ document.getElementById("btn-run-sandbox").addEventListener("click", async () =>
   if (!input) return;
 
   box.style.display = "block";
-  box.textContent = "Executing prompt on local Gemini Nano...";
+  box.textContent = "Running the prompt with the available model...";
 
   const startTime = performance.now();
   try {
     const session = await createPromptSession();
     const result = await session.prompt(getPrompt("ask", { guidance: promptGuidance, vars: { question: input } }));
     const elapsed = Math.round(performance.now() - startTime);
-    box.textContent = `[${elapsed}ms local inference]\n\n${result}`;
+    box.textContent = `[${elapsed}ms]\n\n${result}`;
     session.destroy();
   } catch (err) {
     box.textContent = describeTaskFailure(err, "Prompt");
@@ -1382,12 +1382,12 @@ function renderSuggestionReview(suggestions, doc, vault = []) {
     row.append(q, meta, ta);
     for (const sup of sg.support || []) {
       const d = document.createElement("div"); d.className = "review-support";
-      d.textContent = `Word overlap with your vault text, not proof it is true: "${sup.sentence}" overlaps "${sup.fact}"`;
+      d.textContent = `Word overlap with ${sup.origin === "page" ? "the page text" : "your vault text"}, not proof it is true: "${sup.sentence}" overlaps "${sup.fact}"`;
       row.appendChild(d);
     }
     if (sg.dropped?.length) {
       const d = document.createElement("div"); d.className = "review-support";
-      d.textContent = `${sg.dropped.length} sentence(s) with no overlap in your vault were removed.`;
+      d.textContent = `${sg.dropped.length} sentence(s) with no overlap in your vault or the page text were removed: "${sg.dropped.join(" ")}"`;
       row.appendChild(d);
     }
     const field = () => (doc.fields || []).find((f) => f.fieldId === sg.fieldId);
@@ -1603,6 +1603,7 @@ document.getElementById("btn-autofill-now").addEventListener("click", async () =
         const githubUrl =
           userContextVault.find((v) => v.id === "social.github" || /github/i.test(v.key))?.value || "";
 
+        const pageLines = pageFactLines(doc.pageContext);
         for (const field of longFormFields) {
           if (field.skipLLM) continue;
           const ctx = activeSessionContext || doc.pageContext || {};
@@ -1625,6 +1626,7 @@ document.getElementById("btn-autofill-now").addEventListener("click", async () =
                 `${bioEntry}\n${expEntries}\n` +
                 (portfolioUrl ? `- Portfolio URL: ${portfolioUrl}\n` : "") +
                 (githubUrl ? `- GitHub URL: ${githubUrl}\n` : ""),
+              pagetext: pageLines.join(" ").slice(0, 2500) || "none",
               org: ctx.organization || "the role"
             }
           });
@@ -1639,10 +1641,15 @@ document.getElementById("btn-autofill-now").addEventListener("click", async () =
             // Grounding: keep only sentences supported by a vault fact line, show the
             // support, and never write the draft to the page without acceptance.
             const factLines = vaultFacts.filter((v) => v.value).map((v) => `${v.key}: ${v.value}`);
-            const gv = checkGrounding(synthesized.trim(), factLines.join("\n"), { banned: ["LocalForm AI", "LocalForm"] });
-            const sup = supportedSentences(synthesized.trim(), factLines);
+            const groundingLines = [...factLines, ...pageLines];
+            const gv = checkGrounding(synthesized.trim(), groundingLines.join("\n"), { banned: ["LocalForm AI", "LocalForm"] });
+            const sup = supportedSentences(synthesized.trim(), groundingLines);
+            const pageSet = new Set(pageLines);
+            sup.support = sup.support.map((x) => ({ ...x, origin: pageSet.has(x.fact) ? "page" : "vault" }));
+            const usedPage = sup.support.some((x) => x.origin === "page");
+            const usedVault = sup.support.some((x) => x.origin === "vault");
             if (gv.ok && sup.kept.length) {
-              suggestions.push(makeSuggestion(field, { value: sup.kept.join(" "), source: "ai-draft", reason: "AI draft, unverified. Check every claim", support: sup.support, dropped: sup.dropped }));
+              suggestions.push(makeSuggestion(field, { value: sup.kept.join(" "), source: "ai-draft", reason: "AI draft, unverified. Check every claim", support: sup.support, dropped: sup.dropped, provenance: `Drafted by the available model (on-device or cloud, see the AI Model panel) from ${usedPage && usedVault ? "the page text and your vault facts" : usedPage ? "the page text on this site" : "your vault facts"}` }));
             } else {
               suggestions.push(makeSuggestion(field, { value: "", source: "ai-draft", reason: `Draft discarded (${gv.ok ? "no supported sentences" : gv.reason}). Left empty.`, dropped: sup.dropped }));
             }
