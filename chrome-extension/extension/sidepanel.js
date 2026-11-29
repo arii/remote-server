@@ -89,6 +89,20 @@ function fillSummaryText(result, derivedNotes = []) {
 }
 
 async function getClonedSession() {
+  // Hybrid inference (#BuildHybridAI): the answer-writing paths (Stage 2 and the
+  // cover letter pre-draft) take their session here, so a local Firebase config
+  // must route them too, not only createPromptSession().
+  const hybrid = await createHybridPromptSession({
+    outputLanguage: "en",
+    systemPrompt: getPrompt("system", { guidance: promptGuidance })
+  }).catch((err) => {
+    console.warn("Firebase AI Logic hybrid session unavailable, using built-in APIs:", err);
+    return null;
+  });
+  if (hybrid) {
+    showHybridModeLine(hybrid);
+    return hybrid;
+  }
   const lmGlobal = self.LanguageModel || self.ai?.languageModel;
   if (!lmGlobal) return null;
   try {
@@ -609,7 +623,7 @@ function showHybridModeLine(hybrid) {
   if (!el) return;
   let text = "Hybrid mode active: Firebase AI Logic configured. Prompts prefer the on-device model and may fall back to cloud inference via Firebase.";
   if (!getHybridStatus().appCheckActive) {
-    text += " App Check is not active in this build, so a cloud fallback may be rejected if your Firebase project enforces it.";
+    text += " App Check is not active (no debug token set), so a cloud fallback may be rejected if your Firebase project enforces it.";
   }
   el.textContent = text;
   el.style.display = "";

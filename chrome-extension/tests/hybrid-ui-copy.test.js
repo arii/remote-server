@@ -44,3 +44,4 @@ describe("stable extension setup copy", () => {
     expect(readme).toContain("22 GB free");
   });
 });
+

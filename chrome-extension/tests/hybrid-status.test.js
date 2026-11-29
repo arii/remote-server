@@ -40,6 +40,7 @@ function makeFakeFirebase({ appCheckThrows = false } = {}) {
     initializeAppCheck: vi.fn(() => {
       if (appCheckThrows) throw new Error("App Check init failed");
     }),
+    CustomProvider: class { constructor(o) { this.o = o; } },
     getAI: vi.fn(() => ({})),
     GoogleAIBackend: class {},
     InferenceMode: { PREFER_ON_DEVICE: "PREFER_ON_DEVICE" },
@@ -57,18 +58,32 @@ beforeEach(() => {
 describe("getHybridStatus", () => {
   it("reports appCheckActive false when initializeAppCheck throws", async () => {
     loadFirebaseBundle.mockResolvedValue(makeFakeFirebase({ appCheckThrows: true }));
-    loadFirebaseConfig.mockResolvedValue({ firebaseConfig: VALID_CONFIG });
+    loadFirebaseConfig.mockResolvedValue({ firebaseConfig: VALID_CONFIG, appCheckDebugToken: "tok" });
     const hybrid = await createHybridPromptSession(VALID_CONFIG);
     expect(hybrid).not.toBeNull();
     expect(getHybridStatus().appCheckActive).toBe(false);
   });
 
-  it("reports appCheckActive true when initializeAppCheck succeeds", async () => {
-    loadFirebaseBundle.mockResolvedValue(makeFakeFirebase());
-    loadFirebaseConfig.mockResolvedValue({ firebaseConfig: VALID_CONFIG });
+  it("reports appCheckActive true when initializeAppCheck succeeds with a debug token and a provider", async () => {
+    const firebase = makeFakeFirebase();
+    loadFirebaseBundle.mockResolvedValue(firebase);
+    loadFirebaseConfig.mockResolvedValue({ firebaseConfig: VALID_CONFIG, appCheckDebugToken: "tok" });
     const hybrid = await createHybridPromptSession(VALID_CONFIG);
     expect(hybrid).not.toBeNull();
     expect(getHybridStatus().appCheckActive).toBe(true);
+    const opts = firebase.initializeAppCheck.mock.calls[0][1];
+    expect(opts.provider).toBeInstanceOf(firebase.CustomProvider);
+    await expect(opts.provider.o.getToken()).rejects.toThrow(/debug token/);
+  });
+
+  it("leaves App Check off and does not call initializeAppCheck without a debug token", async () => {
+    const firebase = makeFakeFirebase();
+    loadFirebaseBundle.mockResolvedValue(firebase);
+    loadFirebaseConfig.mockResolvedValue({ firebaseConfig: VALID_CONFIG });
+    const hybrid = await createHybridPromptSession(VALID_CONFIG);
+    expect(hybrid).not.toBeNull();
+    expect(firebase.initializeAppCheck).not.toHaveBeenCalled();
+    expect(getHybridStatus().appCheckActive).toBe(false);
   });
 });
 
