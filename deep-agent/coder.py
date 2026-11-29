@@ -415,20 +415,6 @@ def build_model(model_override=None):
     return model_router.build_chat_model(spec=spec, think=think, stage="coder")
 
 
-def build_fallback_model(model_name):
-    from backend.shared import model_router
-
-    spec = model_router.resolve_llm(prefer="twt")
-    if spec["provider"] != "twt":
-        raise RuntimeError("coder fallback requires TwT; local-only mode forbids it")
-    spec = dict(spec, model=model_name)
-    spec.pop("provider_models", None)
-    spec.pop("provider_reasoning_effort", None)
-    return model_router.build_chat_model(
-        spec=spec, think=os.environ.get("CODER_THINK", "") == "1"
-    )
-
-
 def _default_plan_fn(brief, worktree_root, context):
     """Out-of-the-box planner: model proposes plan + files, parsed
     deterministically. Injectable seam is build_model (monkeypatch in
@@ -3185,7 +3171,6 @@ def _run_coder_attempt(
     model_override=None,
     catalog=None,
     repo=None,
-    fallback_model=None,
     prior_files=(),
     deadline=None,
     thread_floor=0,
@@ -3215,11 +3200,7 @@ def _run_coder_attempt(
     started = time.time()
     deadline = time.monotonic() + timeout if deadline is None else deadline
     override = model_override or tier_model(model_tier, brief=brief, catalog=catalog)
-    model, spec = (
-        build_fallback_model(fallback_model)
-        if fallback_model
-        else build_model(override)
-    )
+    model, spec = build_model(override)
     recorder = observe.TraceRecorder(observe.default_trace_path("coder", thread))
     if meter is not None:
         meter["trace"] = recorder.path
