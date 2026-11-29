@@ -23,6 +23,7 @@ latest = contextvars.ContextVar("twt_request", default=None)
 # Per-call spend ceiling: a callable returning the X-Max-Cost-Usd value for the
 # next hosted request. Set by the queue's budget guard around each model call.
 ceiling = contextvars.ContextVar("twt_cost_ceiling", default=None)
+queue_phase = contextvars.ContextVar("twt_queue_phase", default=None)
 # True under the queue's hard cap: a hosted request without a ceiling is refused.
 ceiling_required = False
 
@@ -34,6 +35,8 @@ def capture(request):
             raise RuntimeError("hosted TwT request without a spend ceiling refused")
         if limit is not None:
             request.headers["X-Max-Cost-Usd"] = limit()
+        if phase := queue_phase.get():
+            request.headers["X-TwT-Queue-Phase"] = phase
     scope = current.get()
     if scope is None or not request.url.path.endswith(
         ("/chat/completions", "/api/chat")
