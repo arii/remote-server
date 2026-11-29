@@ -97,12 +97,15 @@ export function observeView({ hostname, enabled } = {}) {
 // configured: the loop sends the user's saved sample text to the model, so
 // when cloud can be used the user must agree first. Returns null when no cloud
 // is configured (on-device only, nothing leaves the device).
-export function improveCloudNotice(report, { cloudConfigured = false } = {}) {
+export function improveCloudNotice(report, { cloudConfigured = false, action = "improve" } = {}) {
   if (!cloudConfigured) return null;
   const path = !report
     ? "Chrome's on-device model is used when it is available; otherwise Google's Firebase AI Logic in the cloud is used."
     : report.languageModel === "available"
       ? "Chrome's on-device model is used first; Google's Firebase AI Logic in the cloud is used if it fails."
       : "On-device AI is not available here, so every step would go to Google's Firebase AI Logic in the cloud.";
+  if (action === "run") {
+    return `${path} Running samples sends each saved sample question to the model, so your saved sample questions can leave this device. Your Ask source ticks do not apply here.`;
+  }
   return `${path} Improving runs your saved samples through the model, so your saved sample questions, the model's answers and the guidance lines tried are sent to the model, and so they can leave this device. Your Ask source ticks do not apply here.`;
 }
