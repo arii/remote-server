@@ -206,9 +206,10 @@ class HybridPromptSession {
     };
   }
 
-  async prompt(text, { responseConstraint } = {}) {
+  async prompt(text, { responseConstraint, signal } = {}) {
     try {
-      const result = await this.getModel(responseConstraint).generateContent(this.buildRequest(text, responseConstraint));
+      // signal cancels the HTTP request; it cannot undo work the backend already started.
+      const result = await this.getModel(responseConstraint).generateContent(this.buildRequest(text, responseConstraint), ...(signal ? [{ signal }] : []));
       const response = result.response;
       const total = response?.usageMetadata?.totalTokenCount;
       if (typeof total === "number") this.contextUsage = total;
