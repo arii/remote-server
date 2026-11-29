@@ -565,13 +565,13 @@ function applyModelView(report) {
     const el = document.getElementById(id);
     if (el) el.style.display = on ? "" : "none";
   };
-  show("download-section", view.showProgress);
-  show("btn-bootstrap-model", view.showDownloadButton);
-  show("model-ready-line", view.allReady);
+  show("model-progress-details", view.showProgress);
+  show("btn-bootstrap-model", view.action === "download" && view.showDownloadButton);
+  show("btn-open-on-device-internals", view.action === "inspect");
   show("prompt-tools", view.promptReady);
-  show("prompt-cta", !view.promptReady);
-  document.getElementById("model-ready-line").textContent = view.summary;
-  document.getElementById("prompt-cta-text").textContent = view.ctaText;
+  document.getElementById("model-status-card").dataset.state = view.allReady ? "ready" : view.action === "inspect" ? "blocked" : "pending";
+  document.getElementById("model-headline").textContent = view.headline;
+  document.getElementById("model-detail").textContent = view.detail;
 }
 
 const MODEL_API_LABEL = {
@@ -1614,6 +1614,7 @@ document.getElementById("btn-run-manual-import").addEventListener("click", async
 // ----------------------------------------------------------------------------
 // Entry deduplication is lib/vault.js's deduplicateVault (imported above).
 
+let lastVaultEmpty = null;
 async function renderVault() {
   const { userContextVault = [] } = await chrome.storage.local.get(["userContextVault"]);
   // Read-only dedupe for display: the worker owns the stored form and
@@ -1636,22 +1637,41 @@ async function renderVault() {
     return matchesCat && matchesSearch;
   });
 
-  document.getElementById("vault-count-badge").textContent = `${cleanedVault.length} facts`;
+  document.getElementById("vault-count-badge").textContent = `${cleanedVault.length} ${cleanedVault.length === 1 ? "fact" : "facts"}`;
   renderVaultOnboarding(cleanedVault);
 
   // First-run flow: the vault ships empty (no seed PII). Point the user at the
   // import path — the file format is exactly what "Export Vault JSON" produces.
-  if (cleanedVault.length === 0) {
+  const emptyVault = cleanedVault.length === 0;
+  const addCard = document.getElementById("add-fact-card");
+  // The add form is collapsed only while the vault is empty; it opens when the first fact exists.
+  if (lastVaultEmpty !== emptyVault) addCard.open = !emptyVault;
+  lastVaultEmpty = emptyVault;
+  document.getElementById("vault-filter-bar").style.display = emptyVault ? "none" : "";
+  for (const id of ["btn-export-vault", "btn-import-vault-trigger"]) document.getElementById(id).style.display = emptyVault ? "none" : "";
+  if (emptyVault) {
+    container.style.maxHeight = "none";
     container.innerHTML = `
-      <div class="item-card" style="text-align:center; padding:16px;">
-        <div style="font-weight:600; color:#e2e8f0; margin-bottom:6px;">Your vault is empty</div>
-        <div style="color:var(--text-muted); font-size:11px; margin-bottom:10px;">
-          Import a Vault JSON file, or add facts below. Facts stay in this browser unless you press Sync with Google Drive.
-        </div>
-        <button id="btn-first-run-import" class="btn btn-secondary btn-sm">Import Profile JSON</button>
+      <div class="vault-empty">
+        <div class="vault-empty-title">Start your vault</div>
+        <div class="vault-empty-desc">Facts stay on this device. Choose how to add the first ones.</div>
+        <button id="btn-first-run-chatbot" class="btn btn-primary">Import from my AI chatbot</button>
+        <button id="btn-first-run-import" class="btn btn-subtle">Import a Vault JSON file</button>
+        <button id="btn-first-run-add" class="btn btn-link">Type one fact myself</button>
       </div>`;
+    document.getElementById("btn-first-run-chatbot")?.addEventListener("click", () => {
+      const card = document.getElementById("vault-onboarding-card");
+      card.open = true;
+      card.scrollIntoView({ block: "start", behavior: "smooth" });
+    });
     document.getElementById("btn-first-run-import")?.addEventListener("click", () => {
       document.getElementById("file-import-vault").click();
+    });
+    document.getElementById("btn-first-run-add")?.addEventListener("click", () => {
+      document.getElementById("add-fact-card").open = true;
+      const key = document.getElementById("new-fact-key");
+      key.scrollIntoView({ block: "center", behavior: "smooth" });
+      key.focus();
     });
     return;
   }
@@ -1661,6 +1681,7 @@ async function renderVault() {
     return;
   }
 
+  container.style.maxHeight = "260px";
   container.innerHTML = filtered
     .map(
       (entry) => `
@@ -2329,7 +2350,7 @@ function renderVaultOnboarding(vault) {
   const card = document.getElementById("vault-onboarding-card");
   onboardingVault = vault;
   // Optional import setup stays collapsed; the title says what it is.
-  document.getElementById("vault-onboarding-title").textContent = vault.length === 0 ? "New here? Start from your AI chatbot" : "Add more from my chatbot";
+  document.getElementById("vault-onboarding-title").textContent = vault.length === 0 ? "Chatbot import steps" : "Add more from my chatbot";
   document.getElementById("vault-onboarding-include-row").style.display = vault.length === 0 ? "none" : "flex";
   document.getElementById("vault-onboarding-prompt").value = currentVaultPrompt();
 }

@@ -12,7 +12,7 @@ const KEYS = Object.keys(NAMES);
 // "unavailable".
 export function modelPanelView(report) {
   if (!report) {
-    return { phase: "checking", allReady: false, promptReady: false, showProgress: false, showDownloadButton: false, summary: "Checking on-device models...", ctaText: "Checking on-device models..." };
+    return { phase: "checking", allReady: false, promptReady: false, showProgress: false, showDownloadButton: false, summary: "Checking on-device models...", ctaText: "Checking on-device models...", headline: "Checking on-device AI...", detail: "", action: null };
   }
   const states = KEYS.map((k) => report[k]);
   const allReady = states.every((s) => s === "available");
@@ -34,7 +34,29 @@ export function modelPanelView(report) {
     else if (report.languageModel === "downloadable") ctaText = "Download the built-in models above to use Ask and prompt tools.";
     else ctaText = "The Prompt model is unavailable in this Chrome. See Model details.";
   }
-  return { phase, allReady, promptReady, showProgress: !allReady, showDownloadButton, summary, ctaText };
+  // One headline, one sentence and at most one primary action for the status card.
+  let headline; let detail; let action = null;
+  if (allReady) {
+    headline = "On-device AI is ready";
+    detail = "Ask a question below, or use Auto-Fill.";
+  } else if (promptReady) {
+    headline = "Prompt model is ready";
+    detail = summary;
+    if (showDownloadButton) action = "download";
+  } else if (report.languageModel === "downloading") {
+    headline = "Downloading the on-device models";
+    detail = "Ask and prompt tools unlock when the Prompt model is ready.";
+    action = "download";
+  } else if (report.languageModel === "downloadable") {
+    headline = "Download the on-device models";
+    detail = "One download, then Ask and prompt tools unlock.";
+    action = "download";
+  } else {
+    headline = "On-device AI is not available in this Chrome";
+    detail = "Auto-Fill still fills from your saved facts. Open the Chrome setup page below to see why.";
+    action = "inspect";
+  }
+  return { phase, allReady, promptReady, showProgress: !allReady, showDownloadButton, summary, ctaText, headline, detail, action };
 }
 
 // Label of the Auto-Fill button. Saved facts always fill without a model; only

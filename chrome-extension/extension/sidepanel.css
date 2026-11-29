@@ -620,3 +620,25 @@ html{scroll-padding-bottom:56px}
 #vault-onboarding-card > summary::before { content: "\25B8  "; }
 #vault-onboarding-card[open] > summary::before { content: "\25BE  "; }
 #vault-onboarding-card > summary { display: block; }
+
+.model-headline { font-size: 15px; font-weight: 600; color: #f1f5f9; margin: 2px 0 4px; }
+#model-status-card { border-left: 3px solid var(--border); }
+#model-status-card[data-state="ready"] { border-left-color: #10b981; }
+#model-status-card[data-state="pending"] { border-left-color: #f59e0b; }
+#model-status-card[data-state="blocked"] { border-left-color: #f43f5e; }
+#model-status-card .model-action { width: 100%; margin: 10px 0 4px; }
+
+.vault-empty { display: flex; flex-direction: column; gap: 8px; padding: 6px 0 2px; }
+.vault-empty-title { font-size: 15px; font-weight: 600; color: #f1f5f9; }
+.vault-empty-desc { font-size: 12px; color: var(--text-muted); margin-bottom: 4px; }
+.vault-empty .btn { width: 100%; }
+#model-status-card details { margin-top: 8px; }
+
+.vault-empty .btn-subtle { background: transparent; border: 1px solid var(--border); }
+.vault-empty .btn-link { background: none; border: 0; color: #a5b4fc; text-decoration: underline; padding: 4px; width: auto; align-self: flex-start; cursor: pointer; font-size: 12px; }
+#add-fact-card > summary { cursor: pointer; }
+nav button:focus-visible, #model-status-card :focus-visible, #tab-vault :focus-visible { outline: 2px solid #a5b4fc; outline-offset: 2px; }
+
+.vault-backup { margin-top: 14px; padding-top: 12px; border-top: 1px solid #1e293b; }
+.vault-backup-label { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #94a3b8; margin-bottom: 8px; }
+.vault-backup .btn-row { display: flex; flex-wrap: wrap; gap: 8px; }

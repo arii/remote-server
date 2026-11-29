@@ -78,3 +78,29 @@ describe("autofillButtonLabel", () => {
     expect(autofillButtonLabel(null)).not.toMatch(/AI/);
   });
 });
+
+describe("modelPanelView status card", () => {
+  it("ready: one headline, no action", () => {
+    const v = modelPanelView({ languageModel: "available", summarizer: "available", writer: "available" });
+    expect(v).toMatchObject({ headline: "On-device AI is ready", action: null });
+  });
+  it("downloadable: download action", () => {
+    const v = modelPanelView({ languageModel: "downloadable", summarizer: "downloadable", writer: "downloadable" });
+    expect(v).toMatchObject({ headline: "Download the on-device models", action: "download" });
+  });
+  it("downloading: keeps the download action visible with progress headline", () => {
+    const v = modelPanelView({ languageModel: "downloading", summarizer: "available", writer: "available" });
+    expect(v).toMatchObject({ headline: "Downloading the on-device models", action: "download" });
+  });
+  it("prompt unavailable: inspect action, says Auto-Fill still works from saved facts", () => {
+    const v = modelPanelView({ languageModel: "unavailable", summarizer: "unavailable", writer: "unavailable" });
+    expect(v.action).toBe("inspect");
+    expect(v.headline).toMatch(/not available/);
+    expect(v.detail).toMatch(/saved facts/);
+  });
+  it("prompt ready but writer unavailable: names the limit, no action", () => {
+    const v = modelPanelView({ languageModel: "available", summarizer: "available", writer: "unavailable" });
+    expect(v).toMatchObject({ headline: "Prompt model is ready", action: null });
+    expect(v.detail).toContain("Writer (unavailable)");
+  });
+});
