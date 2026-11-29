@@ -308,6 +308,8 @@ def _run_pipeline(fixture, **overrides):
         "plan_fn": _plan,
         "implement_fn": _implement_ok,
         "audit_fn": _audit_ok,
+        "require_claim": False,
+        "require_receipts": False,
     }
     params.update(overrides)
     pipe = pipeline_mod.Pipeline(**params)
@@ -397,22 +399,9 @@ def eval_auditor_reject():
         graph.run = spy_run
         return graph
 
-    pipe = pipeline_mod.Pipeline(
-        repo=fixture["repo"],
-        intent="calc.add subtracts; make it add",
-        issue_id=42,
-        thread_id=f"test-pipeline-{int(time.time())}",
-        investigate_fn=_investigate_ok,
-        spec_model_fn=_model_ok,
-        plan_fn=_plan,
-        implement_fn=_implement_ok,
-        audit_fn=_audit_ok,
-        review_fn=review_strict,
-        td_run=td,
-    )
     pipeline_mod.Pipeline.make_coder = spy_make_coder
     try:
-        result = pipe.run()
+        _, result = _run_pipeline(fixture, review_fn=review_strict, td_run=td)
     finally:
         pipeline_mod.Pipeline.make_coder = real_make_coder
     same_worktree = len(seen_worktrees) >= 2 and len(set(seen_worktrees)) == 1

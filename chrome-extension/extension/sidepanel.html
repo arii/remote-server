@@ -37,7 +37,7 @@
     <div style="width:100%; height:4px; background:#1e293b; border-radius:2px; overflow:hidden;">
       <div id="ux-progress-fill" style="width:15%; height:100%; background:linear-gradient(90deg, #3b82f6, #10b981); transition:width 0.2s ease;"></div>
     </div>
-    <div id="ux-stream-preview" style="font-family:monospace; font-size:10px; color:#94a3b8; margin-top:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"></div>
+    <div id="ux-stream-preview" style="font-size:12px; line-height:1.5; color:#cbd5e1; margin-top:6px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:160px; overflow-y:auto;"></div>
   </div>
 
   <!-- NAVIGATION TABS -->
@@ -216,7 +216,7 @@
       </div>
 
       <button id="btn-run-ux-audit" class="btn btn-subtle btn-sm" style="margin-top:8px;">
-        🔍 Check button and link sizes
+        Check button and link sizes
       </button>
 
       <pre id="export-preview-box">Click "Scan Active Tab Forms" to inspect schema...</pre>
@@ -234,7 +234,7 @@
       <!-- Active Target Context Indicator in Auto-Fill Tab -->
       <div id="autofill-target-context-card" style="display:none; border:1px solid #3b82f6; border-radius:6px; background:rgba(30,58,138,0.18); padding:8px 10px; margin-bottom:10px;">
         <div style="display:flex; justify-content:space-between; align-items:center;">
-          <span style="font-weight:600; font-size:11px; color:#93c5fd;">🎯 Grounded with Target Context</span>
+          <span style="font-weight:600; font-size:11px; color:#93c5fd;">Grounded with Target Context</span>
           <span id="autofill-target-role" style="color:#e2e8f0; font-size:10.5px; font-weight:600;"></span>
         </div>
         <div id="autofill-target-desc" style="color:var(--text-muted); font-size:10px; margin-top:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"></div>
@@ -243,7 +243,7 @@
       <div class="obs-note" style="font-size:10.5px;color:#cbd5e1;margin-bottom:8px;">Terms, privacy and other consent boxes are never ticked for you.</div>
 
       <button id="btn-autofill-now" class="btn btn-primary">
-        ✨ Auto-Fill Active Form (saved facts)
+        Auto-Fill Active Form (saved facts)
       </button>
 
       <div id="autofill-review" hidden></div>
@@ -354,7 +354,7 @@
       <span>Learn from my sources</span>
     </div>
     <div class="card-desc">Add your website, GitHub, public LinkedIn page or portfolio. Facts go to the queue below, not to your vault.</div>
-    <button class="btn btn-secondary obs-u2" id="btn-snapshot-user-facts">👤 Learn from this page</button>
+    <button class="btn btn-secondary obs-u2" id="btn-snapshot-user-facts">Learn from this page</button>
     <div class="obs-u3">
       <input class="obs-u4" type="url" id="source-url-input" placeholder="https://your-site.example" />
       <button class="btn btn-secondary obs-u5" id="btn-add-source">Add</button>
@@ -420,13 +420,13 @@
   <div class="card" id="optional-target-card">
     <div class="card-title obs-u24">Optional: ground fills in a job page</div>
     <div class="card-desc">Capture a job or topic page to ground your next form fill and Ask answers.</div>
-    <button class="btn btn-primary obs-u2" id="btn-capture-target-context">🎯 Capture Target / Job Context</button>
+    <button class="btn btn-primary obs-u2" id="btn-capture-target-context">Capture Target / Job Context</button>
   </div>
   
   <!-- Active Target Context Card -->
   <div class="card obs-u25" id="session-context-card" style="display:none;">
     <div class="obs-u26">
-      <strong class="obs-u27">🎯 Active Target Context (For Next Form Fill)</strong>
+      <strong class="obs-u27">Active Target Context (For Next Form Fill)</strong>
       <button class="btn btn-danger obs-u28" id="btn-clear-target-context">Clear</button>
     </div>
     <div class="obs-u29" id="session-context-badge"></div>
@@ -444,7 +444,7 @@
   <!-- Persistent Observability & Telemetry Footer Drawer -->
   <div id="obs-drawer" style="border-top:1px solid #1e293b; background:#090d16; font-size:11px; margin:16px -12px -12px -12px;">
     <div id="obs-drawer-toggle" style="display:flex; justify-content:space-between; align-items:center; padding:6px 12px; cursor:pointer; user-select:none;">
-      <span style="color:#94a3b8; font-weight:600;">📡 Observability & AI Trace (<span id="obs-log-count">0</span> events)</span>
+      <span style="color:#94a3b8; font-weight:600;">Observability & AI Trace (<span id="obs-log-count">0</span> events)</span>
       <span id="obs-token-pill" style="font-family:monospace; font-size:10px; color:#64748b;">Tokens: 0 / 9216</span>
     </div>
     <div id="obs-drawer-body" style="display:none; max-height:190px; overflow-y:auto; padding:8px 12px; border-top:1px solid #1e293b; font-family:monospace; font-size:10px;">

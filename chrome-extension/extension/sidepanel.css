@@ -610,10 +610,16 @@ html{scroll-padding-bottom:56px}
 .review-title{font-size:11px;font-weight:700;color:#fbbf24}
 .review-row{border:1px solid #475569;border-radius:6px;padding:8px;display:flex;flex-direction:column;gap:5px;font-size:10.5px}
 .review-row[data-status="accepted"]{border-color:#22c55e}
-.review-row[data-status="rejected"]{opacity:.55}
+.review-row[data-status="rejected"]{opacity:.55;border-left-color:#64748b}
+.review-row{border-left:3px solid #f59e0b}
+.review-row[data-status="accepted"]{border-left-color:#22c55e}
+.review-reject{background:transparent;color:#94a3b8;border:1px solid #475569}
+.review-reject:hover{color:#e2e8f0;border-color:#94a3b8}
 .review-q{font-weight:600;color:#e2e8f0}.review-meta,.review-support{color:#94a3b8}
 .review-edit{width:100%;font-size:11px}
-.review-confirm{background:#334155;color:#e2e8f0}
+.review-confirm{background:transparent;color:#93c5fd;border:0;text-decoration:underline;font-size:11px;padding:4px 0;text-align:left;cursor:pointer}
+.review-confirm:hover{color:#bfdbfe}
+.review-confirm:focus-visible{outline:2px solid #93c5fd;outline-offset:2px}
 
 .review-result{font-weight:600;color:#e2e8f0}
 
@@ -642,3 +648,15 @@ nav button:focus-visible, #model-status-card :focus-visible, #tab-vault :focus-v
 .vault-backup { margin-top: 14px; padding-top: 12px; border-top: 1px solid #1e293b; }
 .vault-backup-label { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #94a3b8; margin-bottom: 8px; }
 .vault-backup .btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* Vault list scrolls inside a fixed height: a scroll-shadow at the bottom edge shows there is more. */
+#vault-entries-container {
+  background:
+    linear-gradient(var(--card, #1e293b) 30%, rgba(0, 0, 0, 0)) center top,
+    linear-gradient(rgba(0, 0, 0, 0), var(--card, #1e293b) 70%) center bottom,
+    radial-gradient(farthest-side at 50% 0, rgba(0, 0, 0, 0.55), rgba(0, 0, 0, 0)) center top,
+    radial-gradient(farthest-side at 50% 100%, rgba(0, 0, 0, 0.55), rgba(0, 0, 0, 0)) center bottom;
+  background-repeat: no-repeat;
+  background-size: 100% 24px, 100% 24px, 100% 10px, 100% 10px;
+  background-attachment: local, local, scroll, scroll;
+}
