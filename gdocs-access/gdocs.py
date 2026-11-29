@@ -28,6 +28,9 @@ HERE = Path(__file__).resolve().parent
 SCOPES = [
     "https://www.googleapis.com/auth/documents",
     "https://www.googleapis.com/auth/drive.readonly",
+    # Ledger writes append directly to the Agent Ledger Sheet; without
+    # this scope every append 403s and falls back to the Form.
+    "https://www.googleapis.com/auth/spreadsheets",
 ]
 
 # Export (plain-text read) only needs readonly access, so a token granted
