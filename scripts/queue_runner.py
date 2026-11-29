@@ -621,7 +621,15 @@ def discover_ready(config, issues, completed):
 def skip_reason(issue):
     if issue.get("merged") is True or issue.get("fixed") is True:
         return "already merged or fixed"
-    return None
+    if issue.get("requires_human") is True:
+        return "requires a human decision"
+    labels = {
+        label.get("name") if isinstance(label, dict) else label
+        for label in issue.get("labels", [])
+    }
+    if "hold" in labels:
+        return "operator hold label"
+    return issue.get("skip_reason")
 
 
 def only_issue_keys(value):
