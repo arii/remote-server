@@ -4,12 +4,18 @@
 // TRAINING split, and keeps a line only if it improves the training score AND
 // does not lower the HELD-OUT score. A rejected line is never applied, so the
 // previous guidance is the rollback state. Each round is reported.
-// `generate(guidance, input)` is injected: the side panel passes the real
-// session, so no model call happens in this module.
+// `generate(guidance, input)` and `propose({failures, history, guidance})` are
+// injected: the side panel passes the real model session. `propose` sees what
+// failed and every earlier round (line, decision, scores), so later rounds are
+// informed by earlier outcomes. There is no template fallback: without a
+// proposer the loop refuses to run. The held-out samples are reused for every
+// round's decision (selection risk), and the grader is the user's own
+// expectations, so this checks for no regression, not generalization.
 // ============================================================================
 
-import { scoreOutput, suggestFromFailures } from "./prompt-eval.js";
-import { appendGuidanceLine } from "./prompt-guidance.js";
+import { scoreOutput } from "./prompt-eval.js";
+import { appendGuidanceLine, looksLikePii } from "./prompt-guidance.js";
+import { sanitizeGuidance } from "./prompts.js";
 
 export const MIN_SAMPLES = 3;
 export const MAX_ROUNDS = 5;
@@ -29,7 +35,8 @@ async function scoreSet(cases, guidance, generate) {
   return { results, score };
 }
 
-export async function improveGuidance({ cases, guidance, generate, vaultValues = [], maxRounds = MAX_ROUNDS }) {
+export async function improveGuidance({ cases, guidance, generate, propose, vaultValues = [], maxRounds = MAX_ROUNDS }) {
+  if (typeof propose !== "function") throw new Error("No proposer available: automatic improvement needs a model to propose guidance.");
   if (cases.length < MIN_SAMPLES) {
     throw new Error(`Need at least ${MIN_SAMPLES} saved samples to keep one aside for checking; found ${cases.length}.`);
   }
@@ -41,9 +48,11 @@ export async function improveGuidance({ cases, guidance, generate, vaultValues =
   let holdRun = await scoreSet(holdout, current, generate);
   const start = { train: trainRun.score, holdout: holdRun.score };
   for (let round = 1; round <= maxRounds && trainRun.score < 1; round++) {
-    const candidate = suggestFromFailures(trainRun.results, { vaultValues, guidance: current })
-      .find((s) => !rejected.has(s.guidance));
-    if (!candidate) break;
+    const failures = trainRun.results.flatMap((r, i) => (r.failures || []).map((f) => ({ ...f, sample: train[i].input })));
+    const raw = await propose({ failures, history: rounds.map(({ line, decision, reason, train: t, holdout: h }) => ({ line, decision, reason, train: t, holdout: h })), guidance: current });
+    const line = sanitizeGuidance(raw);
+    if (!line || looksLikePii(line, vaultValues) || rejected.has(line)) break;
+    const candidate = { guidance: line, promptId: "ask" };
     const next = appendGuidanceLine(current, candidate.promptId, candidate.guidance, { source: "suggestion" });
     const nextTrain = await scoreSet(train, next, generate);
     const nextHold = await scoreSet(holdout, next, generate);
