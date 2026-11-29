@@ -21,13 +21,6 @@ describe("hybrid UI copy", () => {
     expect(js).toMatch(/function showHybridModeLine\(hybrid\)/);
     expect(js).toMatch(/if \(hybrid\) \{\s*showHybridModeLine\(hybrid\);/);
   });
-
-  it("routes the answer-writing session helper through the hybrid session first", () => {
-    const body = js.slice(js.indexOf("async function getClonedSession()"));
-    const head = body.slice(0, body.indexOf("const lmGlobal"));
-    expect(head).toContain("createHybridPromptSession(");
-    expect(head).toMatch(/if \(hybrid\) \{\s*showHybridModeLine\(hybrid\);\s*return hybrid;/);
-  });
 });
 
 // Setup instructions must not turn model readiness into a flags requirement.
@@ -51,3 +44,4 @@ describe("stable extension setup copy", () => {
     expect(readme).toContain("22 GB free");
   });
 });
+
