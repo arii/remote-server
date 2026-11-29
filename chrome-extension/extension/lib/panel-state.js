@@ -109,3 +109,27 @@ export function improveCloudNotice(report, { cloudConfigured = false, action = "
   }
   return `${path} Improving runs your saved samples through the model, so your saved sample questions, the model's answers and the guidance lines tried are sent to the model, and so they can leave this device. Your Ask source ticks do not apply here.`;
 }
+
+// Auto-Fill drafting sends the page text excerpt and the vault facts used in
+// each draft prompt to the model. Cloud can be used, so ask first and say what leaves.
+export function autofillCloudNotice(report, { cloudConfigured = false, pageChars = 0, maxPageChars = 2500 } = {}) {
+  if (!cloudConfigured) return null;
+  const path = !report
+    ? "Chrome's on-device model is used when it is available; otherwise Google's Firebase AI Logic in the cloud is used."
+    : report.languageModel === "available"
+      ? "Chrome's on-device model is used first; Google's Firebase AI Logic in the cloud is used if it fails."
+      : "On-device AI is not available here, so drafting would go to Google's Firebase AI Logic in the cloud.";
+  const page = pageChars > 0
+    ? `an excerpt of this page's text (${Math.min(pageChars, maxPageChars)} of up to ${maxPageChars} characters)`
+    : "no page text (this page has none to send)";
+  return `${path} Drafting essay answers sends, for each question, ${page}, the question itself, and the vault facts used for the draft (your bio, work, education and profile links). They can leave this device.`;
+}
+
+// Which backend answered the last prompt. Never says on-device unless known.
+export function backendLabel(session) {
+  if (!session) return "backend unknown";
+  if (!session.isHybrid) return "on-device (Chrome built-in model)";
+  if (session.lastBackend === "on_device") return "on-device";
+  if (session.lastBackend === "in_cloud") return "cloud (Firebase AI Logic)";
+  return "backend not reported (on-device or cloud)";
+}
