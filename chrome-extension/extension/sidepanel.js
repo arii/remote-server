@@ -609,7 +609,7 @@ function showHybridModeLine(hybrid) {
   if (!el) return;
   let text = "Hybrid mode active: Firebase AI Logic configured. Prompts prefer the on-device model and may fall back to cloud inference via Firebase.";
   if (!getHybridStatus().appCheckActive) {
-    text += " App Check is not active in this build, so a cloud fallback may be rejected if your Firebase project enforces it.";
+    text += " App Check is not active (no debug token set), so a cloud fallback may be rejected if your Firebase project enforces it.";
   }
   el.textContent = text;
   el.style.display = "";
