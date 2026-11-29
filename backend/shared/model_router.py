@@ -597,35 +597,6 @@ PROFILE_PROVIDERS = {
 PIPELINE_STAGES = frozenset(("coder", "spec", "audit"))
 
 
-def _gateway_strong_models():
-    """Parse TWT_STRONG_MODELS (the gateway's provider->model JSON), or None if unset."""
-    from backend.shared import twt_provenance
-
-    raw = _env("TWT_STRONG_MODELS")
-    if not raw:
-        return None
-    guidance = (
-        "TWT_STRONG_MODELS must be a non-empty JSON object of provider -> model id "
-        "(same value the gateway uses for route:strong)"
-    )
-    try:
-        parsed = json.loads(raw)
-    except ValueError as exc:
-        raise twt_provenance.TwTPreflightError(
-            f"{guidance}: invalid JSON ({exc})"
-        ) from exc
-    if (
-        not isinstance(parsed, dict)
-        or not parsed
-        or not all(
-            isinstance(k, str) and k and isinstance(v, str) and v.strip()
-            for k, v in parsed.items()
-        )
-    ):
-        raise twt_provenance.TwTPreflightError(f"{guidance}; got {raw[:200]!r}")
-    return parsed
-
-
 def preflight_gateway(spec=None, expected_sha=None, stage=None):
     """Preflight check for TwT gateway capabilities and provenance before paid inference."""
     spec = dict(spec) if spec else resolve_llm()
@@ -657,9 +628,11 @@ def preflight_gateway(spec=None, expected_sha=None, stage=None):
                 provider_models[provider_name] = override
     extra = {}
     if model == TWT_STRONG_ROUTE:
-        # route:strong is resolved gateway-side and is absent from /v1/models;
-        # validate the gateway's own strong map when we can see it.
-        provider_models = _gateway_strong_models()
+        # route:strong resolves gateway-side and is absent from
+        # /v1/models; there is no client-side map to validate it
+        # against (TWT_STRONG_MODELS is dead: the gateway derives
+        # strong candidates from its synced catalog).
+        provider_models = None
     elif model and not is_default_route:
         extra["model_ids"] = [model]
     sha = expected_sha or _env("TWT_EXPECTED_SHA")

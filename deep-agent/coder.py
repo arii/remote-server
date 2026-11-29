@@ -65,6 +65,7 @@ from backend.shared.s5tools import (  # noqa: E402,F401
     CHECK_TIMEOUT,
     FRONTEND_VITEST_PREFIX,
     TEST_FILE_RE,
+    UNITTEST_MODULE_RE,
     UNITTEST_PREFIX,
     active_checkout_path,
     allowed_commands_text,
@@ -414,20 +415,6 @@ def build_model(model_override=None):
     return model_router.build_chat_model(spec=spec, think=think, stage="coder")
 
 
-def build_fallback_model(model_name):
-    from backend.shared import model_router
-
-    spec = model_router.resolve_llm(prefer="twt")
-    if spec["provider"] != "twt":
-        raise RuntimeError("coder fallback requires TwT; local-only mode forbids it")
-    spec = dict(spec, model=model_name)
-    spec.pop("provider_models", None)
-    spec.pop("provider_reasoning_effort", None)
-    return model_router.build_chat_model(
-        spec=spec, think=os.environ.get("CODER_THINK", "") == "1"
-    )
-
-
 def _default_plan_fn(brief, worktree_root, context):
     """Out-of-the-box planner: model proposes plan + files, parsed
     deterministically. Injectable seam is build_model (monkeypatch in
@@ -590,6 +577,47 @@ def extract_verification_commands(text):
     return commands
 
 
+def _spec_command_targets_exist(worktree, argv):
+    """True when every test file a spec-derived command names still exists.
+
+    Specs written against an older tree name deleted test files; pytest
+    exits 4 without running anything and the pipeline hard-blocks
+    (#1814 class). Commands with no recognizable test targets (git
+    inspect, pnpm, vitest, bare `pytest`) pass through unfiltered.
+    """
+    tupled = tuple(argv)
+
+    def exists_file(name):
+        try:
+            resolved = Path(active_checkout_path(worktree, name))
+        except ValueError:
+            return False
+        return resolved.is_file() or resolved.is_dir()
+
+    if tupled[:3] == tuple(UNITTEST_PREFIX):
+        for module in tupled[3:]:
+            if not UNITTEST_MODULE_RE.fullmatch(module):
+                continue
+            parts = module.split(".")
+            for cut in range(len(parts), 0, -1):
+                if exists_file("/".join(parts[:cut]) + ".py"):
+                    break
+            else:
+                return False
+        return True
+    if tupled[:3] == ("python3", "-m", "pytest") or tupled[:1] == ("pytest",):
+        rest = tupled[3:] if tupled[:1] == ("python3",) else tupled[1:]
+        targets = [arg.split("::")[0] for arg in rest if not arg.startswith("-")]
+        return all(exists_file(target) for target in targets)
+    if (
+        len(tupled) == 2
+        and tupled[0] == "python3"
+        and TEST_FILE_RE.fullmatch(tupled[1])
+    ):
+        return exists_file(tupled[1])
+    return True
+
+
 def _brief_verification_commands(worktree, brief, repo):
     commands = []
     if brief:
@@ -617,7 +645,11 @@ def _brief_verification_commands(worktree, brief, repo):
             argv = shlex.split(cmd)
         except ValueError:
             argv = cmd.split()
-        if check_allowed(argv, repo) and cmd not in valid:
+        if (
+            check_allowed(argv, repo)
+            and _spec_command_targets_exist(worktree, argv)
+            and cmd not in valid
+        ):
             valid.append(cmd)
     return valid
 
@@ -1428,7 +1460,13 @@ class WriteTracker(set):
         self.verification_lock = threading.Lock()
 
     def record_check(self, argv, passed, generation):
-        if generation != self.mutations or not is_test_command(argv):
+        # Every executed check command counts, not just test suites:
+        # static-only edits (docs, config, workflows) verify through
+        # `git diff --check`, and ignoring those results made
+        # config-only changes unverifiable by construction (#1489 class).
+        # Per-file coverage is still enforced by verified(): a recorded
+        # inspect command never stands in for a missing targeted check.
+        if generation != self.mutations:
             return False
         if self.check_generation != generation:
             self.checks.clear()
@@ -3133,7 +3171,6 @@ def _run_coder_attempt(
     model_override=None,
     catalog=None,
     repo=None,
-    fallback_model=None,
     prior_files=(),
     deadline=None,
     thread_floor=0,
@@ -3163,11 +3200,7 @@ def _run_coder_attempt(
     started = time.time()
     deadline = time.monotonic() + timeout if deadline is None else deadline
     override = model_override or tier_model(model_tier, brief=brief, catalog=catalog)
-    model, spec = (
-        build_fallback_model(fallback_model)
-        if fallback_model
-        else build_model(override)
-    )
+    model, spec = build_model(override)
     recorder = observe.TraceRecorder(observe.default_trace_path("coder", thread))
     if meter is not None:
         meter["trace"] = recorder.path

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -558,12 +559,35 @@ def repo_discard_untracked(repo: str, run=None) -> dict[str, Any]:
     )
 
 
-def repo_sync(repo: str, run=None) -> dict[str, Any]:
-    """Fetch origin and rebase onto origin/main (#927).
+def _default_branch_ref(run, path) -> str:
+    """origin/<branch> from origin/HEAD, falling back to origin/main."""
+    try:
+        resolved = _git_run(
+            run,
+            ["symbolic-ref", "refs/remotes/origin/HEAD"],
+            path,
+            timeout=REPO_ACTION_TIMEOUT,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return "origin/main"
+    if resolved.returncode == 0:
+        ref = (resolved.stdout or "").strip()
+        if ref.startswith("refs/remotes/origin/") and len(ref) > len(
+            "refs/remotes/origin/"
+        ):
+            return "origin/" + ref.split("/")[-1]
+    return "origin/main"
 
-    Refuses dirty trees with a plain message; a failed rebase is
-    always aborted so the tree is left unchanged. Same
-    return/error contract as repo_stash.
+
+def repo_sync(repo: str, run=None) -> dict[str, Any]:
+    """Fetch origin and rebase onto the default branch (#927).
+
+    The branch is discovered from origin/HEAD, never hardcoded:
+    checkouts tracking a non-main default (e.g. hrm's leader)
+    otherwise fail with "origin/main not found". Refuses dirty
+    trees with a plain message; a failed rebase is always aborted
+    so the tree is left unchanged. Same return/error contract as
+    repo_stash.
     """
     import subprocess
 
@@ -588,27 +612,24 @@ def repo_sync(repo: str, run=None) -> dict[str, Any]:
                 pre is not None and not pre,
                 "fetch failed; check network, then retry",
             )
-        verify = _git_run(
-            run, ["rev-parse", "--verify", "--quiet", "origin/main"], path
-        )
+        ref = _default_branch_ref(run, path)
+        verify = _git_run(run, ["rev-parse", "--verify", "--quiet", ref], path)
         if verify.returncode != 0:
             return _action_result(
                 "sync",
                 name,
                 False,
                 pre is not None and not pre,
-                "origin/main not found; sync by hand",
+                f"{ref} not found; sync by hand",
             )
-        rebase = _git_run(
-            run, ["rebase", "origin/main"], path, timeout=REPO_ACTION_TIMEOUT
-        )
+        rebase = _git_run(run, ["rebase", ref], path, timeout=REPO_ACTION_TIMEOUT)
         if rebase.returncode == 0:
             post = _action_status_lines(run, path)
             out = f"{rebase.stdout or ''}\n{rebase.stderr or ''}"
             detail = (
-                "already up to date with origin/main"
+                f"already up to date with {ref}"
                 if "up to date" in out
-                else "rebased onto origin/main"
+                else f"rebased onto {ref}"
             )
             return _action_result(
                 "sync", name, True, post is not None and not post, detail

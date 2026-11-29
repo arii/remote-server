@@ -7,7 +7,7 @@
 #   - it is not locked and not detached,
 #   - its tree is clean (no uncommitted changes and no untracked
 #     files at all — unknown files block pruning),
-#   - its branch is landed: every branch commit is in origin/main,
+#   - its branch is landed: every branch commit is in origin/$BASE,
 #     or GitHub reports a MERGED PR for the branch head
 #     (squash-merges rewrite SHAs, so ancestry alone misses them).
 # Every unknown or ignored file blocks deletion, including agent artifacts.
@@ -21,14 +21,18 @@ if [ "${1:-}" = "--prune" ]; then
 fi
 
 TOPLEVEL="$(git rev-parse --show-toplevel)" || exit 1
-git fetch -q origin main 2>/dev/null || { echo "KEEP all -- fetch failed; no deletion against stale refs"; exit 1; }
+# Default branch is discovered, never hardcoded: repos like hrm track
+# `leader`, and fetching a missing `main` aborted the whole sweep.
+BASE="$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null | sed 's|^refs/remotes/origin/||')"
+[ -n "$BASE" ] || BASE=main
+git fetch -q origin "$BASE" 2>/dev/null || { echo "KEEP all -- fetch failed; no deletion against stale refs"; exit 1; }
 HAVE_GH=0
 command -v gh >/dev/null 2>&1 && HAVE_GH=1
 
-# landed <branch> <head>: 0 when the branch's work is in origin/main
+# landed <branch> <head>: 0 when the branch's work is in origin/$BASE
 # (true merge) or its PR merged (squash/rebase merge).
 landed() {
-    git merge-base --is-ancestor "$2" origin/main 2>/dev/null && return 0
+    git merge-base --is-ancestor "$2" "origin/$BASE" 2>/dev/null && return 0
     if [ "$HAVE_GH" -eq 1 ]; then
         # Match the actual merged head, never just a reused branch name.
         gh pr list --head "$1" --state merged --json headRefOid \
@@ -38,15 +42,15 @@ landed() {
 }
 
 # delete_branch <branch> <tip>: -d first; if that refuses only
-# because the current checkout is not on main, -D is still safe
-# when every branch commit is provably inside origin/main.
+# because the current checkout is not on the default branch, -D is
+# still safe when every branch commit is provably inside origin/$BASE.
 # Anything else is kept and reported.
 delete_branch() {
     git branch -d "$1" 2>/dev/null && return 0
-    if git merge-base --is-ancestor "$2" origin/main 2>/dev/null; then
+    if git merge-base --is-ancestor "$2" "origin/$BASE" 2>/dev/null; then
         git branch -D "$1" 2>/dev/null && return 0
     fi
-    echo "      (branch $1 kept: not fully contained in origin/main)"
+    echo "      (branch $1 kept: not fully contained in origin/$BASE)"
     return 1
 }
 
@@ -67,7 +71,7 @@ flush_tree() {
     [ -z "$path" ] && return 0
     if [ "$path" = "$TOPLEVEL" ]; then
         echo "SELF  $path [$branch] -- the tree running this script, never touched"
-    elif [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
+    elif [ "$branch" = "main" ] || [ "$branch" = "master" ] || [ "$branch" = "$BASE" ]; then
         echo "KEEP  $path [$branch] -- protected branch"
     elif [ "$locked" -eq 1 ]; then
         echo "KEEP  $path [$branch] -- locked"
@@ -79,7 +83,7 @@ flush_tree() {
         echo "KEEP  $path [$branch] -- status failed"
     elif [ -s "$status_file" ]; then
         echo "KEEP  $path [$branch] -- dirty or unknown files (including ignored)"
-    elif ! agent_owned "$branch" && [ "$(git rev-list --count "$head" --not origin/main 2>/dev/null || echo 1)" -eq 0 ]; then
+    elif ! agent_owned "$branch" && [ "$(git rev-list --count "$head" --not "origin/$BASE" 2>/dev/null || echo 1)" -eq 0 ]; then
         echo "KEEP  $path [$branch] -- empty non-agent branch, owner decides"
     elif landed "$branch" "$head"; then
         echo "PRUNE $path [$branch]"
@@ -110,10 +114,11 @@ while IFS= read -r line; do
 done < <(git worktree list --porcelain)
 flush_tree
 
-echo "--- branches without a worktree, merged into origin/main ---"
+echo "--- branches without a worktree, merged into origin/$BASE ---"
 git worktree list --porcelain | grep '^branch ' | sort -u > /tmp/prune_wt_branches.$$
 git branch --format='%(refname:short)' | while IFS= read -r b; do
     [ "$b" = "main" ] && continue
+    [ "$b" = "$BASE" ] && continue
     if grep -qx "branch refs/heads/$b" /tmp/prune_wt_branches.$$ 2>/dev/null; then
         continue
     fi

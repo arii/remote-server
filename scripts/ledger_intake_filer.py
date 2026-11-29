@@ -33,8 +33,8 @@ import urllib.parse
 import urllib.request
 
 OWNER = "arii"
-ALLOWED_REPOS = ("remote-server", "boomtick", "posture-guard")
-MAX_PER_DAY_DEFAULT = 5
+ALLOWED_REPOS = ("remote-server", "boomtick", "backup")
+MAX_PER_DAY_DEFAULT = 20
 REQUIRED_FIELDS = ("title", "repo", "problem", "scope", "done_when")
 FIELD_LABELS = {
     "title": "title",
