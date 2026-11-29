@@ -43,13 +43,21 @@ export function isUserConfirmed(entry, query) {
 }
 
 const STOP = new Set(["about", "which", "their", "there", "would", "could", "should", "these", "those", "where", "while", "being", "other", "using", "through"]);
-const words = (s) => (norm(s).match(/[a-z]{5,}/g) || []).filter((w) => !STOP.has(w));
+// Light stemming so "sets"/"setting" and "controls"/"controlling" count as the same word.
+const stem = (w) => (w.length > 6 ? w.replace(/(ing|ed|es|s)$/, "") : w.replace(/s$/, ""));
+const words = (s) => (norm(s).match(/[a-z]{5,}/g) || []).filter((w) => !STOP.has(w)).map(stem);
 
 // Keep only sentences whose content words are mostly present in one fact line.
 // Returns {kept, dropped, support}. Still lexical: the result is a draft for
 // review, never proof, and is never written to the page without acceptance.
 export function supportedSentences(text, factLines) {
-  const lines = (factLines || []).map((l) => ({ l, w: new Set(words(l)) }));
+  const raw = factLines || [];
+  // A sentence may paraphrase two adjacent lines (a page sentence and the next), so each line is
+  // also tried joined with its neighbour. Unrelated lines are never joined.
+  const lines = raw.flatMap((l, i) => [
+    { l, w: new Set(words(l)) },
+    ...(i + 1 < raw.length && raw[i + 1] ? [{ l: `${l} ${raw[i + 1]}`, w: new Set(words(`${l} ${raw[i + 1]}`)) }] : [])
+  ]);
   const kept = [];
   const dropped = [];
   const support = [];
@@ -89,14 +97,25 @@ export function checkGrounding(text, facts, { banned = [] } = {}) {
   return { ok: true };
 }
 
+// Lines of the page's own text (the form page the user is on) usable as grounding for answers
+// about the page or organization. Untrusted data: lexical support only, never proof.
+export function pageFactLines(pageContext) {
+  const text = String(pageContext?.rawTextExcerpt || "");
+  return text
+    .split(/(?<=[.!?])\s+/)
+    .map((x) => x.trim())
+    .filter((x) => x.length >= 30)
+    .slice(0, 40);
+}
+
 // Suggestion record kept for the review list; provenance says where it came from.
-export function makeSuggestion(field, { value, source, entry = null, reason = "", support = [], dropped = [], verified = false }) {
+export function makeSuggestion(field, { value, source, entry = null, reason = "", support = [], dropped = [], verified = false, provenance = "" }) {
   return {
     fieldId: field.fieldId,
     query: field.query,
     value,
     source, // "vault" | "ai-draft"
-    provenance: entry ? `Vault entry "${entry.key}"` : "Generated on this device from your vault facts",
+    provenance: provenance || (entry ? `Vault entry "${entry.key}"` : "Drafted by the available model (on-device or cloud, see the AI Model panel) from your vault facts"),
     entryId: entry?.id || null,
     reason,
     verified,
