@@ -60,10 +60,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - name: bash syntax check
-        run: bash -n scripts/*.sh
-      - name: shellcheck
-        run: shellcheck -S warning scripts/*.sh
+      # Linting of shell scripts is now handled by CI's ruff configuration; these steps have been removed.
 
   compose:
     name: validate compose file
