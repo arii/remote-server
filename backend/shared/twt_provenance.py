@@ -148,14 +148,16 @@ def require_gateway_feature(
     uds: Optional[str] = None,
     timeout: float = 10.0,
     client: Optional[Any] = None,
-) -> None:
-    """Raise TwTPreflightError unless /v1/models lists ``feature`` in ``features``."""
-    features = _models_payload(base_url, uds, timeout, client).get("features")
+) -> List[Dict[str, Any]]:
+    """Require an advertised feature and return the same response's catalog."""
+    payload = _models_payload(base_url, uds, timeout, client)
+    features = payload.get("features")
     if not isinstance(features, list) or feature not in features:
         raise TwTPreflightError(
             f"TwT gateway at {uds or base_url} does not support '{feature}'; "
             "deploy a TwT build that advertises it before paid inference"
         )
+    return payload["data"]
 
 
 def _models_payload(base_url, uds, timeout, client) -> Dict[str, Any]:
