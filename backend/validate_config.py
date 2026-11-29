@@ -1,11 +1,6 @@
 """Validate loose repo configs against config/schema.json (issue #202).
 
-Stdlib only. Implements the schema subset the file uses: type,
-required, properties, items, enum, minimum, minProperties, local
-$ref, and forbidSubstring (rejects a substring anywhere in the
-file's JSON, e.g. "@latest" in a pinned config). The .env.example
-section instead checks that every non-defaulted ${VAR} in
-docker-compose.yml is documented there.
+Stdlib only.
 """
 
 import json
@@ -16,14 +11,16 @@ import sys
 SCHEMA_REL = os.path.join("config", "schema.json")
 ENV_SECTION = ".env.example"
 COMPOSE_FILE = "docker-compose.yml"
-VAR_RE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(:[-?][^}]*)?\}"
-                    r"|([A-Za-z_][A-Za-z0-9_]*))")
+VAR_RE = re.compile(
+    r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(:[-?][^}]*)?\}"
+    r"|([A-Za-z_][A-Za-z0-9_]*))"
+)
 
 
 def _resolve(node, defs):
     ref = node.get("$ref", "")
     if ref.startswith("#/$defs/"):
-        return defs.get(ref[len("#/$defs/"):], {})
+        return defs.get(ref[len("#/$defs/") :], {})
     return node
 
 
@@ -49,8 +46,7 @@ def _check(data, node, defs, path, errors):
             errors.append(f"{path}: want array")
             return
         for i, value in enumerate(data):
-            _check(value, node.get("items", {}), defs,
-                   f"{path}[{i}]", errors)
+            _check(value, node.get("items", {}), defs, f"{path}[{i}]", errors)
     elif want == "string":
         if not isinstance(data, str):
             errors.append(f"{path}: want string")
@@ -63,8 +59,7 @@ def _check(data, node, defs, path, errors):
     if "enum" in node and data not in node["enum"]:
         errors.append(f"{path}: not one of {node['enum']!r}")
     floor = node.get("minimum")
-    if floor is not None and isinstance(data, (int, float)) \
-            and data < floor:
+    if floor is not None and isinstance(data, (int, float)) and data < floor:
         errors.append(f"{path}: want >= {floor}")
 
 
@@ -84,13 +79,15 @@ def check_env_keys(root):
             needed.add(m.group(1))
     try:
         with open(os.path.join(root, ENV_SECTION), encoding="utf-8") as f:
-            documented = set(re.findall(r"^#?\s*([A-Za-z_][A-Za-z0-9_]*)\s*=",
-                                         f.read(), re.M))
+            documented = set(
+                re.findall(r"^#?\s*([A-Za-z_][A-Za-z0-9_]*)\s*=", f.read(), re.M)
+            )
     except OSError:
         return [f"{ENV_SECTION}: file missing"]
     skip = {"HOME", "PATH", "PWD", "USER", "HOSTNAME"}
-    return sorted(f"{ENV_SECTION}: undocumented ${v}"
-                  for v in needed - documented - skip)
+    return sorted(
+        f"{ENV_SECTION}: undocumented ${v}" for v in needed - documented - skip
+    )
 
 
 def _check_forbidden(data, needle, path, errors):

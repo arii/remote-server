@@ -294,6 +294,7 @@
     "number": 126,
     "title": "Cut unit tests from CI gates: only functional integration tests block, and stop requiring tests per change",
     "created_at": "2026-11-27T18:51:57Z",
-    "group": "proof-dispatch"
+    "group": "proof-dispatch",
+    "skip_reason": "Needs live database access unavailable in this sandbox (10 failed attempts); re-enable when an integration DB is reachable"
   }
 ]
