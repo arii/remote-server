@@ -38,8 +38,12 @@ example absolute paths with persistent paths in your deployment:
 }
 ```
 
-Run `python3 scripts/queue_runner.py --config /absolute/queue-config.json`, or set
-`QUEUE_CONFIG` instead of passing `--config`. No runtime path is inferred from a
+Run `PYTHONPATH=<pipeline_checkout> python3 scripts/queue_runner.py --config
+/absolute/queue-config.json`, or set `QUEUE_CONFIG` instead of passing
+`--config`. The supervisor needs the pipeline checkout on `PYTHONPATH` for its
+own dispatch-time imports (`backend.shared.task_router` tier routing); without
+it routing degrades silently to label/failure escalation only, burning default
+attempts on hard tasks. No runtime path is inferred from a
 Devin session. `pipeline_checkout` and `repo_paths` are paths **inside the worker**;
 `state_dir` is the supervisor's path and `runtime_state_dir` is the worker's path
 to the **same persistent directory**. The worker source travels over stdin. The
