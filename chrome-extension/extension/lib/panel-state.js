@@ -10,13 +10,15 @@ const KEYS = Object.keys(NAMES);
 // report: {languageModel, summarizer, writer} availability strings, or null
 // while checking. Strings: "available", "downloadable", "downloading",
 // "unavailable".
-export function modelPanelView(report) {
+export function modelPanelView(report, { cloudConfigured = false } = {}) {
   if (!report) {
     return { phase: "checking", allReady: false, promptReady: false, showProgress: false, showDownloadButton: false, summary: "Checking on-device models...", ctaText: "Checking on-device models...", headline: "Checking on-device AI...", detail: "", action: null };
   }
   const states = KEYS.map((k) => report[k]);
   const allReady = states.every((s) => s === "available");
-  const promptReady = report.languageModel === "available";
+  // A configured Firebase AI Logic fallback answers prompts when the built-in
+  // Prompt model is not available, so prompt tools stay usable.
+  const promptReady = report.languageModel === "available" || cloudConfigured;
   const downloading = states.includes("downloading");
   const downloadable = states.includes("downloadable");
   const showDownloadButton = downloading || downloadable;
