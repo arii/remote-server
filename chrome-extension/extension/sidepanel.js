@@ -980,7 +980,23 @@ document.getElementById("btn-eval-save").addEventListener("click", async () => {
   await renderEvalSamples();
 });
 
+// Run samples sends every saved question to the model too, so it asks first
+// when cloud can be used. Both buttons share one consent box; pendingConsent
+// says which one "Send" resumes.
+let pendingConsent = null;
 document.getElementById("btn-eval-run").addEventListener("click", async () => {
+  await cloudConfigCheck;
+  const notice = improveCloudNotice(lastModelReport, { cloudConfigured, action: "run" });
+  if (notice) {
+    pendingConsent = runSamples;
+    document.getElementById("improve-cloud-consent-text").textContent = notice;
+    document.getElementById("btn-improve-consent-yes").textContent = "Send and run";
+    document.getElementById("improve-cloud-consent").style.display = "";
+    return;
+  }
+  await runSamples();
+});
+async function runSamples() {
   const out = document.getElementById("sandbox-eval-results");
   const list = document.getElementById("sandbox-eval-suggestions");
   list.textContent = "";
@@ -1045,7 +1061,7 @@ document.getElementById("btn-eval-run").addEventListener("click", async () => {
     row.append(label, row2);
     list.append(row);
   }
-});
+}
 
 // Runs up to 5 rounds: each proposed guidance line is kept only if training
 // samples improve and the held-out sample does not drop (lib/self-improve.js).
@@ -1066,7 +1082,9 @@ document.getElementById("btn-eval-improve").addEventListener("click", async (eve
   await cloudConfigCheck;
   const notice = improveCloudNotice(lastModelReport, { cloudConfigured });
   if (notice) {
+    pendingConsent = () => runImprove(document.getElementById("btn-eval-improve"));
     document.getElementById("improve-cloud-consent-text").textContent = notice;
+    document.getElementById("btn-improve-consent-yes").textContent = "Send and improve";
     improveConsent.box().style.display = "";
     return;
   }
@@ -1074,11 +1092,14 @@ document.getElementById("btn-eval-improve").addEventListener("click", async (eve
 });
 document.getElementById("btn-improve-consent-no").addEventListener("click", () => {
   improveConsent.hide();
+  pendingConsent = null;
   document.getElementById("sandbox-eval-results").textContent = "Cancelled. Nothing was sent.";
 });
 document.getElementById("btn-improve-consent-yes").addEventListener("click", async () => {
   improveConsent.hide();
-  await runImprove(document.getElementById("btn-eval-improve"));
+  const resume = pendingConsent;
+  pendingConsent = null;
+  await resume?.();
 });
 async function runImprove(button) {
   if (improveRunning) return;
@@ -1573,7 +1594,7 @@ document.getElementById("btn-autofill-now").addEventListener("click", async () =
     // 4. Stage 2: On-Device LLM synthesis ONLY for remaining tailored essays or unmapped fields
     if (longFormFields.length > 0) {
       btn.textContent = `Stage 2: Tailoring ${longFormFields.length} Essay/Cover Letter Field(s)...`;
-      Telemetry.updateStage(`[3/4] Streaming Gemini Nano Synthesis for ${longFormFields.length} field(s)...`, 65);
+      Telemetry.updateStage(`[3/4] Writing ${longFormFields.length} field(s) with the available model...`, 65);
       const session = await getClonedSession();
 
       if (session) {
