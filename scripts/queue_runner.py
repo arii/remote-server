@@ -418,6 +418,13 @@ def install_budget_guard(cap, directory, fatal, stops=None):
         return stop
 
     def next_attempt(model, error, phase, previous_wait):
+        if phase == "google":
+            print(
+                "TWT_PAID_FALLBACK nebius reason=google_paid_exhausted",
+                file=sys.stderr,
+                flush=True,
+            )
+            return "nebius", 0
         if phase != "free":
             stop = refused(error)
             if stop is not None:
@@ -443,11 +450,11 @@ def install_budget_guard(cap, directory, fatal, stops=None):
             return "free", wait
         reason = "free_replays_exhausted" if previous_wait else "free_route_exhausted"
         print(
-            f"TWT_PAID_FALLBACK nebius reason={reason} free_trace={trace_id}",
+            f"TWT_PAID_FALLBACK google reason={reason} free_trace={trace_id}",
             file=sys.stderr,
             flush=True,
         )
-        return "nebius", 0
+        return "google", 0
 
     @contextmanager
     def attempt_ceiling(limit, phase):

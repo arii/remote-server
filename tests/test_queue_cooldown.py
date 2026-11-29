@@ -168,9 +168,16 @@ class QueueCooldownTest(unittest.TestCase):
         self.assertEqual(
             [(Decimal(cap), model, phase) for _, cap, model, phase in self.dispatched],
             [(0, "route:strong", "free")] * free
-            + ([(Decimal("0.8"), "route:strong", "nebius")] if paid else []),
+            + (
+                [
+                    (Decimal("0.8"), "route:strong", "google"),
+                    (Decimal("0.8"), "route:strong", "nebius"),
+                ]
+                if paid
+                else []
+            ),
         )
-        self.assertEqual(len(set(traces)), free + paid)
+        self.assertEqual(len(set(traces)), free + (2 if paid else 0))
         for n in range(1, len(traces)):
             self.assertIn(set(traces[:n]), self.spend_checks)
         self.assertEqual(
@@ -240,19 +247,31 @@ class QueueCooldownTest(unittest.TestCase):
         self.assert_attempts(free=3)
 
     def test_transport_replay_exhaustion_enters_paid_phase_once(self):
-        self.responses[1:1] = [self.free_replay_timeout(), self.free_replay_timeout()]
+        self.responses[1:1] = [
+            self.free_replay_timeout(),
+            self.free_replay_timeout(),
+            self.exhausted([]),
+        ]
         log = io.StringIO()
         with contextlib.redirect_stderr(log):
             self.run_model()
         self.assertEqual(self.sleep.call_args_list, [mock.call(60), mock.call(300)])
         self.assert_attempts(free=3, paid=True)
         self.assertIn(
-            f"TWT_PAID_FALLBACK nebius reason=free_replays_exhausted free_trace={self.dispatched[2][0]}",
+            f"TWT_PAID_FALLBACK google reason=free_replays_exhausted free_trace={self.dispatched[2][0]}",
+            log.getvalue(),
+        )
+        self.assertIn(
+            "TWT_PAID_FALLBACK nebius reason=google_paid_exhausted",
             log.getvalue(),
         )
 
     def test_async_transport_replay_exhaustion_enters_paid_phase_once(self):
-        self.responses[1:1] = [self.free_replay_timeout(), self.free_replay_timeout()]
+        self.responses[1:1] = [
+            self.free_replay_timeout(),
+            self.free_replay_timeout(),
+            self.exhausted([]),
+        ]
         with mock.patch.object(
             queue_runner.asyncio, "sleep", new_callable=mock.AsyncMock
         ) as sleep:
@@ -264,6 +283,7 @@ class QueueCooldownTest(unittest.TestCase):
         self.responses[:1] = [
             self.exhausted(TRANSPORT_ATTEMPTS),
             self.exhausted(ATTEMPTS),
+            self.exhausted([]),
         ]
         self.run_model()
         self.sleep.assert_called_once_with(300)
@@ -282,6 +302,9 @@ class QueueCooldownTest(unittest.TestCase):
     def test_no_replay_after_paid_phase_fails(self):
         self.responses[:] = [
             self.exhausted([]),
+            self.exhausted(
+                [{"provider": "google", "model": "flash", "http_status": 429}]
+            ),
             self.exhausted(
                 [{"provider": "nebius", "model": "nano", "http_status": 429}]
             ),
@@ -308,6 +331,7 @@ class QueueCooldownTest(unittest.TestCase):
                 },
             ]
         )
+        self.responses[1:] = [self.exhausted([]), (200, {"choices": []})]
         self.run_model()
         self.assert_attempts(free=1, paid=True)
         self.sleep.assert_not_called()
@@ -327,6 +351,7 @@ class QueueCooldownTest(unittest.TestCase):
 
     def test_second_rate_limit_advances_to_paid_without_repeating_wait(self):
         self.responses.insert(1, self.exhausted(ATTEMPTS))
+        self.responses.insert(2, self.exhausted([]))
         self.run_model()
         self.sleep.assert_called_once_with(60)
         self.assert_attempts(paid=True)
