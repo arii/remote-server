@@ -49,19 +49,23 @@ export async function improveGuidance({ cases, guidance, generate, propose, vaul
   const start = { train: trainRun.score, holdout: holdRun.score };
   for (let round = 1; round <= maxRounds && trainRun.score < 1; round++) {
     const failures = trainRun.results.flatMap((r, i) => (r.failures || []).map((f) => ({ ...f, sample: train[i].input })));
-    const raw = await propose({ failures, history: rounds.map(({ line, decision, reason, train: t, holdout: h }) => ({ line, decision, reason, train: t, holdout: h })), guidance: current });
+    const raw = await propose({ failures, history: rounds.map(({ line, decision, reason, train: t, holdout: h, brokeSamples }) => ({ line, decision, reason, train: t, holdout: h, brokeSamples })), guidance: current });
     const line = sanitizeGuidance(raw);
-    if (!line || looksLikePii(line, vaultValues) || rejected.has(line)) break;
+    if (!line || looksLikePii(line, vaultValues) || rejected.has(line.toLowerCase())) break;
     const candidate = { guidance: line, promptId: "ask" };
     const next = appendGuidanceLine(current, candidate.promptId, candidate.guidance, { source: "suggestion" });
     const nextTrain = await scoreSet(train, next, generate);
     const nextHold = await scoreSet(holdout, next, generate);
+    // Training samples this line made worse, so the next proposal can avoid
+    // the same damage. Held-out inputs are never exposed to the proposer.
+    const brokeSamples = train.filter((c, i) => nextTrain.results[i].score < trainRun.results[i].score).map((c) => c.input);
     const accepted = nextTrain.score > trainRun.score && nextHold.score >= holdRun.score;
     rounds.push({
       round,
       line: candidate.guidance,
       train: [trainRun.score, nextTrain.score],
       holdout: [holdRun.score, nextHold.score],
+      brokeSamples,
       decision: accepted ? "accepted" : "rejected",
       reason: accepted ? "train up, held-out not lower"
         : nextTrain.score <= trainRun.score ? "no training gain" : "held-out score dropped"
@@ -71,7 +75,7 @@ export async function improveGuidance({ cases, guidance, generate, propose, vaul
       trainRun = nextTrain;
       holdRun = nextHold;
     } else {
-      rejected.add(candidate.guidance);
+      rejected.add(candidate.guidance.toLowerCase());
     }
   }
   return { guidance: current, rounds, start, end: { train: trainRun.score, holdout: holdRun.score } };
