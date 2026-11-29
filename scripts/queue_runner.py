@@ -263,12 +263,13 @@ def ceiling_text(cap, paid):
 
 
 CEILING_FEATURE = "request_cost_ceiling"
+QUEUE_ROUTE_FEATURE = "queue_routing_phases"
 FREE_COOLDOWN_WAIT_SECONDS = 60
 # TwT cools a free model for five minutes after an upstream transport failure.
 FREE_TRANSPORT_WAIT_SECONDS = 300
 
 
-def free_recovery_candidate(error, free_models):
+def gateway_exhaustion(error):
     if getattr(error, "status_code", None) not in (502, 503):
         return None
     body = getattr(error, "body", None)
@@ -278,12 +279,16 @@ def free_recovery_candidate(error, free_models):
     if not isinstance(body, dict) or body.get("type") != "no_provider_available":
         return None
     attempts = body.get("attempts")
-    if not isinstance(attempts, list):
-        return None
+    if isinstance(attempts, list) and all(
+        isinstance(attempt, dict) for attempt in attempts
+    ):
+        return attempts
+    return None
+
+
+def free_recovery_candidate(attempts, free_models):
     rate_limit = None
     for attempt in attempts:
-        if not isinstance(attempt, dict):
-            continue
         provider, model = attempt.get("provider"), attempt.get("model")
         if not isinstance(provider, str) or not isinstance(model, str):
             continue
@@ -348,6 +353,11 @@ def install_budget_guard(cap, directory, fatal, stops=None):
     active = []
     catalogs = {}
 
+    def is_queue_route(model):
+        return getattr(model, "openai_api_base", None) is not None and getattr(
+            model, "model_name", None
+        ) in {*model_router.TWT_DEFAULT_ROUTES, model_router.TWT_STRONG_ROUTE}
+
     def admit(model):
         with gate:
             if active:
@@ -356,26 +366,29 @@ def install_budget_guard(cap, directory, fatal, stops=None):
                 raise SafetyStop(error)
             first = [headroom()]
             base = getattr(model, "openai_api_base", None)
-            if base is not None and base not in catalogs:
+            routed = is_queue_route(model)
+            if base is not None and (base, routed) not in catalogs:
                 try:
                     from backend.shared import twt_provenance
                     from backend.shared import twt_transport
 
-                    models = twt_provenance.require_gateway_feature(
-                        CEILING_FEATURE, base, twt_transport.uds_path()
+                    required = (
+                        (CEILING_FEATURE, QUEUE_ROUTE_FEATURE)
+                        if routed
+                        else (CEILING_FEATURE,)
+                    )
+                    models = twt_provenance.require_gateway_features(
+                        required, base, twt_transport.uds_path()
                     )
                 except Exception as error:
                     fatal.append(str(error))
                     raise SafetyStop(str(error)) from error
-                catalogs[base] = {
+                catalogs[base, routed] = {
                     row["id"]
                     for row in models
                     if isinstance(row, dict)
                     and isinstance(row.get("id"), str)
-                    and (
-                        row.get("free") is True
-                        or row.get("input_price") == row.get("output_price") == 0
-                    )
+                    and row.get("input_price") == row.get("output_price") == 0
                 }
             active.append(model)
 
@@ -384,7 +397,7 @@ def install_budget_guard(cap, directory, fatal, stops=None):
             # the same call (a retry) re-settles spend first.
             return first.pop() if first else headroom()
 
-        return limit
+        return limit, "free" if routed else None
 
     def release():
         with gate:
@@ -392,6 +405,9 @@ def install_budget_guard(cap, directory, fatal, stops=None):
 
     def refused(error):
         if "request cost ceiling" not in str(error):
+            return None
+        attempts = gateway_exhaustion(error)
+        if attempts and any(attempt.get("called") for attempt in attempts):
             return None
         if stops is not None:
             stops.append("cap")
@@ -401,49 +417,50 @@ def install_budget_guard(cap, directory, fatal, stops=None):
         stop.response = getattr(error, "response", None)
         return stop
 
-    def recovery_wait(model, error, previous_wait, previous_error):
-        if previous_error is None:
+    def next_attempt(model, error, phase, previous_wait):
+        if phase != "free":
             stop = refused(error)
             if stop is not None:
                 raise stop from error
-
+            return None
         trace_id = getattr(error, "twt_trace_id", None)
-        recovery = None
-        if trace_id and getattr(model, "model_name", None) in {
-            *model_router.TWT_DEFAULT_ROUTES,
-            model_router.TWT_STRONG_ROUTE,
-        }:
-            recovery = free_recovery_candidate(
-                error, catalogs.get(getattr(model, "openai_api_base", None), ())
-            )
-        if recovery is None:
-            if previous_error is not None and "request cost ceiling" in str(error):
-                raise previous_error from error
+        attempts = gateway_exhaustion(error)
+        if not trace_id or attempts is None:
             return None
-        candidate, wait = recovery
-        # At most rate-limit -> transport; never repeat a stage or reverse them.
-        if wait <= previous_wait:
-            return None
+        recovery = free_recovery_candidate(
+            attempts, catalogs[model.openai_api_base, True]
+        )
         guard()
+        # At most rate-limit -> transport; never repeat a stage or reverse them.
+        if recovery is not None and recovery[1] > previous_wait:
+            candidate, wait = recovery
+            print(
+                f"TWT_COOLDOWN_RETRY {candidate} trace={trace_id} "
+                f"wait={wait}s max_cost_usd=0",
+                file=sys.stderr,
+                flush=True,
+            )
+            return "free", wait
+        reason = "free_replays_exhausted" if previous_wait else "free_route_exhausted"
         print(
-            f"TWT_COOLDOWN_RETRY {candidate} trace={trace_id} "
-            f"wait={wait}s max_cost_usd=0",
+            f"TWT_PAID_FALLBACK nebius reason={reason} free_trace={trace_id}",
             file=sys.stderr,
             flush=True,
         )
-        return wait
+        return "nebius", 0
 
     @contextmanager
-    def attempt_ceiling(limit, free_only):
+    def attempt_ceiling(limit, phase):
         def free_limit():
-            # Settle the failed request and recheck STOP before the free replay.
             limit()
             return "0"
 
-        token = twt_receipts.ceiling.set(free_limit if free_only else limit)
+        token = twt_receipts.ceiling.set(free_limit if phase == "free" else limit)
+        phase_token = twt_receipts.queue_phase.set(phase)
         try:
             yield
         finally:
+            twt_receipts.queue_phase.reset(phase_token)
             twt_receipts.ceiling.reset(token)
 
     def guarded(original):
@@ -457,21 +474,20 @@ def install_budget_guard(cap, directory, fatal, stops=None):
     def gated(original):
         @functools.wraps(original)
         def call(self, *args, **kwargs):
-            limit = admit(self)
-            previous_error, previous_wait = None, 0
+            limit, phase = admit(self)
+            wait = 0
             try:
                 while True:
                     try:
-                        with attempt_ceiling(
-                            limit, free_only=previous_error is not None
-                        ):
+                        with attempt_ceiling(limit, phase):
                             return original(self, *args, **kwargs)
                     except Exception as error:
-                        wait = recovery_wait(self, error, previous_wait, previous_error)
-                        if wait is None:
+                        upcoming = next_attempt(self, error, phase, wait)
+                        if upcoming is None:
                             raise
-                        previous_error, previous_wait = error, wait
-                    time.sleep(wait)
+                        phase, wait = upcoming
+                    if wait:
+                        time.sleep(wait)
             finally:
                 release()
 
@@ -480,21 +496,20 @@ def install_budget_guard(cap, directory, fatal, stops=None):
     def agated(original):
         @functools.wraps(original)
         async def call(self, *args, **kwargs):
-            limit = admit(self)
-            previous_error, previous_wait = None, 0
+            limit, phase = admit(self)
+            wait = 0
             try:
                 while True:
                     try:
-                        with attempt_ceiling(
-                            limit, free_only=previous_error is not None
-                        ):
+                        with attempt_ceiling(limit, phase):
                             return await original(self, *args, **kwargs)
                     except Exception as error:
-                        wait = recovery_wait(self, error, previous_wait, previous_error)
-                        if wait is None:
+                        upcoming = next_attempt(self, error, phase, wait)
+                        if upcoming is None:
                             raise
-                        previous_error, previous_wait = error, wait
-                    await asyncio.sleep(wait)
+                        phase, wait = upcoming
+                    if wait:
+                        await asyncio.sleep(wait)
             finally:
                 release()
 
