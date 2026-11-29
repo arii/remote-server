@@ -6,7 +6,7 @@
 import { matchField } from "./lib/matcher.js";
 import { deriveNamePart } from "./lib/name-parts.js";
 import { checkGrounding, groundedEntries, isCommitmentQuery, isConsentField, isUserConfirmed, makeSuggestion, supportedSentences } from "./lib/answer-policy.js";
-import { createHybridPromptSession, getHybridStatus } from "./lib/hybrid-session.js";
+import { createHybridPromptSession, getHybridStatus, isHybridConfigured } from "./lib/hybrid-session.js";
 import { deduplicateVault, sanitizeVaultEntries, describeVaultImport } from "./lib/vault.js";
 import { MAX_CHUNKS_PER_PAGE, MAX_CHUNKS_PER_RUN, PROFILE_FACTS_SCHEMA, collectSourcePages, extractFactsFromText, htmlToText } from "./lib/profile-ingest.js";
 import {
@@ -574,9 +574,14 @@ async function checkBuiltInAIStatus() {
 // Show only what the current model state needs: progress and download button
 // until everything is ready, prompt tools only once the Prompt model is ready.
 let lastModelReport = null;
+let cloudConfigured = false;
+isHybridConfigured().then((on) => {
+  cloudConfigured = on;
+  if (on && lastModelReport) applyModelView(lastModelReport);
+}).catch((err) => console.warn("Firebase AI Logic config check failed:", err));
 function applyModelView(report) {
   lastModelReport = report;
-  const view = modelPanelView(report);
+  const view = modelPanelView(report, { cloudConfigured });
   const fillBtn = document.getElementById("btn-autofill-now");
   if (fillBtn && !fillBtn.disabled) fillBtn.textContent = autofillButtonLabel(report);
   const show = (id, on) => {
