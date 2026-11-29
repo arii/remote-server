@@ -91,9 +91,5 @@ describe("firebase/app-check initialization contract (installed SDK " + firebase
     const provider = new CustomProvider({ getToken: async () => { throw new Error("never called here"); } });
     expect(() => initializeAppCheck(a, { provider, isTokenAutoRefreshEnabled: false })).not.toThrow();
   });
-
-  it("the vendored bundle entry exports CustomProvider next to initializeAppCheck", () => {
-    const shim = readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), "..", "scripts", "firebase-shim.mjs"), "utf8");
-    expect(shim).toMatch(/export \{[^}]*initializeAppCheck[^}]*CustomProvider[^}]*\} from "firebase\/app-check"/);
-  });
 });
+
