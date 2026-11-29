@@ -707,10 +707,87 @@ def run_format_gate(repo_root, worktree_root, base_ref="origin/main", log_fn=Non
     return PrepareResult(False, f"ruff format check failed: {err_output}", evidence=ev)
 
 
+def run_lint_gate(repo_root, worktree_root, base_ref="origin/main", log_fn=None):
+    """Full-tree `ruff check`, same as CI (#1872).
+
+    CI gates the whole tree while workers only verify their diff, so PRs
+    went up red on unrelated lint. A failing check first tries mechanical
+    fixes limited to changed Python files, then re-checks; anything left
+    blocks submit with the exact CI output instead of opening a red PR.
+    """
+    import shutil
+
+    def _log(msg):
+        if log_fn:
+            log_fn(msg)
+
+    ruff_bin = "ruff" if shutil.which("ruff") else sys.executable
+    base_cmd = [ruff_bin] if ruff_bin == "ruff" else [sys.executable, "-m", "ruff"]
+
+    def _exec_check():
+        return subprocess.run(
+            base_cmd + ["check", "."],
+            cwd=worktree_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    check_proc = _exec_check()
+    if check_proc.returncode == 0:
+        _log("lint gate: ruff check passed")
+        return PrepareResult(
+            True,
+            "lint check passed",
+            evidence={
+                "command": "ruff check .",
+                "exit_code": 0,
+                "status": "passed",
+            },
+        )
+    changed_files = find_changed_python_files(worktree_root, base_ref)
+    if changed_files:
+        fix_proc = subprocess.run(
+            base_cmd + ["check", "--fix", "--"] + changed_files,
+            cwd=worktree_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        _log(
+            f"lint gate: ruff check --fix on {len(changed_files)} changed "
+            f"files ({', '.join(changed_files)})"
+        )
+        recheck_proc = _exec_check()
+        if recheck_proc.returncode == 0:
+            return PrepareResult(
+                True,
+                "lint check passed after mechanical fixes",
+                evidence={
+                    "command": "ruff check .",
+                    "files": changed_files,
+                    "exit_code": 0,
+                    "status": "fixed_and_passed",
+                },
+            )
+        err_output = recheck_proc.stdout.strip() or recheck_proc.stderr.strip()
+    else:
+        err_output = check_proc.stdout.strip() or check_proc.stderr.strip()
+    ev = {
+        "command": "ruff check .",
+        "exit_code": 1,
+        "status": "failed",
+        "output": err_output,
+        "fix_output": fix_proc.stdout.strip() if changed_files else "",
+    }
+    _log(f"lint gate blocked: {err_output[:300]}")
+    return PrepareResult(False, f"ruff check failed: {err_output}", evidence=ev)
+
+
 def prepare_worktree_for_submit(
     repo_root, worktree_root, base_ref="origin/main", log_fn=None, evidence_fn=None
 ):
-    """Prepare worktree for PR submission (#1394, #1744).
+    """Prepare worktree for PR submission (#1394, #1744, #1872).
 
     1. Rebases the worktree cleanly onto origin/main (with --autostash and
        aborting on conflict so worktree is never left broken).
@@ -720,6 +797,9 @@ def prepare_worktree_for_submit(
     3. Runs the diff-aware format gate (#1744): runs scripts/check-format-diff.sh,
        formats changed Python files only if check fails, re-checks, and blocks
        submit if formatting cannot pass.
+    4. Runs the full-tree lint gate (#1872): same `ruff check .` CI runs,
+       with mechanical fixes limited to changed files. Blocks submit with
+       the exact CI output instead of opening a red PR.
     """
     import shutil
 
@@ -778,9 +858,18 @@ def prepare_worktree_for_submit(
         _log(f"format gate blocked: {format_res.detail}")
         return PrepareResult(False, format_res.detail, evidence=format_res.evidence)
 
-    return PrepareResult(
-        True, "prepared worktree cleanly", evidence=format_res.evidence
-    )
+    # 4. Lint gate (#1872): same full-tree `ruff check .` CI runs.
+    lint_res = run_lint_gate(repo_root, worktree_root, base_ref=base_ref, log_fn=_log)
+    evidence = dict(format_res.evidence or {})
+    if lint_res.evidence:
+        evidence["lint"] = lint_res.evidence
+    if evidence_fn and lint_res.evidence:
+        evidence_fn(lint_res.evidence)
+    if not lint_res.ok:
+        _log(f"lint gate blocked: {lint_res.detail}")
+        return PrepareResult(False, lint_res.detail, evidence=evidence)
+
+    return PrepareResult(True, "prepared worktree cleanly", evidence=evidence)
 
 
 class Pipeline:

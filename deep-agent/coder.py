@@ -43,6 +43,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -277,6 +278,40 @@ def files_named(*texts):
             if match.lower() not in PROSE_ABBREVS:
                 found.add(match)
     return sorted(found)
+
+
+def format_written_python(worktree, file_path):
+    """Best-effort `ruff format` on a just-written Python file (#1872).
+
+    Runs after every successful coder write/edit so formatting lands at
+    write time instead of failing CI post-hoc. Never raises: ruff may be
+    absent and formatting must not fail the edit it just completed.
+    """
+    if os.path.splitext(file_path)[1].lower() != ".py":
+        return
+    try:
+        target = worktree_file_key(worktree, file_path)
+    except (OSError, RuntimeError, ValueError):
+        return
+    if os.path.isabs(target):
+        path = target
+    else:
+        path = os.path.join(worktree, target)
+    if not os.path.isfile(path):
+        return
+    ruff = shutil.which("ruff")
+    if ruff is None:
+        return
+    try:
+        subprocess.run(
+            [ruff, "format", "--", path],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except Exception:
+        return
 
 
 def needs_plan(brief, context=""):
@@ -1409,7 +1444,10 @@ def build_filesystem_backend(worktree):
                 )
                 if error:
                     return WriteResult(error=error)
-            return super().write(file_path, content)
+            result = super().write(file_path, content)
+            if not result.error and os.path.splitext(file_path)[1].lower() == ".py":
+                format_written_python(worktree, file_path)
+            return result
 
         def edit(self, file_path, old_string, new_string, replace_all=False):
             from deepagents.backends.protocol import EditResult
