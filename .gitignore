@@ -1,5 +1,6 @@
 # secrets — never commit (covers .env, .env.ci, .env.local, private keys, ...)
 .env*
+twt.env
 *.pem
 *.key
 
