@@ -1053,7 +1053,7 @@ document.getElementById("btn-eval-improve").addEventListener("click", async () =
       propose: async ({ failures, history, guidance }) => {
         const session = await createPromptSession();
         try {
-          const tried = history.map((h) => `- "${h.line}" was ${h.decision} (${h.reason})`).join("\n") || "- none yet";
+          const tried = history.map((h) => `- "${h.line}" was ${h.decision} (${h.reason})${h.brokeSamples.length ? `; it made these samples worse: ${h.brokeSamples.map((x) => `"${x}"`).join(", ")}` : ""}`).join("\n") || "- none yet";
           const failed = failures.map((f) => `- sample "${f.sample}": ${f.type}${f.term ? ` "${f.term}"` : ""}${f.limit ? ` (limit ${f.limit} words)` : ""}`).join("\n");
           const text = await session.prompt(
             `You improve the guidance text for an assistant that answers job-application questions.\nCurrent guidance:\n${guidance.perPrompt.ask || guidance.global || "(empty)"}\n\nFailed checks:\n${failed}\n\nAlready tried:\n${tried}\n\nWrite ONE new guidance sentence, different from everything already tried, that would fix these failures without making other answers worse. Reply with the sentence only.`
