@@ -254,7 +254,10 @@ const Telemetry = {
     if (lbl) lbl.textContent = stageLabel;
     if (fill && progressPct !== undefined) fill.style.width = `${progressPct}%`;
     if (previewEl && streamSnippet) {
-      previewEl.textContent = `⚡ ${streamSnippet.slice(-90)}`;
+      // Show the whole draft as it streams in (words appear as the model writes them),
+      // and keep the newest words in view.
+      previewEl.textContent = streamSnippet;
+      previewEl.scrollTop = previewEl.scrollHeight;
     }
   },
 
@@ -1270,6 +1273,7 @@ function renderSuggestionReview(suggestions, doc, vault = []) {
     if (entry && sg.source === "vault") {
       const conf = document.createElement("button"); conf.className = "btn review-confirm";
       conf.textContent = "Confirm as my answer";
+      conf.title = "Fills this field and saves your answer to the Vault as confirmed, so later fills can use it. Accept and fill only fills this once.";
       controls.push(conf);
       conf.addEventListener("click", async () => {
         const value = ta.value.trim();
@@ -1293,7 +1297,7 @@ document.getElementById("btn-autofill-now").addEventListener("click", async () =
   const btn = document.getElementById("btn-autofill-now");
   const statusBox = document.getElementById("autofill-status-box");
   btn.disabled = true;
-  btn.textContent = "⚡ Stage 1: Instant Vault Fill (<15ms)...";
+  btn.textContent = "Stage 1: Instant Vault Fill (<15ms)...";
 
   const abortSignal = Telemetry.startTask("[1/4] Scanning DOM for interactive inputs...", 20);
 
@@ -1452,7 +1456,7 @@ document.getElementById("btn-autofill-now").addEventListener("click", async () =
 
     // 4. Stage 2: On-Device LLM synthesis ONLY for remaining tailored essays or unmapped fields
     if (longFormFields.length > 0) {
-      btn.textContent = `🧠 Stage 2: Tailoring ${longFormFields.length} Essay/Cover Letter Field(s)...`;
+      btn.textContent = `Stage 2: Tailoring ${longFormFields.length} Essay/Cover Letter Field(s)...`;
       Telemetry.updateStage(`[3/4] Streaming Gemini Nano Synthesis for ${longFormFields.length} field(s)...`, 65);
       const session = await getClonedSession();
 
@@ -2475,7 +2479,7 @@ document.getElementById("btn-capture-target-context")?.addEventListener("click",
 
     await chrome.storage.local.set({ activeSessionContext: targetContext });
     await renderSessionContext();
-    btn.textContent = "🎯 Context Captured!";
+    btn.textContent = "Context Captured!";
 
     // Speculative Pre-Computation: kick off background pre-draft of tailored cover letter
     const { userContextVault = [] } = await chrome.storage.local.get(["userContextVault"]);
@@ -2775,7 +2779,7 @@ document.getElementById("btn-snapshot-user-facts")?.addEventListener("click", as
     });
 
     renderObserverQueue();
-    btn.textContent = "👤 Learned!";
+    btn.textContent = "Learned!";
     setTimeout(() => {
       btn.textContent = originalText;
       btn.disabled = false;

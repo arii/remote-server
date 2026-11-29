@@ -62,8 +62,8 @@ export function modelPanelView(report) {
 // Label of the Auto-Fill button. Saved facts always fill without a model; only
 // long answers use the Prompt model, so "with AI" is claimed only when it is
 // ready. `report` is as for modelPanelView.
-export const AUTOFILL_LABEL_AI = "\u2728 Auto-Fill Active Form with AI";
-export const AUTOFILL_LABEL_FACTS = "\u2728 Auto-Fill Active Form (saved facts)";
+export const AUTOFILL_LABEL_AI = "Auto-Fill Active Form with AI";
+export const AUTOFILL_LABEL_FACTS = "Auto-Fill Active Form (saved facts)";
 export function autofillButtonLabel(report) {
   return report?.languageModel === "available" ? AUTOFILL_LABEL_AI : AUTOFILL_LABEL_FACTS;
 }
