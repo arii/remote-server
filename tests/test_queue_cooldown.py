@@ -19,10 +19,16 @@ URL = "http://twt/v1"
 GEMMA = "gemma-4-26b-a4b-it"
 CATALOG = [
     {"id": f"google/{GEMMA}", "free": False, "input_price": 0, "output_price": 0},
+    {"id": "groq/qwen", "free": True},
     {"id": "nebius/nano", "free": False, "input_price": 0.01, "output_price": 0.02},
 ]
 ATTEMPTS = [
     {"provider": "google", "model": GEMMA, "reason": "Retry-After cooldown"},
+    {"provider": "nebius", "model": "nano", "http_status": 200},
+]
+TRANSPORT_ATTEMPTS = [
+    {"provider": "groq", "model": "qwen", "http_status": 429},
+    {"provider": "google", "model": GEMMA, "called": True, "reason": "timeout"},
     {"provider": "nebius", "model": "nano", "http_status": 200},
 ]
 
@@ -104,14 +110,35 @@ class QueueCooldownTest(unittest.TestCase):
         return 0.2 if scope.ids else 0.0
 
     @staticmethod
-    def exhausted(attempts):
+    def exhausted(attempts, detail=""):
         return 502, {
             "error": {
                 "type": "no_provider_available",
-                "message": "No provider available.",
+                "message": f"No provider available. {detail}",
                 "attempts": attempts,
             }
         }
+
+    @classmethod
+    def free_replay_timeout(cls):
+        ceiling = "request cost ceiling: worst case $0.01 exceeds $0.00"
+        return cls.exhausted(
+            [
+                {
+                    "provider": "google",
+                    "model": GEMMA,
+                    "called": True,
+                    "reason": "timeout",
+                },
+                {
+                    "provider": "nebius",
+                    "model": "nano",
+                    "called": False,
+                    "reason": ceiling,
+                },
+            ],
+            f"google ({GEMMA}): timeout; nebius (nano): {ceiling}",
+        )
 
     def gateway(self, request):
         if request.url.path.endswith("/models"):
@@ -133,18 +160,30 @@ class QueueCooldownTest(unittest.TestCase):
         model.client = self.client
         return model._generate([])
 
-    def assert_free_replay(self):
-        first, second = self.dispatched
-        self.assertEqual((Decimal(first[1]), first[2]), (1, "route:strong"))
-        self.assertEqual((Decimal(second[1]), second[2]), (0, "route:strong"))
-        self.assertNotEqual(first[0], second[0])
-        self.assertIn({first[0]}, self.spend_checks)
+    async def run_model_async(self):
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(self.gateway),
+            event_hooks={"request": [twt_receipts.acapture]},
+        ) as client:
+            model = QueueModel()
+            model.client = client
+            return await model._agenerate([])
+
+    def assert_free_replay(self, count=1):
+        traces = [trace for trace, _, _ in self.dispatched]
+        self.assertEqual(
+            [(Decimal(cap), model) for _, cap, model in self.dispatched],
+            [(1, "route:strong")] + [(0, "route:strong")] * count,
+        )
+        self.assertEqual(len(set(traces)), 1 + count)
+        for n in range(1, count + 1):
+            self.assertIn(set(traces[:n]), self.spend_checks)
         self.assertEqual(
             [
                 json.loads(line)["trace_id"]
                 for line in self.scope.path.read_text().splitlines()
             ],
-            [first[0], second[0]],
+            traces,
         )
 
     def test_cooldown_replays_only_the_failed_turn_at_zero_cost(self):
@@ -152,21 +191,84 @@ class QueueCooldownTest(unittest.TestCase):
         self.sleep.assert_called_once_with(60)
         self.assert_free_replay()
 
-    def test_async_cooldown_uses_the_same_budget_and_fresh_trace(self):
-        async def run():
-            async with httpx.AsyncClient(
-                transport=httpx.MockTransport(self.gateway),
-                event_hooks={"request": [twt_receipts.acapture]},
-            ) as client:
-                model = QueueModel()
-                model.client = client
-                await model._agenerate([])
+    def test_timeout_replays_at_zero_cost_after_transport_cooldown(self):
+        self.responses[0] = self.exhausted(TRANSPORT_ATTEMPTS)
+        self.run_model()
+        self.sleep.assert_called_once_with(300)
+        self.assert_free_replay()
 
+    def test_existing_transport_cooldown_is_retryable(self):
+        self.responses[0] = self.exhausted(
+            [
+                {
+                    "provider": "google",
+                    "model": GEMMA,
+                    "called": False,
+                    "reason": "transport failure cooldown",
+                },
+            ]
+        )
+        self.run_model()
+        self.sleep.assert_called_once_with(300)
+        self.assert_free_replay()
+
+    def test_async_cooldown_uses_the_same_budget_and_fresh_trace(self):
         with mock.patch.object(
             queue_runner.asyncio, "sleep", new_callable=mock.AsyncMock
         ) as sleep:
-            asyncio.run(run())
+            asyncio.run(self.run_model_async())
         sleep.assert_awaited_once_with(60)
+        self.assert_free_replay()
+
+    def test_async_timeout_replay_uses_transport_cooldown(self):
+        self.responses[0] = self.exhausted(TRANSPORT_ATTEMPTS)
+        with mock.patch.object(
+            queue_runner.asyncio, "sleep", new_callable=mock.AsyncMock
+        ) as sleep:
+            asyncio.run(self.run_model_async())
+        sleep.assert_awaited_once_with(300)
+        self.assert_free_replay()
+
+    def test_rate_limit_replay_can_recover_a_transport_timeout(self):
+        self.responses.insert(1, self.free_replay_timeout())
+        self.run_model()
+        self.assertEqual(self.sleep.call_args_list, [mock.call(60), mock.call(300)])
+        self.assert_free_replay(count=2)
+
+    def test_async_rate_limit_replay_can_recover_a_transport_timeout(self):
+        self.responses.insert(1, self.free_replay_timeout())
+        with mock.patch.object(
+            queue_runner.asyncio, "sleep", new_callable=mock.AsyncMock
+        ) as sleep:
+            asyncio.run(self.run_model_async())
+        self.assertEqual(sleep.await_args_list, [mock.call(60), mock.call(300)])
+        self.assert_free_replay(count=2)
+
+    def test_transport_replay_is_the_final_attempt(self):
+        self.responses[1:] = [self.free_replay_timeout(), self.free_replay_timeout()]
+        with self.assertRaisesRegex(RuntimeError, "timeout"):
+            self.run_model()
+        self.assertEqual(self.sleep.call_args_list, [mock.call(60), mock.call(300)])
+        self.assert_free_replay(count=2)
+
+    def test_initial_transport_recovery_cannot_restart_at_rate_limit(self):
+        self.responses[:] = [
+            self.exhausted(TRANSPORT_ATTEMPTS),
+            self.exhausted(ATTEMPTS),
+        ]
+        with self.assertRaisesRegex(RuntimeError, "No provider available"):
+            self.run_model()
+        self.sleep.assert_called_once_with(300)
+        self.assert_free_replay()
+
+    def test_stop_during_second_recovery_refuses_dispatch(self):
+        self.responses.insert(1, self.free_replay_timeout())
+        self.sleep.side_effect = lambda seconds: (
+            self.stop.touch() if seconds == 300 else None
+        )
+        with self.assertRaises(queue_runner.BudgetStop):
+            self.run_model()
+        self.assertEqual(self.sleep.call_args_list, [mock.call(60), mock.call(300)])
         self.assert_free_replay()
 
     def test_no_replay_if_only_paid_provider_is_cooling_down(self):
@@ -178,7 +280,36 @@ class QueueCooldownTest(unittest.TestCase):
         self.assertEqual(len(self.dispatched), 1)
         self.sleep.assert_not_called()
 
+    def test_no_replay_for_paid_timeout_or_unattempted_timeout(self):
+        self.responses[0] = self.exhausted(
+            [
+                {
+                    "provider": "nebius",
+                    "model": "nano",
+                    "called": True,
+                    "reason": "timeout",
+                },
+                {
+                    "provider": "google",
+                    "model": GEMMA,
+                    "called": False,
+                    "reason": "timeout",
+                },
+            ]
+        )
+        with self.assertRaisesRegex(RuntimeError, "No provider available"):
+            self.run_model()
+        self.assertEqual(len(self.dispatched), 1)
+        self.sleep.assert_not_called()
+
     def test_stop_during_wait_refuses_dispatch(self):
+        self.sleep.side_effect = lambda _: self.stop.touch()
+        with self.assertRaises(queue_runner.BudgetStop):
+            self.run_model()
+        self.assertEqual(len(self.dispatched), 1)
+
+    def test_stop_during_transport_cooldown_refuses_dispatch(self):
+        self.responses[0] = self.exhausted(TRANSPORT_ATTEMPTS)
         self.sleep.side_effect = lambda _: self.stop.touch()
         with self.assertRaises(queue_runner.BudgetStop):
             self.run_model()
