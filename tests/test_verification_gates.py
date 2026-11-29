@@ -110,9 +110,7 @@ git diff --stat
                 "python3 -m pytest tests/test_keep.py tests/test_gone.py",
                 commands,
             )
-            self.assertNotIn(
-                "python3 -m unittest tests.test_gone.TestThing", commands
-            )
+            self.assertNotIn("python3 -m unittest tests.test_gone.TestThing", commands)
 
 
 if __name__ == "__main__":
