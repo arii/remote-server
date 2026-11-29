@@ -925,6 +925,9 @@ def worker(job_dir):
         import pipeline
         from backend.shared import runs
 
+        stale = clear_stale_issue_worktree(job, directory, owner)
+        if stale is not None:
+            print(f"cleared stale worktree; salvage at {stale}", file=sys.stderr)
         install_budget_guard(cap, directory, fatal, stops)
         if tier == "strong":
             strong_model = check_strong_start(cap, fatal)
@@ -1243,6 +1246,147 @@ def archive_issue_worktree(directory):
     record["complete"] = True
     write_json(manifest, record, owner)
     return 0
+
+
+def _default_branch_name(repo):
+    """Checked-out default branch short name (origin/HEAD), or "main"."""
+    try:
+        ref = subprocess.check_output(
+            ["git", "-C", str(repo), "symbolic-ref", "refs/remotes/origin/HEAD"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except (subprocess.CalledProcessError, OSError):
+        return "main"
+    if ref.startswith("refs/remotes/origin/") and len(ref) > len(
+        "refs/remotes/origin/"
+    ):
+        return ref.split("/")[-1]
+    return "main"
+
+
+def clear_stale_issue_worktree(job, directory, owner):
+    """Remove a leftover issue worktree from a dead run before dispatch.
+
+    A crashed or BLOCKED run leaves .worktrees/issue-N (and its
+    agent/issue-N branch checked out), which makes the next dispatch
+    fail inside `td worktree create` ("already exists"). Deleting
+    blindly would lose in-flight edits, so: verify the tree belongs
+    to this checkout, save tracked modifications as an appliable
+    patch plus an untracked inventory into the job dir, refuse
+    primary branches and trees whose branch is held by another live
+    worktree, then `git worktree remove --force` plus a branch rename
+    aside (commits preserved; the freed name lets `worktree add -b`
+    succeed).
+    Returns the salvage patch path, or None when nothing was there.
+    Raises SafetyStop instead of guessing on anything ambiguous.
+    """
+    repo = Path(job["checkout"]).resolve()
+    number = job["issue"]["number"]
+    directory = Path(directory).resolve()
+    source = repo / ".worktrees" / f"issue-{number}"
+    if not source.exists() and not source.is_symlink():
+        return None
+
+    def git(*args, cwd=repo):
+        return subprocess.check_output(
+            ["git", "-C", str(cwd), *args], text=True, stderr=subprocess.STDOUT
+        ).strip()
+
+    if source.is_symlink():
+        raise SafetyStop("stale worktree path is a symlink, not removing")
+
+    def common_dir(path):
+        # --git-common-dir may print a path relative to cwd.
+        out = Path(git("rev-parse", "--git-common-dir", cwd=path))
+        if not out.is_absolute():
+            out = Path(path) / out
+        return out.resolve()
+
+    try:
+        if (
+            common_dir(source) != common_dir(repo)
+            or Path(git("rev-parse", "--show-toplevel", cwd=source)).resolve() != source
+        ):
+            raise SafetyStop("stale worktree belongs to another repository")
+        branch = git("rev-parse", "--abbrev-ref", "HEAD", cwd=source)
+    except subprocess.CalledProcessError as error:
+        raise SafetyStop(f"cannot inspect stale worktree: {error}") from error
+    if branch in ("HEAD",):
+        branch = None
+    if branch is not None and (
+        branch in ("main", "master") or branch == _default_branch_name(repo)
+    ):
+        raise SafetyStop(f"refusing to remove worktree on primary branch {branch}")
+    try:
+        holders = [
+            line.split(" ", 1)[0]
+            for line in git("worktree", "list", "--porcelain").splitlines()
+            if line.startswith("worktree ")
+        ]
+        if branch is not None:
+            for other in holders:
+                if Path(other) == source:
+                    continue
+                try:
+                    other_branch = git("rev-parse", "--abbrev-ref", "HEAD", cwd=other)
+                except subprocess.CalledProcessError:
+                    continue
+                if other_branch == branch:
+                    raise SafetyStop(
+                        f"branch {branch} still checked out in live worktree "
+                        f"{other}; operator decides"
+                    )
+    except SafetyStop:
+        raise
+    except subprocess.CalledProcessError as error:
+        raise SafetyStop(f"cannot list worktrees: {error}") from error
+    try:
+        diff = subprocess.check_output(
+            ["git", "-C", str(source), "diff", "HEAD", "--"],
+            text=True,
+            stderr=subprocess.STDOUT,
+        )
+        inventory = subprocess.check_output(
+            [
+                "git",
+                "-C",
+                str(source),
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "--ignored",
+            ],
+            text=True,
+            stderr=subprocess.STDOUT,
+        )
+    except subprocess.CalledProcessError as error:
+        raise SafetyStop(f"cannot salvage stale worktree: {error}") from error
+    patch_path = directory / "stale-worktree.patch"
+    with open(patch_path, "w", encoding="utf-8") as handle:
+        handle.write(diff)
+    files_path = directory / "stale-worktree-files.txt"
+    with open(files_path, "w", encoding="utf-8") as handle:
+        handle.write(inventory)
+    if owner is not None:
+        try:
+            os.chown(patch_path, *owner)
+            os.chown(files_path, *owner)
+        except OSError as error:
+            raise SafetyStop(f"cannot own salvage files: {error}") from error
+    try:
+        git("worktree", "remove", "--force", str(source))
+    except subprocess.CalledProcessError as error:
+        raise SafetyStop(f"cannot remove stale worktree: {error}") from error
+    if branch is not None:
+        # Free the branch name for `worktree add -b` without losing the
+        # dead run's commits: rename aside (a later prune reports it).
+        stale_branch = f"agent/issue-{number}-stale-{int(time.time())}"
+        try:
+            git("branch", "-m", branch, stale_branch)
+        except subprocess.CalledProcessError as error:
+            raise SafetyStop(f"cannot rename stale branch {branch}: {error}") from error
+    return str(patch_path)
 
 
 def archive_retry_worktree(config, root, archive):
