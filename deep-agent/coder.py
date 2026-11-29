@@ -621,9 +621,7 @@ def _spec_command_targets_exist(worktree, argv):
         return True
     if tupled[:3] == ("python3", "-m", "pytest") or tupled[:1] == ("pytest",):
         rest = tupled[3:] if tupled[:1] == ("python3",) else tupled[1:]
-        targets = [
-            arg.split("::")[0] for arg in rest if not arg.startswith("-")
-        ]
+        targets = [arg.split("::")[0] for arg in rest if not arg.startswith("-")]
         return all(exists_file(target) for target in targets)
     if (
         len(tupled) == 2
