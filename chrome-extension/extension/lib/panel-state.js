@@ -92,3 +92,16 @@ export function observeView({ hostname, enabled } = {}) {
   }
   return { label: `Start observing ${hostname}`, disabled: false, pressed: false, hint: "" };
 }
+
+// Disclosure shown before "Improve automatically" when a cloud fallback is
+// configured: the loop sends the user's saved sample text to the model, so
+// when cloud can be used the user must agree first. Returns null when no cloud
+// is configured (on-device only, nothing leaves the device).
+export function improveCloudNotice(report, { cloudConfigured = false } = {}) {
+  if (!cloudConfigured) return null;
+  const cloudFirst = report?.languageModel !== "available";
+  const path = cloudFirst
+    ? "On-device AI is not available here, so every step would go to Google's Firebase AI Logic in the cloud."
+    : "Chrome's on-device model is used first; Google's Firebase AI Logic in the cloud is used if it fails.";
+  return `${path} Improving runs your saved samples through the model, so your saved sample questions, the model's answers and the guidance lines tried are sent to the model, and so they can leave this device. Your Ask source ticks do not apply here.`;
+}
