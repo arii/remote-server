@@ -38,12 +38,14 @@ describe("improveGuidance", () => {
   });
   it("passes earlier rounds to the proposer, so a later proposal can change strategy", async () => {
     const seen = [];
+    let firstRoundEntry;
     const out = await improveGuidance({
       cases, guidance: EMPTY_GUIDANCE, generate: async (g, i) => fakeModel(g, i),
-      propose: async ({ history }) => { seen.push(history.length); return history.length ? "Reply in one short sentence." : "Keep answers under 12 words."; }
+      propose: async ({ history }) => { seen.push(history.length); firstRoundEntry = history[0] || firstRoundEntry; return history.length ? "Reply in one short sentence." : "Keep answers under 12 words."; }
     });
     expect(seen[0]).toBe(0);
     expect(seen[1]).toBe(1);
+    expect(Array.isArray(firstRoundEntry.brokeSamples)).toBe(true);
     expect(out.rounds.map((r) => r.decision)).toEqual(["rejected", "rejected"]);
   });
   it("refuses to run without a proposer", async () => {
