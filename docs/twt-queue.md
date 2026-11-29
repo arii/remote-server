@@ -234,6 +234,12 @@ retry. Only one retry can be pending at a time.
 
 Prior reconciled spend, including reservations, reduces the next attempt's budget;
 retry does not grant a fresh allowance. Exhausted budgets cannot be retried.
+Independently of an operator retry, a running queue turn whose TwT route is
+exhausted with a catalog-listed free model in rate-limit cooldown waits 60 seconds
+and replays that same turn once. The worker logs the skipped model and original
+trace, settles the first request, and requests a fresh trace with a $0 ceiling:
+the recovery cannot dispatch Nebius or any other paid model. Without a usable
+free result, normal gateway-failure handling applies.
 Initial implementation keeps its 20-model/32-tool limit. If the TwT default
 route exhausts the model limit, the coder makes at most one additional attempt
 with a fresh 20-model/32-tool budget and checkpoint thread, preserving prior

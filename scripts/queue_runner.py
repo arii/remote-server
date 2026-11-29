@@ -7,7 +7,9 @@ No provider credentials belong in configuration or issue manifests.
 """
 
 import argparse
+import asyncio
 import collections
+from contextlib import contextmanager
 import datetime
 from decimal import Decimal, ROUND_FLOOR
 import fcntl
@@ -261,6 +263,34 @@ def ceiling_text(cap, paid):
 
 
 CEILING_FEATURE = "request_cost_ceiling"
+FREE_COOLDOWN_WAIT_SECONDS = 60
+
+
+def free_cooldown_candidate(error, free_models):
+    if getattr(error, "status_code", None) not in (502, 503):
+        return None
+    body = getattr(error, "body", None)
+    if not isinstance(body, dict):
+        return None
+    body = body.get("error", body)
+    if not isinstance(body, dict) or body.get("type") != "no_provider_available":
+        return None
+    attempts = body.get("attempts")
+    if not isinstance(attempts, list):
+        return None
+    for attempt in attempts:
+        if not isinstance(attempt, dict):
+            continue
+        provider, model = attempt.get("provider"), attempt.get("model")
+        if not isinstance(provider, str) or not isinstance(model, str):
+            continue
+        candidate = f"{provider}/{model}"
+        if candidate in free_models and (
+            attempt.get("http_status") == 429
+            or attempt.get("reason") == "Retry-After cooldown"
+        ):
+            return candidate
+    return None
 
 
 def install_budget_guard(cap, directory, fatal, stops=None):
@@ -305,7 +335,7 @@ def install_budget_guard(cap, directory, fatal, stops=None):
 
     gate = threading.Lock()
     active = []
-    supported = set()
+    catalogs = {}
 
     def admit(model):
         with gate:
@@ -315,18 +345,27 @@ def install_budget_guard(cap, directory, fatal, stops=None):
                 raise SafetyStop(error)
             first = [headroom()]
             base = getattr(model, "openai_api_base", None)
-            if base is not None and base not in supported:
+            if base is not None and base not in catalogs:
                 try:
                     from backend.shared import twt_provenance
                     from backend.shared import twt_transport
 
-                    twt_provenance.require_gateway_feature(
+                    models = twt_provenance.require_gateway_feature(
                         CEILING_FEATURE, base, twt_transport.uds_path()
                     )
                 except Exception as error:
                     fatal.append(str(error))
                     raise SafetyStop(str(error)) from error
-                supported.add(base)
+                catalogs[base] = {
+                    row["id"]
+                    for row in models
+                    if isinstance(row, dict)
+                    and isinstance(row.get("id"), str)
+                    and (
+                        row.get("free") is True
+                        or row.get("input_price") == row.get("output_price") == 0
+                    )
+                }
             active.append(model)
 
         def limit():
@@ -351,6 +390,44 @@ def install_budget_guard(cap, directory, fatal, stops=None):
         stop.response = getattr(error, "response", None)
         return stop
 
+    def recoverable(model, error):
+        trace_id = getattr(error, "twt_trace_id", None)
+        if not trace_id or getattr(model, "model_name", None) not in {
+            *model_router.TWT_DEFAULT_ROUTES,
+            model_router.TWT_STRONG_ROUTE,
+        }:
+            return False
+        candidate = free_cooldown_candidate(
+            error, catalogs.get(getattr(model, "openai_api_base", None), ())
+        )
+        if candidate is None:
+            return False
+        guard()
+        print(
+            f"TWT_COOLDOWN_RETRY {candidate} trace={trace_id} "
+            f"wait={FREE_COOLDOWN_WAIT_SECONDS}s max_cost_usd=0",
+            file=sys.stderr,
+            flush=True,
+        )
+        return True
+
+    @contextmanager
+    def free_replay(limit, original_error):
+        def free_limit():
+            # Settle the failed request and recheck STOP before the free replay.
+            limit()
+            return "0"
+
+        token = twt_receipts.ceiling.set(free_limit)
+        try:
+            yield
+        except Exception as error:
+            if "request cost ceiling" in str(error):
+                raise original_error from error
+            raise
+        finally:
+            twt_receipts.ceiling.reset(token)
+
     def guarded(original):
         @functools.wraps(original)
         def call(*args, **kwargs):
@@ -362,14 +439,19 @@ def install_budget_guard(cap, directory, fatal, stops=None):
     def gated(original):
         @functools.wraps(original)
         def call(self, *args, **kwargs):
-            token = twt_receipts.ceiling.set(admit(self))
+            limit = admit(self)
+            token = twt_receipts.ceiling.set(limit)
             try:
                 return original(self, *args, **kwargs)
             except Exception as error:
                 stop = refused(error)
-                if stop is None:
+                if stop is not None:
+                    raise stop from error
+                if not recoverable(self, error):
                     raise
-                raise stop from error
+                time.sleep(FREE_COOLDOWN_WAIT_SECONDS)
+                with free_replay(limit, error):
+                    return original(self, *args, **kwargs)
             finally:
                 twt_receipts.ceiling.reset(token)
                 release()
@@ -379,14 +461,19 @@ def install_budget_guard(cap, directory, fatal, stops=None):
     def agated(original):
         @functools.wraps(original)
         async def call(self, *args, **kwargs):
-            token = twt_receipts.ceiling.set(admit(self))
+            limit = admit(self)
+            token = twt_receipts.ceiling.set(limit)
             try:
                 return await original(self, *args, **kwargs)
             except Exception as error:
                 stop = refused(error)
-                if stop is None:
+                if stop is not None:
+                    raise stop from error
+                if not recoverable(self, error):
                     raise
-                raise stop from error
+                await asyncio.sleep(FREE_COOLDOWN_WAIT_SECONDS)
+                with free_replay(limit, error):
+                    return await original(self, *args, **kwargs)
             finally:
                 twt_receipts.ceiling.reset(token)
                 release()
