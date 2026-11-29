@@ -167,27 +167,7 @@ class ReadCache:
 # refuses further re-prompts. Unproductive is failing (nonzero exit)
 # or an empty success (exit 0 with no output: the command is not
 # seeing what the agent expects). A success with output still resets.
-DITHER_THRESHOLD = 5
-
-DITHER_NOTICE = (
-    "DITHERING: this exact command has failed {streak} times in a "
-    "row. Stop retrying it unchanged — fix the code, or run a "
-    "different check. Further identical retries will keep failing."
-)
-
-DITHER_EMPTY_NOTICE = (
-    "DITHERING: this exact command has returned empty output "
-    "{streak} times in a row. Stop retrying it unchanged — it is "
-    "not seeing what you expect (wrong path, ignored directory?). "
-    "Fix the invocation, or run a different check."
-)
-
-DITHER_UNCHANGED_NOTICE = (
-    "DITHERING: this exact command has returned identical output "
-    "{streak} times in a row. Stop re-inspecting: the check is "
-    "not seeing change. Make the edit it is waiting for, verify "
-    "it landed where the check looks, or run a different check."
-)
+DITHER_THRESHOLD = 3
 
 # Re-prompt sent when a coder turn finishes with no passing run_check
 # in the trace. Same thread, so the agent sees its own prior work.
@@ -974,29 +954,29 @@ def build_check_tool(
             spin["edits"] = edits
             spin["streak"] = 0
             spin["last_out"] = None
+        cmd_key = shlex.join(argv)
         unchanged_success = (
             proc.returncode == 0
             and not empty_success
-            and command == spin["last"]
+            and cmd_key == spin["last"]
             and spin["last_out"] is not None
             and out == spin["last_out"]
         )
         unproductive = proc.returncode != 0 or empty_success or unchanged_success
-        if command == spin["last"] and unproductive:
+        if cmd_key == spin["last"] and unproductive:
             spin["streak"] += 1
         else:
             spin["streak"] = 0 if not unproductive else 1
-        spin["last"] = command
+        spin["last"] = cmd_key
         if proc.returncode == 0:
             spin["last_out"] = out
         if spin["streak"] >= DITHER_THRESHOLD:
-            if empty_success:
-                notice = DITHER_EMPTY_NOTICE
-            elif unchanged_success:
-                notice = DITHER_UNCHANGED_NOTICE
-            else:
-                notice = DITHER_NOTICE
-            result += "\n" + notice.format(streak=spin["streak"])
+            raise CoderBudgetExceeded(
+                f"BLOCKED: run_check dithered on an identical unproductive command "
+                f"{spin['streak']}x ({command[:200]}); fix the code or run a "
+                f"different check, or report the blocker",
+                recoverable_stall=True,
+            )
         if tracker is not None:
             if is_test_command(argv):
                 passed = (
@@ -1030,6 +1010,38 @@ def worktree_file_key(worktree, path):
     ):
         return os.path.relpath(path, root)
     return path.lstrip("/")
+
+
+_PATH_ARG_KEYS = frozenset({"file_path", "path"})
+
+
+def normalize_tool_args(name, args):
+    """Canonicalize tool args before repeat-keying. Never raises.
+
+    Catches dither variants the exact-match key misses: redundant
+    separators (a//b.py vs a/b.py), spacing in check commands, and
+    CRLF vs LF in edit blocks. Falls back to the raw args on any
+    surprise so keying never breaks dispatch.
+    """
+    try:
+        if not isinstance(args, dict):
+            return args
+        norm = dict(args)
+        for key in _PATH_ARG_KEYS:
+            value = norm.get(key)
+            if isinstance(value, str):
+                norm[key] = os.path.normpath(value)
+        if name == "run_check":
+            command = norm.get("command")
+            if isinstance(command, str):
+                norm["command"] = " ".join(command.split())
+        for key in ("old_string", "new_string"):
+            value = norm.get(key)
+            if isinstance(value, str):
+                norm[key] = value.replace("\r\n", "\n")
+        return norm
+    except Exception:
+        return args
 
 
 def numbered_lines(lines, start, end):
@@ -2184,7 +2196,10 @@ def coder_tool_middleware(
     def bound_calls(request, handler):
         nonlocal calls, edit_generation, explored, nudged, has_plan_or_edit
         call = request.tool_call
-        key = (call["name"], json.dumps(call["args"], sort_keys=True))
+        key = (
+            call["name"],
+            json.dumps(normalize_tool_args(call["name"], call["args"]), sort_keys=True),
+        )
         inspection = call["name"] in INSPECTION_TOOLS
         message = issuing_message(request)
         with lock:
@@ -2235,12 +2250,6 @@ def coder_tool_middleware(
                                     recoverable_stall=True,
                                 )
 
-            calls += 1
-            if calls > limit:
-                raise error(
-                    f"BLOCKED: {label} tool budget exhausted ({limit} calls)",
-                    recoverable_stall=True,
-                )
             generation = edit_generation
             if inspection and key in earlier:
                 previous = earlier[key]
@@ -2254,6 +2263,12 @@ def coder_tool_middleware(
                             + previous.content
                         ),
                     }
+                )
+            calls += 1
+            if calls > limit:
+                raise error(
+                    f"BLOCKED: {label} tool budget exhausted ({limit} calls)",
+                    recoverable_stall=True,
                 )
             if (
                 bound_exploring
@@ -2284,6 +2299,13 @@ def coder_tool_middleware(
                     )
             if not inspection and call["name"] != "run_check":
                 seen[key] = seen.get(key, int(key in acknowledged)) + 1
+                if repair and seen[key] > REPAIR_REPEAT_LIMIT:
+                    raise error(
+                        f"BLOCKED: {label} repeated identical {call['name']} call "
+                        f"{seen[key]}x in repair without progress; stopping instead "
+                        f"of burning the budget",
+                        recoverable_stall=True,
+                    )
                 if seen[key] > 1:
                     content = (
                         "Already called with these args without a successful edit. "
