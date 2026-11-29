@@ -526,21 +526,6 @@ async function checkBuiltInAIStatus() {
   document.getElementById("pill-summarizer-status").textContent = report.summarizer;
   document.getElementById("pill-writer-status").textContent = report.writer;
 
-  // Update Header Badge
-  const badge = document.getElementById("ai-status-badge");
-  const badgeText = document.getElementById("ai-status-text");
-  badge.className = "badge";
-  if (report.languageModel === "available") {
-    badge.classList.add("badge-available");
-    badgeText.textContent = "Nano Ready";
-  } else if (report.languageModel === "downloadable" || report.languageModel === "downloading") {
-    badge.classList.add("badge-downloadable");
-    badgeText.textContent = `Nano ${report.languageModel}`;
-  } else {
-    badge.classList.add("badge-unavailable");
-    badgeText.textContent = "AI Unavailable";
-  }
-
   const items = [];
   for (const api of MODEL_APIS) {
     renderModelProgress(api.key, modelProgressState(report[api.key]));
@@ -573,6 +558,27 @@ async function checkBuiltInAIStatus() {
 
 // Show only what the current model state needs: progress and download button
 // until everything is ready, prompt tools only once the Prompt model is ready.
+function renderHeaderBadge(report) {
+  if (!report) return;
+  const badge = document.getElementById("ai-status-badge");
+  const badgeText = document.getElementById("ai-status-text");
+  badge.className = "badge";
+  if (report.languageModel === "available") {
+    badge.classList.add("badge-available");
+    badgeText.textContent = "Nano Ready";
+  } else if (report.languageModel === "downloadable" || report.languageModel === "downloading") {
+    badge.classList.add("badge-downloadable");
+    badgeText.textContent = `Nano ${report.languageModel}`;
+  } else if (cloudConfigured) {
+    // Configured is not proven working: stay amber until a call succeeds.
+    badge.classList.add("badge-downloadable");
+    badgeText.textContent = "Cloud configured";
+  } else {
+    badge.classList.add("badge-unavailable");
+    badgeText.textContent = "AI Unavailable";
+  }
+}
+
 let lastModelReport = null;
 let cloudConfigured = false;
 isHybridConfigured().then((on) => {
@@ -581,6 +587,7 @@ isHybridConfigured().then((on) => {
 }).catch((err) => console.warn("Firebase AI Logic config check failed:", err));
 function applyModelView(report) {
   lastModelReport = report;
+  renderHeaderBadge(report);
   const view = modelPanelView(report, { cloudConfigured });
   const fillBtn = document.getElementById("btn-autofill-now");
   if (fillBtn && !fillBtn.disabled) fillBtn.textContent = autofillButtonLabel(report);
