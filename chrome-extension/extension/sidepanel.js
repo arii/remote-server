@@ -1045,6 +1045,19 @@ document.getElementById("btn-eval-improve").addEventListener("click", async () =
       cases: normalizeCases(promptEvalCases),
       guidance: promptGuidance,
       vaultValues: userContextVault.map((v) => v.value),
+      propose: async ({ failures, history, guidance }) => {
+        const session = await createPromptSession();
+        try {
+          const tried = history.map((h) => `- "${h.line}" was ${h.decision} (${h.reason})`).join("\n") || "- none yet";
+          const failed = failures.map((f) => `- sample "${f.sample}": ${f.type}${f.term ? ` "${f.term}"` : ""}${f.limit ? ` (limit ${f.limit} words)` : ""}`).join("\n");
+          const text = await session.prompt(
+            `You improve the guidance text for an assistant that answers job-application questions.\nCurrent guidance:\n${guidance.perPrompt.ask || guidance.global || "(empty)"}\n\nFailed checks:\n${failed}\n\nAlready tried:\n${tried}\n\nWrite ONE new guidance sentence, different from everything already tried, that would fix these failures without making other answers worse. Reply with the sentence only.`
+          );
+          return String(text).trim().split("\n")[0];
+        } finally {
+          session.destroy?.();
+        }
+      },
       generate: async (guidance, input) => {
         const session = await createPromptSession();
         try {
@@ -1056,7 +1069,7 @@ document.getElementById("btn-eval-improve").addEventListener("click", async () =
     });
     if (result.guidance !== promptGuidance) await saveGuidance(result.guidance);
     const pct = (n) => `${Math.round(n * 100)}%`;
-    out.textContent = `Training ${pct(result.start.train)} to ${pct(result.end.train)}, held-out ${pct(result.start.holdout)} to ${pct(result.end.holdout)}.\n` +
+    out.textContent = `Your own samples: training ${pct(result.start.train)} to ${pct(result.end.train)}. Held-out check (no-regression only, not proof of generalization): ${pct(result.start.holdout)} to ${pct(result.end.holdout)}.\n` +
       (result.rounds.map((r) => `Round ${r.round}: ${r.decision.toUpperCase()} "${r.line}" (train ${pct(r.train[0])} to ${pct(r.train[1])}, held-out ${pct(r.holdout[0])} to ${pct(r.holdout[1])}; ${r.reason})`).join("\n") || "No changes proposed.");
   } catch (err) {
     out.textContent = `Not improved: ${err.message}`;
