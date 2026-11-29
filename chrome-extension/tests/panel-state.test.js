@@ -9,7 +9,7 @@ describe("modelPanelView with a configured cloud fallback", () => {
     expect(modelPanelView(report).promptReady).toBe(false);
     const v = modelPanelView(report, { cloudConfigured: true });
     expect(v.promptReady).toBe(true);
-    expect(v.headline).toMatch(/Cloud fallback/);
+    expect(v.headline).toMatch(/Cloud fallback is configured/);
   });
 });
 
