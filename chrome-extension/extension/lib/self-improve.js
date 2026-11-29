@@ -28,14 +28,23 @@ export function splitCases(cases) {
   return { train, holdout };
 }
 
-async function scoreSet(cases, guidance, generate) {
+async function scoreSet(cases, guidance, generate, signal) {
   const results = [];
-  for (const c of cases) results.push(scoreOutput(await generate(guidance, c.input), c.expect));
+  for (const c of cases) {
+    signal?.throwIfAborted();
+    const output = await generate(guidance, c.input);
+    signal?.throwIfAborted();
+    results.push(scoreOutput(output, c.expect));
+  }
   const score = results.length ? results.reduce((a, r) => a + r.score, 0) / results.length : 1;
   return { results, score };
 }
 
-export async function improveGuidance({ cases, guidance, generate, propose, vaultValues = [], maxRounds = MAX_ROUNDS }) {
+// `signal` (AbortSignal) stops the run between every model call; the caller
+// passes the same signal to the model calls so an in-flight request is
+// cancelled too. An aborted run throws and returns nothing, so no partial
+// result can be saved afterwards.
+export async function improveGuidance({ cases, guidance, generate, propose, vaultValues = [], maxRounds = MAX_ROUNDS, signal }) {
   if (typeof propose !== "function") throw new Error("No proposer available: automatic improvement needs a model to propose guidance.");
   if (cases.length < MIN_SAMPLES) {
     throw new Error(`Need at least ${MIN_SAMPLES} saved samples to keep one aside for checking; found ${cases.length}.`);
@@ -44,18 +53,19 @@ export async function improveGuidance({ cases, guidance, generate, propose, vaul
   let current = guidance;
   const rejected = new Set();
   const rounds = [];
-  let trainRun = await scoreSet(train, current, generate);
-  let holdRun = await scoreSet(holdout, current, generate);
+  let trainRun = await scoreSet(train, current, generate, signal);
+  let holdRun = await scoreSet(holdout, current, generate, signal);
   const start = { train: trainRun.score, holdout: holdRun.score };
   for (let round = 1; round <= maxRounds && trainRun.score < 1; round++) {
     const failures = trainRun.results.flatMap((r, i) => (r.failures || []).map((f) => ({ ...f, sample: train[i].input })));
     const raw = await propose({ failures, history: rounds.map(({ line, decision, reason, train: t, holdout: h, brokeSamples }) => ({ line, decision, reason, train: t, holdout: h, brokeSamples })), guidance: current });
+    signal?.throwIfAborted();
     const line = sanitizeGuidance(raw);
     if (!line || looksLikePii(line, vaultValues) || rejected.has(line.toLowerCase())) break;
     const candidate = { guidance: line, promptId: "ask" };
     const next = appendGuidanceLine(current, candidate.promptId, candidate.guidance, { source: "suggestion" });
-    const nextTrain = await scoreSet(train, next, generate);
-    const nextHold = await scoreSet(holdout, next, generate);
+    const nextTrain = await scoreSet(train, next, generate, signal);
+    const nextHold = await scoreSet(holdout, next, generate, signal);
     // Training samples this line made worse, so the next proposal can avoid
     // the same damage. Held-out inputs are never exposed to the proposer.
     const brokeSamples = train.filter((c, i) => nextTrain.results[i].score < trainRun.results[i].score).map((c) => c.input);
@@ -78,5 +88,6 @@ export async function improveGuidance({ cases, guidance, generate, propose, vaul
       rejected.add(candidate.guidance.toLowerCase());
     }
   }
+  signal?.throwIfAborted();
   return { guidance: current, rounds, start, end: { train: trainRun.score, holdout: holdRun.score } };
 }
