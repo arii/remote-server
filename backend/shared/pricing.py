@@ -46,12 +46,17 @@ def is_free_openrouter(model):
 # Sorry-sentinel model labels: the harness records these when no
 # model was ever resolved, so no model call could have spent
 # anything (coder._implement_and_finish pre-resolve crashes file
-# model="unknown"; auditor failure rows file "unknown:model").
+# model="unknown"; auditor failure rows file "unknown:model";
+# routing labels name the route, never a model — a slop-review turn
+# that never dispatched files model="default" with zero tokens).
 # With an explicit all-zero token triple they quote $0 non-metered
 # (#1159: zero-token sorry rows must not fail-close the spend
-# gate). Anything else with these labels — real tokens, or a
+# gate; #1870: a zero-token "default"-route row halted the queue).
+# Anything else with these labels — real tokens, or a
 # missing/partial usage that proves nothing — stays fail-closed.
-SORRY_MODELS = frozenset({"unknown", "unknown:model"})
+# Bare real-model labels with zeros stay fail-closed: usage may have
+# been lost in a crash (#1121).
+SORRY_MODELS = frozenset({"unknown", "unknown:model", "default", "route:default"})
 
 ZERO_TRIPLE = ("input_tokens", "output_tokens", "total_tokens")
 
