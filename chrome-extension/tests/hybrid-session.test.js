@@ -45,6 +45,7 @@ function fakeFirebase() {
   const firebase = {
     initializeApp: vi.fn(() => ({ name: "[DEFAULT]" })),
     initializeAppCheck: vi.fn(),
+    CustomProvider: class { constructor(o) { this.o = o; } },
     getAI: vi.fn(() => ({})),
     GoogleAIBackend: class {},
     InferenceMode: { PREFER_ON_DEVICE: "PREFER_ON_DEVICE" },
