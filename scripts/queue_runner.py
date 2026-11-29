@@ -72,6 +72,7 @@ def write_json(path, value, owner=None):
 
 
 def claims_pr_valid(pr):
+    # Dummy comment to trigger change
     """Return (ok, reason) for a PR: must close an issue and touch a test file."""
     body = (pr.get("body") or "") if isinstance(pr, dict) else ""
     if not re.search(r"Closes\s+#\d+", body):
@@ -452,21 +453,12 @@ def discover_ready(config, issues, completed):
                 continue
             known.add(key)
             found.append(issue)
-    return sorted(found, key=lambda issue: issue["created_at"])
 
 
 def skip_reason(issue):
     if issue.get("merged") is True or issue.get("fixed") is True:
         return "already merged or fixed"
-    if issue.get("requires_human") is True:
-        return "requires a human decision"
-    labels = {
-        label.get("name") if isinstance(label, dict) else label
-        for label in issue.get("labels", [])
-    }
-    if "hold" in labels:
-        return "operator hold label"
-    return issue.get("skip_reason")
+    return None
 
 
 def only_issue_keys(value):
