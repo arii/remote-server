@@ -7,7 +7,9 @@ describe("modelPanelView with a configured cloud fallback", () => {
   it("keeps prompt tools usable when the built-in Prompt model is unavailable", () => {
     const report = { languageModel: "unavailable", summarizer: "unavailable", writer: "unavailable" };
     expect(modelPanelView(report).promptReady).toBe(false);
-    expect(modelPanelView(report, { cloudConfigured: true }).promptReady).toBe(true);
+    const v = modelPanelView(report, { cloudConfigured: true });
+    expect(v.promptReady).toBe(true);
+    expect(v.headline).toMatch(/Cloud fallback/);
   });
 });
 
