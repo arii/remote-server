@@ -86,20 +86,17 @@ gate as Nebius. Nebius remains the paid fallback.
 ### Strong coder tier
 
 The `strong` model tier always sends `route:strong`: the gateway resolves
-the model from its own `TWT_STRONG_MODELS` (JSON provider -> model) or
-`TWT_OLLAMA_STRONG_MODEL`. Those variables are gateway-side. The client
-sends no `provider_models` or `provider_reasoning_effort` on this route
+the model from its synced catalog (or `TWT_OLLAMA_STRONG_MODEL` for the
+local exception). The client sends no `provider_models` on this route
 and never carries the fast selection. There is no environment override
-path: a set `CODER_STRONG_MODEL` is ignored (issue #1798).
+path: a set `CODER_STRONG_MODEL` is ignored (issue #1798), and the old
+client-side `TWT_STRONG_MODELS` copy is dead (the gateway never read it).
 
 With `TWT_PREFLIGHT_REQUIRED=1`, preflight checks `/v1/models` before any
 `/v1/chat/completions` request. A concrete id missing from the catalog
 raises `TwTPreflightError` naming `CODER_STRONG_MODEL` and the available
-ids. For `route:strong` (absent from the catalog), if `TWT_STRONG_MODELS`
-is also set in the client environment, its provider/model pairs are checked
-against the catalog, and invalid JSON, a non-object, an empty object, or
-empty values raise `TwTPreflightError`. The default route still preflights
-its stage `provider_models`.
+ids. For `route:strong` (absent from the catalog) no model map is
+checked. The default route still preflights its stage `provider_models`.
 
 Local and hosted traces share the same private database
 and appear together in `twt inspect` and `twt report`.
