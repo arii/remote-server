@@ -121,5 +121,7 @@ describe("improveCloudNotice", () => {
     expect(improveCloudNotice({ languageModel: "unavailable" }, { cloudConfigured: true })).toMatch(/every step would go to Google/);
     expect(improveCloudNotice({ languageModel: "available" }, { cloudConfigured: true })).toMatch(/on-device model is used first/);
     expect(improveCloudNotice(null, { cloudConfigured: true })).toMatch(/Firebase AI Logic in the cloud is used/);
+    expect(improveCloudNotice({ languageModel: "unavailable" }, { cloudConfigured: true, action: "run" })).toMatch(/Running samples sends each saved sample question/);
+    expect(improveCloudNotice({ languageModel: "unavailable" }, { cloudConfigured: false, action: "run" })).toBeNull();
   });
 });
