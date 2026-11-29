@@ -1096,6 +1096,7 @@ document.getElementById("btn-eval-improve").addEventListener("click", async (eve
         }
       }
     });
+    signal.throwIfAborted();
     if (result.guidance !== promptGuidance) await saveGuidance(result.guidance);
     const pct = (n) => `${Math.round(n * 100)}%`;
     out.textContent = `Your own samples: training ${pct(result.start.train)} to ${pct(result.end.train)}. Held-out check (no-regression only, not proof of generalization): ${pct(result.start.holdout)} to ${pct(result.end.holdout)}.\n` +
