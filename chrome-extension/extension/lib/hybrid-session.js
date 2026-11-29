@@ -118,21 +118,31 @@ async function getOrInitFirebaseApp(firebase, config, appCheckDebugToken) {
   if (!firebaseAppPromise) {
     firebaseAppPromise = (async () => {
       const app = firebase.initializeApp(config);
-      // Firebase can enforce App Check for AI Logic projects. No provider is
-      // passed below, so initializeAppCheck currently throws and App Check
-      // stays inactive (surfaced via getHybridStatus). The debug token, when
-      // set, must be set before initializeAppCheck and must never be committed.
+      // Firebase can enforce App Check for AI Logic projects. initializeAppCheck
+      // needs a provider object; calling it without one throws. This build
+      // supports the Firebase web debug-token flow only: with a debug token set
+      // (set before initializeAppCheck, never committed), the SDK sends that
+      // token and never calls the provider. The provider below exists to satisfy
+      // the SDK and refuses to attest on its own: an extension cannot load the
+      // reCAPTCHA scripts a real provider needs. Without a debug token App
+      // Check stays off. Initialization is not proof the cloud accepts the
+      // token; that depends on the project and is checked by a real cloud call.
+      appCheckActive = false;
       if (appCheckDebugToken) {
         self.FIREBASE_APPCHECK_DEBUG_TOKEN = appCheckDebugToken;
-      }
-      try {
-        firebase.initializeAppCheck(app, { isTokenAutoRefreshEnabled: true });
-        appCheckActive = true;
-      } catch (err) {
-        // On-device inference does not call the cloud API and works without
-        // App Check; only the cloud fallback leg needs the token.
-        appCheckActive = false;
-        console.warn("LocalForm AI: App Check init failed; cloud fallback may be rejected:", err);
+        try {
+          const provider = new firebase.CustomProvider({
+            getToken: async () => {
+              throw new Error("App Check needs the debug token in this build; no attestation provider is available.");
+            }
+          });
+          firebase.initializeAppCheck(app, { provider, isTokenAutoRefreshEnabled: true });
+          appCheckActive = true;
+        } catch (err) {
+          // On-device inference does not call the cloud API and works without
+          // App Check; only the cloud fallback leg needs the token.
+          console.warn("LocalForm AI: App Check init failed; cloud fallback may be rejected:", err);
+        }
       }
       return app;
     })();
