@@ -13,10 +13,11 @@
 //      the "Gemini Developer API" provider (no-cost).
 //   3. Register a Web app in the project and paste its config values below.
 //   4. Firebase may enforce App Check for AI Logic on new projects. This build
-//      does not activate App Check (no provider is configured), so a cloud call
-//      can be rejected on an enforcing project. For development, set
-//      appCheckDebugToken below to a debug token registered in the Firebase
-//      console under Security > App Check > Apps > Manage debug tokens.
+//      has no attestation provider. It activates App Check only when
+//      appCheckDebugToken is set below, using the SDK debug mode, so the
+//      token must be registered in the Firebase console under Security >
+//      App Check > Apps > Manage debug tokens. Without a token, App Check is
+//      not active and a cloud call can be rejected on an enforcing project.
 //      To mint one, run the extension once with appCheckDebugToken: "true"
 //      and copy the token Chrome logs to the console, then register it.
 //      Debug tokens stay local to your machine and are never shared.
