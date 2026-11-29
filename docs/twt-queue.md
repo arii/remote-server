@@ -236,11 +236,12 @@ Prior reconciled spend, including reservations, reduces the next attempt's budge
 retry does not grant a fresh allowance. Exhausted budgets cannot be retried.
 Independently of an operator retry, a running queue turn whose TwT route is
 exhausted after a catalog-listed free model is rate-limited or hits an upstream
-transport failure waits for cooldown (60 seconds for rate limits, 300 seconds
-for transport failures) and replays that same turn once. The worker logs the
-model and original trace, settles the first request, and requests a fresh trace
-with a $0 ceiling: the recovery cannot dispatch Nebius or any other paid model.
-Without a usable free result, normal gateway-failure handling applies.
+transport failure can replay the same turn after cooldown. The worker waits
+60 seconds for a rate limit or 300 seconds for a transport failure. A rate-limit
+replay that itself hits a transport failure can recover once more; the transport
+replay is final. For each replay the worker logs the model and failed trace,
+settles earlier spend, then requests a fresh trace with a $0 ceiling. No replay
+can dispatch Nebius or another paid model.
 Initial implementation keeps its 20-model/32-tool limit. If the TwT default
 route exhausts the model limit, the coder makes at most one additional attempt
 with a fresh 20-model/32-tool budget and checkpoint thread, preserving prior
