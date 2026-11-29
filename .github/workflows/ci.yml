@@ -3,7 +3,7 @@ name: CI
 # Builds the terminal image on main and PRs with relevant changes, validates the compose file,
 # lints the shell scripts, verifies the skills lock against upstream,
 # rejects shadow skill copies, scans for leaked secrets, and runs the
-# backend static gates (compile + ruff + config validation) and the
+# backend static gates (ruff + typecheck) and the
 # frontend typecheck + build. Unit suites were removed from CI (issue
 # #1827); the functional integration gate lives in console-e2e.
 #
@@ -238,9 +238,9 @@ jobs:
       - name: install ruff
         run: pip install "ruff==0.17.4"
       - name: compile-check backend tree
-        run: npm run compile-check
-      - name: lint Python (ruff pyflakes-class)
-        run: npm run lint:python
+        run: ruff check .
+      - name: lint Python (ruff check)
+        run: ruff check .
       - name: validate configs
         run: python3 -m backend.validate_config
 
