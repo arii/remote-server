@@ -177,6 +177,9 @@ class HybridPromptSession {
     this.destroyed = false;
     // Telemetry.updateTokenUsage() reads contextUsage/contextWindow when set.
     this.contextWindow = 9216; // on-device Prompt API token limit
+    this.isHybrid = true;
+    // "on_device" or "in_cloud" when the SDK reports which leg answered; null otherwise.
+    this.lastBackend = null;
   }
 
   getModel(responseConstraint) {
@@ -213,6 +216,7 @@ class HybridPromptSession {
       const response = result.response;
       const total = response?.usageMetadata?.totalTokenCount;
       if (typeof total === "number") this.contextUsage = total;
+      this.lastBackend = response?.inferenceSource ?? null;
       return response.text();
     } catch (err) {
       if (err?.name !== 'AbortError') {
@@ -231,8 +235,10 @@ class HybridPromptSession {
       for await (const chunk of result.stream) {
         yield chunk.text();
       }
-      const total = (await result.response)?.usageMetadata?.totalTokenCount;
+      const final = await result.response;
+      const total = final?.usageMetadata?.totalTokenCount;
       if (typeof total === "number") this.contextUsage = total;
+      this.lastBackend = final?.inferenceSource ?? null;
     } catch (err) {
       if (err?.name !== 'AbortError') {
         this.lastError = describeCloudFailure(err);
@@ -281,3 +287,4 @@ export function __resetHybridSessionForTests() {
   appCheckActive = false;
   firebaseAppPromise = null;
 }
+
