@@ -615,6 +615,7 @@ def discover_ready(config, issues, completed):
                 continue
             known.add(key)
             found.append(issue)
+    return sorted(found, key=lambda issue: issue["created_at"])
 
 
 def skip_reason(issue):
