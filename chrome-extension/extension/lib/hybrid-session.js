@@ -249,6 +249,11 @@ class HybridPromptSession {
 // Returns a hybrid session, or null when Firebase is not configured locally.
 // options mirrors the LanguageModel.create() options used by the panel;
 // only systemPrompt is mapped (per leg, see buildHybridParams).
+export async function isHybridConfigured() {
+  const configModule = await loadFirebaseConfig();
+  return configLooksUsable(configModule?.firebaseConfig);
+}
+
 export async function createHybridPromptSession(options = {}) {
   const configModule = await loadFirebaseConfig();
   if (!configLooksUsable(configModule?.firebaseConfig)) return null;
