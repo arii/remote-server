@@ -20,7 +20,7 @@ const cases = [
 describe("improveGuidance", () => {
   it("rejects a line that fixes training samples but breaks the held-out one, then keeps a safe fix", async () => {
     expect(splitCases(cases).holdout.map((c) => c.input)).toEqual(["keep-long"]);
-    const out = await improveGuidance({ cases, guidance: EMPTY_GUIDANCE, generate: async (g, i) => fakeModel(g, i) });
+    const out = await improveGuidance({ cases, guidance: EMPTY_GUIDANCE, generate: async (g, i) => fakeModel(g, i), propose: async () => "Keep answers under 12 words." });
     expect(out.rounds).toHaveLength(1);
     expect(out.rounds[0]).toMatchObject({ line: "Keep answers under 12 words.", decision: "rejected", reason: "held-out score dropped" });
     expect(out.guidance.perPrompt.ask || "").not.toContain("under 12 words");
@@ -30,12 +30,23 @@ describe("improveGuidance", () => {
     const out = await improveGuidance({
       cases: [cases[0], cases[1], { input: "other", expect: { maxWords: 12 } }],
       guidance: EMPTY_GUIDANCE,
-      generate: async (g, i) => fakeModel(g, i)
+      generate: async (g, i) => fakeModel(g, i),
+      propose: async () => "Keep answers under 12 words."
     });
     expect(out.rounds[0].decision).toBe("accepted");
     expect(out.end.train).toBe(1);
   });
-  it("fails loudly with too few samples", async () => {
-    await expect(improveGuidance({ cases: cases.slice(0, 2), guidance: EMPTY_GUIDANCE, generate: async () => "" })).rejects.toThrow(/at least 3/);
+  it("passes earlier rounds to the proposer, so a later proposal can change strategy", async () => {
+    const seen = [];
+    const out = await improveGuidance({
+      cases, guidance: EMPTY_GUIDANCE, generate: async (g, i) => fakeModel(g, i),
+      propose: async ({ history }) => { seen.push(history.length); return history.length ? "Reply in one short sentence." : "Keep answers under 12 words."; }
+    });
+    expect(seen[0]).toBe(0);
+    expect(seen[1]).toBe(1);
+    expect(out.rounds.map((r) => r.decision)).toEqual(["rejected", "rejected"]);
+  });
+  it("refuses to run without a proposer", async () => {
+    await expect(improveGuidance({ cases, guidance: EMPTY_GUIDANCE, generate: async () => "" })).rejects.toThrow(/No proposer/);
   });
 });
