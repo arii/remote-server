@@ -21,7 +21,7 @@ import { improvementSummary } from "./lib/improvement-summary.js";
 import { errorInfo as syncErrorInfo, formatSyncFailure } from "./lib/drive-sync.js";
 import { INTERNALS_URL, MODEL_APIS, collapseRepeatedErrors, describeModelError, describeTaskFailure, formatModelError, makeDownloadMonitor, modelProgressState, redactSecrets } from "./lib/model-download.js";
 import { buildTraceEntry } from "./lib/trace.js";
-import { autofillButtonLabel, modelPanelView, observeView, webHostname } from "./lib/panel-state.js";
+import { autofillButtonLabel, modelPanelView, observeView, webHostname, improveCloudNotice } from "./lib/panel-state.js";
 import { getPrompt, guidanceChanged, PROMPT_IDS } from "./lib/prompts.js";
 import {
   SUGGESTION_SCHEMA,
@@ -581,7 +581,7 @@ function renderHeaderBadge(report) {
 
 let lastModelReport = null;
 let cloudConfigured = false;
-isHybridConfigured().then((on) => {
+const cloudConfigCheck = isHybridConfigured().then((on) => {
   cloudConfigured = on;
   if (on && lastModelReport) applyModelView(lastModelReport);
 }).catch((err) => console.warn("Firebase AI Logic config check failed:", err));
@@ -1055,10 +1055,34 @@ document.getElementById("btn-eval-run").addEventListener("click", async () => {
 // request and stops the loop before it can save anything.
 const IMPROVE_TIMEOUT_MS = 5 * 60 * 1000;
 let improveRunning = false;
+// When cloud can be used, the first click only shows what would leave the
+// device; nothing runs until the user presses "Send and improve".
+const improveConsent = {
+  box: () => document.getElementById("improve-cloud-consent"),
+  hide() { this.box().style.display = "none"; }
+};
 document.getElementById("btn-eval-improve").addEventListener("click", async (event) => {
   if (improveRunning) return;
+  await cloudConfigCheck;
+  const notice = improveCloudNotice(lastModelReport, { cloudConfigured });
+  if (notice) {
+    document.getElementById("improve-cloud-consent-text").textContent = notice;
+    improveConsent.box().style.display = "";
+    return;
+  }
+  await runImprove(event.currentTarget);
+});
+document.getElementById("btn-improve-consent-no").addEventListener("click", () => {
+  improveConsent.hide();
+  document.getElementById("sandbox-eval-results").textContent = "Cancelled. Nothing was sent.";
+});
+document.getElementById("btn-improve-consent-yes").addEventListener("click", async () => {
+  improveConsent.hide();
+  await runImprove(document.getElementById("btn-eval-improve"));
+});
+async function runImprove(button) {
+  if (improveRunning) return;
   improveRunning = true;
-  const button = event.currentTarget;
   const out = document.getElementById("sandbox-eval-results");
   button.disabled = true;
   const signal = AbortSignal.any([
@@ -1110,7 +1134,7 @@ document.getElementById("btn-eval-improve").addEventListener("click", async (eve
     improveRunning = false;
     button.disabled = false;
   }
-});
+}
 
 // ----------------------------------------------------------------------------
 // PROMPT GUIDANCE: user-editable guidance injected into every on-device prompt,
