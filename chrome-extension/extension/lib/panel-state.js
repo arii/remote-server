@@ -42,8 +42,9 @@ export function modelPanelView(report, { cloudConfigured = false } = {}) {
     headline = "On-device AI is ready";
     detail = "Ask a question below, or use Auto-Fill.";
   } else if (promptReady) {
-    headline = "Prompt model is ready";
-    detail = summary;
+    const viaCloud = report.languageModel !== "available";
+    headline = viaCloud ? "Cloud fallback is ready" : "Prompt model is ready";
+    detail = viaCloud ? "The built-in Prompt model is not available here, so prompts use the configured Firebase AI Logic fallback." : summary;
     if (showDownloadButton) action = "download";
   } else if (report.languageModel === "downloading") {
     headline = "Downloading the on-device models";
