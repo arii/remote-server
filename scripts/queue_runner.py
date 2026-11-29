@@ -187,6 +187,39 @@ def start_tier(fresh, failures, threshold):
     return "default", "default"
 
 
+def route_start_tier(fresh, tier, tier_reason, key, requested_tier):
+    """Apply task-based tier routing on top of the label/failure start tier.
+
+    Never lowers the tier. The supervisor runs with the pipeline checkout on
+    PYTHONPATH (see docs/twt-queue.md); when the router cannot be imported,
+    the attempt keeps its start tier and warns loudly instead of degrading
+    silently into wasted default attempts.
+    """
+    routing = None
+    try:
+        from backend.shared import task_router
+
+        routing = task_router.route_issue(fresh)
+        if routing["tier"] == "strong" and tier != "strong":
+            tier = "strong"
+            tier_reason = f"{tier_reason}+{routing['tier_rule']}"
+            print(
+                f"WARNING {key} requested tier={requested_tier} "
+                f"but serving tier={tier} ({routing['tier_rule']})",
+                file=sys.stderr,
+                flush=True,
+            )
+    except Exception as error:
+        routing = {"error": str(error)}
+        print(
+            f"WARNING {key} task router unavailable ({error}); "
+            f"starting tier={tier} without task signals",
+            file=sys.stderr,
+            flush=True,
+        )
+    return tier, tier_reason, routing
+
+
 def counts_toward_escalation(summary):
     return (
         summary["exit_code"] != 0
@@ -1870,28 +1903,13 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                 tier, tier_reason = start_tier(
                     fresh, status.get("tier_failures", {}).get(key, 0), strong_after
                 )
-                # Deterministic task routing: pick concrete provider/model
-                # pins per tier from the live TwT catalog, and raise the
-                # start tier when the task itself looks hard — never lowered
-                # below the escalation/label tier. Router failure keeps the
-                # configured environment untouched.
+                # Deterministic task routing: raise the start tier when the
+                # task itself looks hard — never lowered below the
+                # escalation/label tier.
                 requested_tier = tier
-                routing = None
-                try:
-                    from backend.shared import task_router
-
-                    routing = task_router.route_issue(fresh)
-                    if routing["tier"] == "strong" and tier != "strong":
-                        tier = "strong"
-                        tier_reason = f"{tier_reason}+{routing['tier_rule']}"
-                        print(
-                            f"WARNING {key} requested tier={requested_tier} "
-                            f"but serving tier={tier} ({routing['tier_rule']})",
-                            file=sys.stderr,
-                            flush=True,
-                        )
-                except Exception as error:
-                    routing = {"error": str(error)}
+                tier, tier_reason, routing = route_start_tier(
+                    fresh, tier, tier_reason, key, requested_tier
+                )
                 job = {
                     "issue": {
                         "repo": issue["repo"],
