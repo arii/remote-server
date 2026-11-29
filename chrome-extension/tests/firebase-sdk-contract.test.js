@@ -8,6 +8,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { initializeApp, deleteApp } from "firebase/app";
 import { getAI, getGenerativeModel, GoogleAIBackend, InferenceMode } from "firebase/ai";
+import { initializeAppCheck, CustomProvider } from "firebase/app-check";
 import { buildHybridParams } from "../extension/lib/hybrid-session.js";
 
 // SDK parameter contracts do not load the generated extension vendor bundle.
@@ -74,5 +75,25 @@ describe("firebase/ai hybrid contract (installed SDK " + firebaseVersion + ")", 
     expect(explicit.model).toContain("gemini-3.5-flash-lite");
     const bare = getGenerativeModel(ai, buildHybridParams(realFirebase, {}));
     expect(bare.model).toContain("gemini-3.5-flash-lite");
+  });
+});
+
+// App Check contract (no network: auto refresh off, no debug token set, nothing
+// is ever fetched). hybrid-session.js relies on these two SDK behaviors.
+describe("firebase/app-check initialization contract (installed SDK " + firebaseVersion + ")", () => {
+  it("initializeAppCheck without a provider throws", () => {
+    const a = initializeApp({ apiKey: "k", projectId: "demo-ac-1", appId: "1:0:web:ac1" }, "ac-no-provider");
+    expect(() => initializeAppCheck(a, { isTokenAutoRefreshEnabled: false })).toThrow();
+  });
+
+  it("initializeAppCheck with a CustomProvider does not throw", () => {
+    const a = initializeApp({ apiKey: "k", projectId: "demo-ac-2", appId: "1:0:web:ac2" }, "ac-custom-provider");
+    const provider = new CustomProvider({ getToken: async () => { throw new Error("never called here"); } });
+    expect(() => initializeAppCheck(a, { provider, isTokenAutoRefreshEnabled: false })).not.toThrow();
+  });
+
+  it("the vendored bundle entry exports CustomProvider next to initializeAppCheck", () => {
+    const shim = readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), "..", "scripts", "firebase-shim.mjs"), "utf8");
+    expect(shim).toMatch(/export \{[^}]*initializeAppCheck[^}]*CustomProvider[^}]*\} from "firebase\/app-check"/);
   });
 });
