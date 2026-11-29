@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { checkGrounding, isCommitmentQuery, isConsentField, isUserConfirmed, makeSuggestion, supportedSentences } from "../extension/lib/answer-policy.js";
+import { pageFactLines, checkGrounding, isCommitmentQuery, isConsentField, isUserConfirmed, makeSuggestion, supportedSentences } from "../extension/lib/answer-policy.js";
 
 const FACTS = ["Employer: Acme Robotics", "Role: Software engineer working on robot perception code", "Bio: Builds computer vision tools in Python"];
 
@@ -77,5 +77,18 @@ describe("confirmation scope", () => {
     const e = { value: "Yes", aliases: ["willing to relocate"], userConfirmation: { by: "user", at: "t", value: "Yes", scope: "Are you able to work entirely on-site?" } };
     expect(isUserConfirmed(e, "Are you able to work entirely on-site?")).toBe(true);
     expect(isUserConfirmed(e, "Are you willing to relocate?")).toBe(false);
+  });
+  it("page text grounds an answer about the page, and still drops personal claims it does not support", () => {
+    const page = pageFactLines({ rawTextExcerpt: "The Mozilla Foundation is a nonprofit that supports and leads the open source Mozilla project. It sets the policies that govern development and controls Mozilla trademarks." });
+    expect(page.length).toBe(2);
+    const r = supportedSentences("It supports and leads the open source Mozilla project. I managed the Mozilla trademarks portfolio for ten years.", [...FACTS, ...page]);
+    expect(r.kept).toEqual(["It supports and leads the open source Mozilla project."]);
+    expect(r.dropped.length).toBe(1);
+  });
+  it("a paraphrase across two adjacent page sentences is supported, an invented claim next to it is not", () => {
+    const page = pageFactLines({ rawTextExcerpt: "The Mozilla Foundation is a nonprofit that supports and leads the open source Mozilla project. It sets the policies that govern development and controls Mozilla trademarks and copyrights." });
+    const r = supportedSentences("The Mozilla Foundation leads the open source Mozilla project, setting development policies and controlling its trademarks. It also funds every Firefox release worldwide.", page);
+    expect(r.kept.length).toBe(1);
+    expect(r.dropped).toEqual(["It also funds every Firefox release worldwide."]);
   });
 });
