@@ -3,6 +3,14 @@ import { autofillButtonLabel, modelPanelView, observeView, webHostname } from ".
 
 const r = (languageModel, summarizer, writer) => ({ languageModel, summarizer, writer });
 
+describe("modelPanelView with a configured cloud fallback", () => {
+  it("keeps prompt tools usable when the built-in Prompt model is unavailable", () => {
+    const report = { languageModel: "unavailable", summarizer: "unavailable", writer: "unavailable" };
+    expect(modelPanelView(report).promptReady).toBe(false);
+    expect(modelPanelView(report, { cloudConfigured: true }).promptReady).toBe(true);
+  });
+});
+
 describe("modelPanelView", () => {
   it("checking when report is null", () => {
     const v = modelPanelView(null);
