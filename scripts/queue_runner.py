@@ -264,9 +264,11 @@ def ceiling_text(cap, paid):
 
 CEILING_FEATURE = "request_cost_ceiling"
 FREE_COOLDOWN_WAIT_SECONDS = 60
+# TwT cools a free model for five minutes after an upstream transport failure.
+FREE_TRANSPORT_WAIT_SECONDS = 300
 
 
-def free_cooldown_candidate(error, free_models):
+def free_recovery_candidate(error, free_models):
     if getattr(error, "status_code", None) not in (502, 503):
         return None
     body = getattr(error, "body", None)
@@ -278,6 +280,7 @@ def free_cooldown_candidate(error, free_models):
     attempts = body.get("attempts")
     if not isinstance(attempts, list):
         return None
+    rate_limit = None
     for attempt in attempts:
         if not isinstance(attempt, dict):
             continue
@@ -285,12 +288,20 @@ def free_cooldown_candidate(error, free_models):
         if not isinstance(provider, str) or not isinstance(model, str):
             continue
         candidate = f"{provider}/{model}"
-        if candidate in free_models and (
-            attempt.get("http_status") == 429
-            or attempt.get("reason") == "Retry-After cooldown"
+        if candidate not in free_models:
+            continue
+        reason = attempt.get("reason")
+        # Prefer the known transport delay to a 429 that may be a daily quota.
+        if reason == "transport failure cooldown" or (
+            attempt.get("called") is True
+            and reason in ("timeout", "upstream connection error")
         ):
-            return candidate
-    return None
+            return candidate, FREE_TRANSPORT_WAIT_SECONDS
+        if rate_limit is None and (
+            attempt.get("http_status") == 429 or reason == "Retry-After cooldown"
+        ):
+            rate_limit = candidate, FREE_COOLDOWN_WAIT_SECONDS
+    return rate_limit
 
 
 def install_budget_guard(cap, directory, fatal, stops=None):
@@ -390,26 +401,27 @@ def install_budget_guard(cap, directory, fatal, stops=None):
         stop.response = getattr(error, "response", None)
         return stop
 
-    def recoverable(model, error):
+    def recovery_wait(model, error):
         trace_id = getattr(error, "twt_trace_id", None)
         if not trace_id or getattr(model, "model_name", None) not in {
             *model_router.TWT_DEFAULT_ROUTES,
             model_router.TWT_STRONG_ROUTE,
         }:
-            return False
-        candidate = free_cooldown_candidate(
+            return None
+        recovery = free_recovery_candidate(
             error, catalogs.get(getattr(model, "openai_api_base", None), ())
         )
-        if candidate is None:
-            return False
+        if recovery is None:
+            return None
+        candidate, wait = recovery
         guard()
         print(
             f"TWT_COOLDOWN_RETRY {candidate} trace={trace_id} "
-            f"wait={FREE_COOLDOWN_WAIT_SECONDS}s max_cost_usd=0",
+            f"wait={wait}s max_cost_usd=0",
             file=sys.stderr,
             flush=True,
         )
-        return True
+        return wait
 
     @contextmanager
     def free_replay(limit, original_error):
@@ -447,9 +459,10 @@ def install_budget_guard(cap, directory, fatal, stops=None):
                 stop = refused(error)
                 if stop is not None:
                     raise stop from error
-                if not recoverable(self, error):
+                wait = recovery_wait(self, error)
+                if wait is None:
                     raise
-                time.sleep(FREE_COOLDOWN_WAIT_SECONDS)
+                time.sleep(wait)
                 with free_replay(limit, error):
                     return original(self, *args, **kwargs)
             finally:
@@ -469,9 +482,10 @@ def install_budget_guard(cap, directory, fatal, stops=None):
                 stop = refused(error)
                 if stop is not None:
                     raise stop from error
-                if not recoverable(self, error):
+                wait = recovery_wait(self, error)
+                if wait is None:
                     raise
-                await asyncio.sleep(FREE_COOLDOWN_WAIT_SECONDS)
+                await asyncio.sleep(wait)
                 with free_replay(limit, error):
                     return await original(self, *args, **kwargs)
             finally:
