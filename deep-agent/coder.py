@@ -333,12 +333,19 @@ def marked_plan_files(plan):
 
 
 def first_edit_targets(worktree, plan, *, exclude=()):
-    """Use the plan's file list, not incidental paths in its prose."""
+    """Use the plan's file list, not incidental paths in its prose.
+
+    Design specs (docs/specs/**) are written by the spec stage, never by
+    the coder: listing them as edit targets duplicates the spec and burns
+    calls, so they are filtered here.
+    """
     paths = marked_plan_files(plan)
     targets = {}
     for path in paths:
         path = os.path.normpath(path)
         if path in exclude:
+            continue
+        if path == "docs/specs" or path.startswith("docs/specs/"):
             continue
         try:
             target = assert_inside(worktree, path)
@@ -1475,6 +1482,14 @@ def build_filesystem_backend(worktree):
             source, old_string, new_string = (
                 normalize_newlines(part) for part in (source, old_string, new_string)
             )
+            if not replace_all and old_string.strip() and source.count(old_string) > 1:
+                return EditResult(
+                    error=f"Error: old_string matches {source.count(old_string)} "
+                    f"regions in '{file_path}', not one — it would duplicate or "
+                    f"scatter the edit. Pass a longer old_string that matches "
+                    f"exactly once, or set replace_all=true to replace every "
+                    f"occurrence deliberately."
+                )
             proposal = perform_string_replacement(
                 source, old_string, new_string, replace_all
             )
@@ -3352,11 +3367,15 @@ def _run_coder_attempt(
                 for path, exists in first_edit.items()
             )
             brief = (
-                "First edit: read each existing file below once, then immediately "
-                "apply one change with edit_file (one exact old_string/new_string "
-                "replacement), replace_lines (whole lines, 1-based inclusive) "
-                "or write_file (new file). Do not discover other "
-                "files before the first edit. If you cannot safely edit, report "
+                "First edit: read each existing file below IN FULL first (the "
+                "whole target function, or the whole file when it is small). "
+                "Only then apply one change with edit_file (one exact "
+                "old_string/new_string replacement), replace_lines (whole "
+                "lines, 1-based inclusive) or write_file (new file). A "
+                "correct first edit beats a fast one: re-read any region "
+                "you are unsure about instead of guessing line numbers or "
+                "indentation. Do not discover other files before the first "
+                "edit. If you cannot safely edit, report "
                 "the blocker.\n" + targets + "\n\n" + brief
             )
         saver, _persistent, holder = deep_chat.open_checkpointer(CODER_DB)
