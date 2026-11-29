@@ -21,8 +21,8 @@ import { improvementSummary } from "./lib/improvement-summary.js";
 import { errorInfo as syncErrorInfo, formatSyncFailure } from "./lib/drive-sync.js";
 import { INTERNALS_URL, MODEL_APIS, collapseRepeatedErrors, describeModelError, describeTaskFailure, formatModelError, makeDownloadMonitor, modelProgressState, redactSecrets } from "./lib/model-download.js";
 import { buildTraceEntry } from "./lib/trace.js";
-import { autofillButtonLabel, modelPanelView, observeView, webHostname, improveCloudNotice } from "./lib/panel-state.js";
-import { getPrompt, guidanceChanged, PROMPT_IDS } from "./lib/prompts.js";
+import { autofillButtonLabel, modelPanelView, observeView, webHostname, improveCloudNotice, autofillCloudNotice, backendLabel } from "./lib/panel-state.js";
+import { getPrompt, guidanceChanged, fencePageText, PROMPT_IDS } from "./lib/prompts.js";
 import {
   SUGGESTION_SCHEMA,
   appendGuidanceLine,
@@ -908,7 +908,7 @@ document.getElementById("btn-run-sandbox").addEventListener("click", async () =>
     const session = await createPromptSession();
     const result = await session.prompt(getPrompt("ask", { guidance: promptGuidance, vars: { question: input } }));
     const elapsed = Math.round(performance.now() - startTime);
-    box.textContent = `[${elapsed}ms]\n\n${result}`;
+    box.textContent = `[${elapsed}ms, ${backendLabel(session)}]\n\n${result}`;
     session.destroy();
   } catch (err) {
     box.textContent = describeTaskFailure(err, "Prompt");
@@ -980,18 +980,47 @@ document.getElementById("btn-eval-save").addEventListener("click", async () => {
   await renderEvalSamples();
 });
 
-// Run samples sends every saved question to the model too, so it asks first
-// when cloud can be used. Both buttons share one consent box; pendingConsent
-// says which one "Send" resumes.
-let pendingConsent = null;
+// Run samples, Improve and Auto-Fill drafting all ask before sending anything
+// when cloud can be used. They share one consent box. While it is open the
+// competing actions are disabled, so a second click cannot replace what the
+// pending "Send" would do. openConsent resolves true on Send, false on Cancel.
+const CONSENT_BLOCKED_BUTTONS = ["btn-eval-run", "btn-eval-improve", "btn-autofill-now"];
+let consentResolve = null;
+let consentDisabledBefore = null;
+function openConsent(notice, yesLabel) {
+  if (consentResolve) return Promise.resolve(false);
+  consentDisabledBefore = new Map();
+  for (const id of CONSENT_BLOCKED_BUTTONS) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    consentDisabledBefore.set(id, el.disabled);
+    el.disabled = true;
+  }
+  document.getElementById("improve-cloud-consent-text").textContent = notice;
+  document.getElementById("btn-improve-consent-yes").textContent = yesLabel;
+  document.getElementById("improve-cloud-consent").style.display = "";
+  return new Promise((resolve) => {
+    consentResolve = resolve;
+  });
+}
+function closeConsent(answer) {
+  document.getElementById("improve-cloud-consent").style.display = "none";
+  // Restore each button to the state it had, so a button that was disabled
+  // because its own run is in progress stays disabled.
+  for (const [id, was] of consentDisabledBefore || []) {
+    const el = document.getElementById(id);
+    if (el) el.disabled = was;
+  }
+  consentDisabledBefore = null;
+  const resolve = consentResolve;
+  consentResolve = null;
+  resolve?.(answer);
+}
 document.getElementById("btn-eval-run").addEventListener("click", async () => {
   await cloudConfigCheck;
   const notice = improveCloudNotice(lastModelReport, { cloudConfigured, action: "run" });
-  if (notice) {
-    pendingConsent = runSamples;
-    document.getElementById("improve-cloud-consent-text").textContent = notice;
-    document.getElementById("btn-improve-consent-yes").textContent = "Send and run";
-    document.getElementById("improve-cloud-consent").style.display = "";
+  if (notice && !(await openConsent(notice, "Send and run"))) {
+    document.getElementById("sandbox-eval-results").textContent = "Cancelled. Nothing was sent.";
     return;
   }
   await runSamples();
@@ -1073,34 +1102,18 @@ const IMPROVE_TIMEOUT_MS = 5 * 60 * 1000;
 let improveRunning = false;
 // When cloud can be used, the first click only shows what would leave the
 // device; nothing runs until the user presses "Send and improve".
-const improveConsent = {
-  box: () => document.getElementById("improve-cloud-consent"),
-  hide() { this.box().style.display = "none"; }
-};
 document.getElementById("btn-eval-improve").addEventListener("click", async (event) => {
   if (improveRunning) return;
   await cloudConfigCheck;
   const notice = improveCloudNotice(lastModelReport, { cloudConfigured });
-  if (notice) {
-    pendingConsent = () => runImprove(document.getElementById("btn-eval-improve"));
-    document.getElementById("improve-cloud-consent-text").textContent = notice;
-    document.getElementById("btn-improve-consent-yes").textContent = "Send and improve";
-    improveConsent.box().style.display = "";
+  if (notice && !(await openConsent(notice, "Send and improve"))) {
+    document.getElementById("sandbox-eval-results").textContent = "Cancelled. Nothing was sent.";
     return;
   }
-  await runImprove(event.currentTarget);
+  await runImprove(document.getElementById("btn-eval-improve"));
 });
-document.getElementById("btn-improve-consent-no").addEventListener("click", () => {
-  improveConsent.hide();
-  pendingConsent = null;
-  document.getElementById("sandbox-eval-results").textContent = "Cancelled. Nothing was sent.";
-});
-document.getElementById("btn-improve-consent-yes").addEventListener("click", async () => {
-  improveConsent.hide();
-  const resume = pendingConsent;
-  pendingConsent = null;
-  await resume?.();
-});
+document.getElementById("btn-improve-consent-no").addEventListener("click", () => closeConsent(false));
+document.getElementById("btn-improve-consent-yes").addEventListener("click", () => closeConsent(true));
 async function runImprove(button) {
   if (improveRunning) return;
   improveRunning = true;
@@ -1595,7 +1608,17 @@ document.getElementById("btn-autofill-now").addEventListener("click", async () =
     if (longFormFields.length > 0) {
       btn.textContent = `Stage 2: Tailoring ${longFormFields.length} Essay/Cover Letter Field(s)...`;
       Telemetry.updateStage(`[3/4] Writing ${longFormFields.length} field(s) with the available model...`, 65);
-      const session = await getClonedSession();
+      const pageLines = pageFactLines(doc.pageContext);
+      const pageExcerpt = fencePageText(pageLines.join(" ").slice(0, 2500));
+      // Nothing is sent before this point. When cloud can be used, say what
+      // leaves the browser and wait for an explicit Send.
+      await cloudConfigCheck;
+      const consentNotice = autofillCloudNotice(lastModelReport, { cloudConfigured, pageChars: pageExcerpt.length });
+      const consented = consentNotice ? await openConsent(consentNotice, "Send and draft") : true;
+      if (!consented) {
+        statusBox.textContent = `Stage 1 filled ${stage1Result.filledCount} fields. Essay drafting cancelled, nothing was sent.`;
+      }
+      const session = consented ? await getClonedSession() : null;
 
       if (session) {
         const portfolioUrl =
@@ -1603,7 +1626,6 @@ document.getElementById("btn-autofill-now").addEventListener("click", async () =
         const githubUrl =
           userContextVault.find((v) => v.id === "social.github" || /github/i.test(v.key))?.value || "";
 
-        const pageLines = pageFactLines(doc.pageContext);
         for (const field of longFormFields) {
           if (field.skipLLM) continue;
           const ctx = activeSessionContext || doc.pageContext || {};
@@ -1626,7 +1648,7 @@ document.getElementById("btn-autofill-now").addEventListener("click", async () =
                 `${bioEntry}\n${expEntries}\n` +
                 (portfolioUrl ? `- Portfolio URL: ${portfolioUrl}\n` : "") +
                 (githubUrl ? `- GitHub URL: ${githubUrl}\n` : ""),
-              pagetext: pageLines.join(" ").slice(0, 2500) || "none",
+              pagetext: pageExcerpt || "none",
               org: ctx.organization || "the role"
             }
           });
