@@ -89,6 +89,20 @@ function fillSummaryText(result, derivedNotes = []) {
 }
 
 async function getClonedSession() {
+  // Hybrid inference (#BuildHybridAI): the answer-writing paths (Stage 2 and the
+  // cover letter pre-draft) take their session here, so a local Firebase config
+  // must route them too, not only createPromptSession().
+  const hybrid = await createHybridPromptSession({
+    outputLanguage: "en",
+    systemPrompt: getPrompt("system", { guidance: promptGuidance })
+  }).catch((err) => {
+    console.warn("Firebase AI Logic hybrid session unavailable, using built-in APIs:", err);
+    return null;
+  });
+  if (hybrid) {
+    showHybridModeLine(hybrid);
+    return hybrid;
+  }
   const lmGlobal = self.LanguageModel || self.ai?.languageModel;
   if (!lmGlobal) return null;
   try {
