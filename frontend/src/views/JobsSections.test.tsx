@@ -182,7 +182,6 @@ describe('extracted jobs sections (issue #363)', () => {
   it('danger zone renders all rows with tap-to-fire actions', () => {
     const html = renderToStaticMarkup(
       <DangerZone
-        mergeReady={2}
         finishedCount={1}
         runCount={3}
         onDangerAction={() => {}}
@@ -190,11 +189,9 @@ describe('extracted jobs sections (issue #363)', () => {
         onTakeover={() => {}}
       />,
     );
-    expect(html).toContain('data-testid="danger-merge-approved"');
     expect(html).toContain('data-testid="danger-clear-finished"');
     expect(html).toContain('data-testid="danger-clear-all"');
     expect(html).toContain('data-testid="danger-takeover"');
-    expect(html).toContain('2 ready to merge.');
     expect(html).toContain('data-testid="tap-fire"');
   });
 
@@ -251,10 +248,9 @@ describe('extracted jobs sections (issue #363)', () => {
     ).toBe('td doctor');
   });
 
-  it('danger zone reports zero merge-ready without the consequence line', () => {
+  it('danger zone reports when no runs can be cleared', () => {
     const html = renderToStaticMarkup(
       <DangerZone
-        mergeReady={0}
         finishedCount={0}
         runCount={0}
         onDangerAction={() => {}}
@@ -262,36 +258,8 @@ describe('extracted jobs sections (issue #363)', () => {
         onTakeover={() => {}}
       />,
     );
-    expect(html).toContain('No approved, green PRs right now.');
     expect(html).toContain('Nothing finished to clear.');
     expect(html).toContain('No runs to clear.');
-  });
-
-  it('danger zone disables merge-all while the PR list is unknown (issue #513)', () => {
-    const renderZone = (mergeReady: number | null) =>
-      renderToStaticMarkup(
-        <DangerZone
-          mergeReady={mergeReady}
-          finishedCount={1}
-          runCount={3}
-          onDangerAction={() => {}}
-          onClear={() => {}}
-          onTakeover={() => {}}
-        />,
-      );
-    // Scope disabled assertions to the merge row: clear-all is
-    // separately disabled here (2 of 3 runs still active, #512).
-    const mergeRow = (html: string) => {
-      const start = html.indexOf('data-testid="danger-merge-approved"');
-      return html.slice(start, html.indexOf('</li>', start));
-    };
-    const unknown = renderZone(null);
-    expect(unknown).toContain('data-testid="danger-merge-approved"');
-    expect(unknown).toContain('Merges every approved, green PR.');
-    expect(unknown).toContain('merge set unknown');
-    expect(mergeRow(unknown)).toContain('disabled');
-    expect(mergeRow(renderZone(0))).toContain('disabled');
-    expect(mergeRow(renderZone(2))).not.toContain('disabled');
   });
 });
 

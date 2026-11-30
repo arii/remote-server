@@ -419,15 +419,13 @@ class IssueGeneratorGraph:
                 )
             except OSError as exc:
                 parts.append(f"--- {rel} unreadable: {exc}")
-        try:
+        if not candidates and not explicit_allowed_paths(brief):
             import retrieval
 
             parts.append(
                 "Related context (search):\n"
                 + retrieval.search_td(brief, self.repo_root, top_k=4)
             )
-        except Exception as exc:
-            parts.append(f"Related context search unavailable: {exc}")
         if candidates:
             try:
                 proc = subprocess.run(

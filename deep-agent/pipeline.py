@@ -17,6 +17,7 @@ import json
 import math
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -62,6 +63,53 @@ SPLIT_CONTEXT_LINES = 20
 
 AGENT_PAUSED = "PAUSED_BY_USER"
 PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
+
+
+class InvalidPlan(RuntimeError):
+    pass
+
+
+def planned_scope(root, plan, allowed, spec_path):
+    edits = {}
+    verify_only = set()
+    for role, raw_paths in re.findall(
+        r"\[(files|verify_only):\s*([^\]]+)\]", plan, re.I
+    ):
+        for raw in raw_paths.split(","):
+            path = os.path.normpath(raw.strip().strip("`"))
+            if os.path.isabs(path) or path in (".", ".."):
+                raise InvalidPlan(f"invalid planned path {raw.strip()!r}")
+            try:
+                target = Path(s5tools.active_checkout_path(root, path))
+            except ValueError as exc:
+                raise InvalidPlan(f"invalid planned path {path}: {exc}") from exc
+            if role.lower() == "verify_only":
+                if not target.is_file():
+                    raise InvalidPlan(f"missing planned verification file: {path}")
+                verify_only.add(path)
+            else:
+                if (
+                    path == spec_path
+                    or path.startswith("docs/specs/")
+                    or (allowed and path not in allowed)
+                ):
+                    raise InvalidPlan(f"planned edit outside Allowed Files: {path}")
+                exists = target.is_file()
+                if not exists and not (
+                    allowed.get(path)
+                    and not os.path.lexists(target)
+                    and target.parent.is_dir()
+                ):
+                    raise InvalidPlan(f"missing planned edit file: {path}")
+                edits[path] = exists
+    if not edits:
+        raise InvalidPlan("plan has no edit files")
+    if verify_only.intersection(edits):
+        raise InvalidPlan(
+            "files cannot be both edit and verify_only: "
+            + ", ".join(sorted(verify_only.intersection(edits)))
+        )
+    return edits, verify_only
 
 
 def _count_run_rows(thread_id: str, trace_ids: set[str]):
@@ -234,7 +282,7 @@ def split_brief(brief):
             break
         context.append(line)
     context = "\n".join(context).strip().splitlines()[:SPLIT_CONTEXT_LINES]
-    allowed = issue_generator.explicit_allowed_paths(brief)
+    allowed = issue_generator.allowed_file_entries(brief)
     parts = min(SPLIT_MAX_PARTS, len(items))
     size = math.ceil(len(items) / parts)
     groups = [items[i : i + size] for i in range(0, len(items), size)]
@@ -264,7 +312,14 @@ def split_brief(brief):
         text = [f"# {title} (part {n} of {len(grouped)})", *context]
         text += ["", "## Acceptance", *[f"- {item}" for item in group]]
         if files:
-            text += ["", "### Allowed Files", *[f"- `{path}`" for path in files]]
+            text += [
+                "",
+                "### Allowed Files",
+                *[
+                    f"- `{path}`" + (" (CREATE)" if allowed.get(path) else "")
+                    for path in files
+                ],
+            ]
         subs.append(
             {
                 "id": n,
@@ -1175,9 +1230,14 @@ class Pipeline:
         import issue_generator
 
         spec_path = self.spec_path
-        spec_allowed = issue_generator.explicit_allowed_paths(brief)
+        allowed = {
+            os.path.normpath(path): create
+            for path, create in issue_generator.allowed_file_entries(brief).items()
+        }
+        scopes = {}
 
         def implement(task, plan, root, errors):
+            edit_files, verify_only = scopes[plan]
             prompt = (
                 f"{task}\n\nPlan:\n{plan}\n\n"
                 f"Repair notes:\n{repair_notes}\n\nErrors:\n{errors}"
@@ -1185,28 +1245,17 @@ class Pipeline:
             kwargs = {}
             if getattr(self, "current_model_tier", None):
                 kwargs["model_tier"] = self.current_model_tier
+            kwargs["first_edit"] = edit_files
+            kwargs["verify_only"] = verify_only
             if errors or repair_notes:
                 kwargs["repair"] = True
-                kwargs["repair_files"] = [
-                    path
-                    for path in dict.fromkeys(
-                        [
-                            *coder.files_named(plan),
-                            *spec_allowed,
-                        ]
-                    )
-                    if os.path.normpath(path) != os.path.normpath(spec_path)
-                ]
-            else:
-                kwargs["first_edit"] = coder.first_edit_targets(
-                    root, plan, exclude=(spec_path,)
-                )
+                kwargs["repair_files"] = tuple(edit_files)
             meter = {}
             try:
                 result = coder.run_coder(
                     root,
                     prompt,
-                    coder.build_system(root, "", self._repo_slug()),
+                    coder.build_system(root, ""),
                     f"{self.thread_id}-edit-{time.time_ns()}",
                     coder._timeout(),
                     repo=self._repo_slug(),
@@ -1298,7 +1347,7 @@ class Pipeline:
             planner = self.plan_fn or coder._default_plan_fn
             result = dict(planner(task, root, context))
             if not coder.marked_plan_files(result.get("plan", "")):
-                paths = ", ".join(path for path in spec_allowed if path != spec_path)
+                paths = ", ".join(path for path in allowed if path != spec_path)
                 retry = (
                     "The previous reply did not name files in [files: ...] markers. "
                     "Return numbered implementation steps with [files: path1, path2] "
@@ -1311,21 +1360,34 @@ class Pipeline:
                     raise coder.CoderBudgetExceeded(
                         "BLOCKED: coder plan still has no [files: ...] markers after one retry"
                     )
-            result["allowed_files"] = list(
-                dict.fromkeys(
-                    [
-                        *result.get("allowed_files", []),
-                        *spec_allowed,
-                    ]
-                )
+            plan_text = result["plan"]
+            edit_files, verify_only = scopes[plan_text] = planned_scope(
+                root, plan_text, allowed, spec_path
             )
+            commands = list(result.get("verification_commands", ()))
+            commands.extend(
+                coder.targeted_checks(root, verify_only, self._repo_slug(), brief=brief)
+            )
+            for argv in (
+                *(
+                    shlex.split(cmd)
+                    for cmd in (*commands, *coder.extract_verification_commands(brief))
+                ),
+                *self.verification_commands,
+            ):
+                if not coder._spec_command_targets_exist(root, argv):
+                    raise InvalidPlan(f"missing planned test path: {shlex.join(argv)}")
+            result["verification_commands"] = list(dict.fromkeys(commands))
+            result["allowed_files"] = list(edit_files)
             return result
 
         context = dict(self.answers)
         if repair_notes:
             context["repair_notes"] = repair_notes
         brief_with_rag = brief
-        try:
+        if not (
+            set(allowed) - {spec_path}
+        ) and not issue_generator.evidence_cites_repo_file(brief, self.repo):
             import retrieval
 
             rag_hits = retrieval.search_td(brief, self.repo, top_k=5)
@@ -1337,8 +1399,6 @@ class Pipeline:
                 brief_with_rag = (
                     f"{brief}\n\n### Grounded Code Context (RAG):\n{rag_hits}"
                 )
-        except Exception:
-            brief_with_rag = brief
         graph = coder.InitCoderGraph(
             self.repo,
             self.issue_id or 0,
@@ -1368,9 +1428,12 @@ class Pipeline:
 
     def stage_code(self, brief, worktree_root=None, repair_notes=""):
         graph = self.make_coder(brief, worktree_root, repair_notes)
-        state = drive_to_settled(
-            graph.run, graph.run, self._plan_policy, limit=self.drive_limit
-        )
+        try:
+            state = drive_to_settled(
+                graph.run, graph.run, self._plan_policy, limit=self.drive_limit
+            )
+        except InvalidPlan as exc:
+            return False, {"fatal": str(exc)}, worktree_root
         if not isinstance(state, dict) or state.get("drive_exhausted"):
             return False, state, "coder drive exhausted"
         if state.get("fatal"):
@@ -1494,6 +1557,7 @@ class Pipeline:
         if self.pre_audit_fn is not None:
             return self.pre_audit_fn(worktree_root)
         import ast
+        from coder import CONFIG_CHECK_SUFFIXES
 
         # 1. AST syntax validation on modified .py files
         try:
@@ -1531,10 +1595,16 @@ class Pipeline:
                         return False, "mechanical", err_msg
 
         # 2. Deterministic verification commands
-        for argv in self.verification_commands:
+        config_checks = [
+            ("parse_config", path)
+            for path in changed_files
+            if Path(path).suffix in CONFIG_CHECK_SUFFIXES
+            and Path(worktree_root, path).is_file()
+        ]
+        for argv in [*config_checks, *self.verification_commands]:
             try:
                 proc = subprocess.run(
-                    list(argv),
+                    s5tools.exec_argv(argv),
                     capture_output=True,
                     text=True,
                     timeout=120,
@@ -1546,7 +1616,9 @@ class Pipeline:
                 if proc.returncode != 0:
                     output = ((proc.stderr or "") + (proc.stdout or ""))[-2000:]
                     cmd_str = " ".join(argv)
-                    f_class = "test_failure"
+                    f_class = (
+                        "mechanical" if argv[0] == "parse_config" else "test_failure"
+                    )
                     if "SyntaxError" in output or "IndentationError" in output:
                         f_class = "mechanical"
                     return (
@@ -1595,21 +1667,12 @@ class Pipeline:
             max_loops=1,
             preview_url=self.preview_url,
             spec_file=self.spec_path,
-            issue_id=self.issue_id,
-            verification_commands=self.verification_commands,
             verification_evidence=self.verification_evidence,
             thread_id=f"{self.thread_id}-audit-{int(time.time())}",
         )
         state = drive_to_settled(
             gen.run, gen.run, self._audit_policy, limit=self.drive_limit
         )
-        if isinstance(state, dict):
-            for check in (
-                (state.get("gate") or {}).get("verification", {}).get("commands", [])
-            ):
-                argv = check["command"]
-                if s5tools.is_test_command(argv):
-                    self._test_checks[tuple(argv)] = check["exit"] == 0
         if not isinstance(state, dict) or state.get("drive_exhausted"):
             return BLOCKED, state, "audit drive exhausted"
         if not state.get("valid"):

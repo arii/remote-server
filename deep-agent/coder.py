@@ -91,6 +91,7 @@ ALREADY_APPLIED = "already_applied"
 DEFAULT_VERIFY_ROUNDS = 2
 REPAIR_TOOL_LIMIT = 20
 NEXT_OFFSET_RE = re.compile(r"\bnext offset (\d+)")
+READ_WINDOW_RE = re.compile(r"(?m)^@@ lines (\d+)-(\d+) of (\d+)([^\n]*) @@$")
 REPAIR_REPEAT_LIMIT = 3
 REPAIR_MODEL_LIMIT = 12
 INITIAL_MODEL_LIMIT = 20
@@ -108,7 +109,7 @@ RECURSION_LIMIT = int(
 )
 
 DEFAULT_TOOL_OUTPUT_LIMIT = 4000
-READ_FILE_OUTPUT_LIMIT = 8000
+READ_FILE_LINES = 600
 
 
 def _truncate_tool_output(text: str, limit: int = DEFAULT_TOOL_OUTPUT_LIMIT) -> str:
@@ -136,6 +137,24 @@ class ReadCache:
 
     def __init__(self):
         self._cache: dict[str, str] = {}
+        self._windows = {}
+
+    def record_window(self, path, version, window):
+        if self._windows.get(path, (None, ()))[0] != version:
+            self._windows[path] = (version, set())
+        self._windows[path][1].add(window)
+
+    def next_unread(self, path, version):
+        cached_version, windows = self._windows.get(path, (None, ()))
+        end = 0
+        if cached_version == version:
+            for offset, limit, total_lines in sorted(windows):
+                if offset > end:
+                    break
+                end = max(end, offset + limit)
+                if end == total_lines:
+                    return None
+        return end
 
     def get(self, path: str) -> str | None:
         return self._cache.get(path)
@@ -156,9 +175,11 @@ class ReadCache:
     def invalidate(self, path: str) -> None:
         """Invalidate cached digest for path when modified or deleted."""
         self._cache.pop(path, None)
+        self._windows.pop(path, None)
 
     def clear(self) -> None:
         self._cache.clear()
+        self._windows.clear()
 
 
 # Dithering guard (#1160 gap 3, #1176): this many consecutive
@@ -184,19 +205,14 @@ TERMINAL_NUDGE = (
     "from the task. Do not make additional changes in this reply."
 )
 
-CODER_RULES = (
-    """You are implementing the task below in the checkout at {worktree}. Rules:
+CODER_RULES = """You are implementing the task below in the checkout at {worktree}. Rules:
 - File paths are repo-relative like frontend/src/views/NowView.tsx; never use absolute paths or a leading /.
 - Start with the planned file reads when provided; otherwise start discovery with ls(path="."). Never list the parent checkout.
 - Only change files the task needs; when a scope list is given, stay inside it.
 - Read before editing; keep diffs minimal and match surrounding style.
 - Invoke tools through the function-calling interface. Never print JSON commands or pretend a prose command executed.
-- Verify with run_check (the touched area's tests/lint) before finishing.
 - Do NOT commit, push, or open PRs; leave changes in the working tree.
 - End with a short summary: files changed + verification run, then a final DONE #<issue> or BLOCKED #<issue> line."""
-    + "\n\n"
-    + verification_guidance()
-)
 
 # Plan-then-implement (#654): deterministic multi-file bar, no LLM
 # judge. CODER_PLAN=always forces planning, =never skips it.
@@ -215,19 +231,15 @@ FILE_TOKEN_RE = re.compile(
 URL_RE = re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE)
 PROSE_ABBREVS = frozenset({"e.g", "i.e"})
 
-PLAN_PROMPT = (
-    """Before writing any code, produce an implementation plan for the task below. Call the propose_plan tool exactly once with your plan, then stop. Do not call any other tool. Do not write or edit any file.
+PLAN_PROMPT = """Before writing any code, produce an implementation plan for the task below. Call the propose_plan tool exactly once with your plan, then stop. Do not call any other tool. Do not write or edit any file.
 
-Plan shape — numbered steps; each step names its files and its checks:
+Plan shape — numbered steps naming edit files:
 PLAN:
-1. <step> [files: <paths>] [checks: <commands>]
+1. <step> [files: <paths>]
 2. ...
 
 Task:
 {brief}"""
-    + "\n\n"
-    + verification_guidance()
-)
 
 # Replan/runbook skill for the plan + validated_replanner loop. The
 # registry tolerates a missing skills dir (worktrees), yielding PLAN_PROMPT
@@ -332,32 +344,6 @@ def marked_plan_files(plan):
     return files_named(*re.findall(r"\[files:\s*([^\]]+)\]", plan, re.I))
 
 
-def first_edit_targets(worktree, plan, *, exclude=()):
-    """Use the plan's file list, not incidental paths in its prose.
-
-    Design specs (docs/specs/**) are written by the spec stage, never by
-    the coder: listing them as edit targets duplicates the spec and burns
-    calls, so they are filtered here.
-    """
-    paths = marked_plan_files(plan)
-    targets = {}
-    for path in paths:
-        path = os.path.normpath(path)
-        if path in exclude:
-            continue
-        if path == "docs/specs" or path.startswith("docs/specs/"):
-            continue
-        try:
-            target = assert_inside(worktree, path)
-        except ValueError:
-            continue
-        if os.path.isfile(target):
-            targets[path] = True
-        elif not os.path.lexists(target) and os.path.isdir(os.path.dirname(target)):
-            targets[path] = False
-    return targets
-
-
 def plan_path_hints(worktree, brief):
     """Show paths that actually exist, without sending a repository-wide listing."""
     subject = brief.split("### Grounded Code Context (RAG):", 1)[0]
@@ -408,7 +394,7 @@ def parse_args(argv):
     return args
 
 
-def build_system(worktree, context, repo=None):
+def build_system(worktree, context):
     """Coder rules plus spawner context, static head first.
 
     The rules block is identical every turn; per-task context varies,
@@ -416,10 +402,6 @@ def build_system(worktree, context, repo=None):
     separator. Any provider-side prefix cache then survives new tasks.
     """
     rules = CODER_RULES.format(worktree=worktree)
-    if repo is not None:
-        # Swap the default verification policy for the repo's profile
-        # (identical text for unprofiled/unknown repos).
-        rules = rules.replace(verification_guidance(), verification_guidance(repo))
     if context and context.strip():
         return rules + "\n\n---\n\n" + context.strip()
     return rules
@@ -469,7 +451,9 @@ def _default_plan_fn(brief, worktree_root, context):
     prompt = (
         "Propose an implementation plan for this brief. "
         "Reply with a numbered step list, one step per line, each "
-        "naming its files like [files: path1, path2]. "
+        "naming edit targets like [files: path1, path2]. "
+        "Put files used only for verification in [verify_only: path1, path2], "
+        "not in [files: ...]. Stay within Allowed Files for edits. "
         "Keep it to the brief; no questions."
         f"\n\n{verification_guidance(context.get('repo') or None)}"
         f"{skills_block}"
@@ -608,6 +592,8 @@ def _spec_command_targets_exist(worktree, argv):
     inspect, pnpm, vitest, bare `pytest`) pass through unfiltered.
     """
     tupled = tuple(argv)
+    if tupled[:1] == ("PYTHONPATH=./deep-agent",):
+        tupled = tupled[1:]
 
     def exists_file(name):
         try:
@@ -629,8 +615,24 @@ def _spec_command_targets_exist(worktree, argv):
         return True
     if tupled[:3] == ("python3", "-m", "pytest") or tupled[:1] == ("pytest",):
         rest = tupled[3:] if tupled[:1] == ("python3",) else tupled[1:]
-        targets = [arg.split("::")[0] for arg in rest if not arg.startswith("-")]
-        return all(exists_file(target) for target in targets)
+        args = iter(rest)
+        for arg in args:
+            if arg in ("-k", "-m", "-p"):
+                next(args, None)
+            elif not arg.startswith("-") and not exists_file(arg.split("::")[0]):
+                return False
+        return True
+    if tupled[: len(FRONTEND_VITEST_PREFIX)] == FRONTEND_VITEST_PREFIX:
+        return all(
+            exists_file(f"frontend/{path}")
+            for path in tupled[len(FRONTEND_VITEST_PREFIX) :]
+        )
+    if tupled[:3] == ("pnpm", "exec", "vitest"):
+        return all(
+            exists_file(path)
+            for path in tupled[3:]
+            if re.search(r"\.(test|spec)\.[cm]?[jt]sx?$", path)
+        )
     if (
         len(tupled) == 2
         and tupled[0] == "python3"
@@ -676,15 +678,9 @@ def _brief_verification_commands(worktree, brief, repo):
     return valid
 
 
-# Suffixes and basenames that can never have unit tests (issue #1827).
-# Edits confined to these map to the whitespace/sanity check the
-# run_check grammar allows; semantic validation stays with CI, which
-# must pass before any merge.
+CONFIG_CHECK_SUFFIXES = frozenset({".yml", ".yaml", ".json"})
 STATIC_CHECK_SUFFIXES = frozenset(
     {
-        ".yml",
-        ".yaml",
-        ".json",
         ".toml",
         ".ini",
         ".cfg",
@@ -811,11 +807,10 @@ def targeted_checks(worktree, files, repo, brief=None):
                         if imports.search(source):
                             tests.add(relative)
         else:
-            # Static-only files (config, docs, data) can never have unit
-            # tests: map the whitespace/sanity check the run_check grammar
-            # allows instead of leaving the file uncovered (uncovered files
-            # hard-block salvage). Semantic validation stays with CI.
-            if path.suffix in STATIC_CHECK_SUFFIXES or path.name in STATIC_CHECK_NAMES:
+            if (
+                path.suffix in (STATIC_CHECK_SUFFIXES | CONFIG_CHECK_SUFFIXES)
+                or path.name in STATIC_CHECK_NAMES
+            ):
                 static.add(path)
 
     for path in sorted(tests):
@@ -848,10 +843,15 @@ def targeted_checks(worktree, files, repo, brief=None):
     for path in sorted(static):
         if not existing(path):
             continue
-        cmd = f"git diff --check -- {path.as_posix()}"
+        prefix = (
+            ("parse_config",)
+            if path.suffix in CONFIG_CHECK_SUFFIXES
+            else ("git", "diff", "--check", "--")
+        )
+        cmd = shlex.join((*prefix, path.as_posix()))
         if check_allowed(shlex.split(cmd), repo) and cmd not in commands:
             commands.append(cmd)
-    return commands[:8]
+    return commands
 
 
 def check_hints(worktree, files, repo, brief=None):
@@ -1472,7 +1472,10 @@ def build_filesystem_backend(worktree):
             from deepagents.backends.protocol import EditResult
             from deepagents.backends.utils import perform_string_replacement
 
-            if os.path.splitext(file_path)[1].lower() not in SYNTAX_CHECKED_SUFFIXES:
+            check_syntax = (
+                os.path.splitext(file_path)[1].lower() in SYNTAX_CHECKED_SUFFIXES
+            )
+            if not check_syntax and (replace_all or not old_string):
                 return super().edit(file_path, old_string, new_string, replace_all)
             source = edit_source(self, file_path)
             if source is None:
@@ -1482,14 +1485,17 @@ def build_filesystem_backend(worktree):
             source, old_string, new_string = (
                 normalize_newlines(part) for part in (source, old_string, new_string)
             )
-            if not replace_all and old_string.strip() and source.count(old_string) > 1:
-                return EditResult(
-                    error=f"Error: old_string matches {source.count(old_string)} "
-                    f"regions in '{file_path}', not one — it would duplicate or "
-                    f"scatter the edit. Pass a longer old_string that matches "
-                    f"exactly once, or set replace_all=true to replace every "
-                    f"occurrence deliberately."
+            if not replace_all and old_string and source.count(old_string) > 1:
+                lines = ", ".join(
+                    str(source.count("\n", 0, match.start()) + 1)
+                    for match in re.finditer(re.escape(old_string), source)
                 )
+                return EditResult(
+                    error=f"Error: old_string is not unique in '{file_path}'; "
+                    f"matching line numbers: {lines}. Use more context or replace_lines."
+                )
+            if not check_syntax:
+                return super().edit(file_path, old_string, new_string, replace_all)
             proposal = perform_string_replacement(
                 source, old_string, new_string, replace_all
             )
@@ -1519,6 +1525,8 @@ class WriteTracker(set):
     def __init__(self, brief=None):
         super().__init__()
         self.brief = brief
+        self.planned_files = set()
+        self.verify_only = set()
         self.mutations = 0
         self.check_generation = 0
         self.checks = {}
@@ -1552,18 +1560,34 @@ class WriteTracker(set):
             or not all(self.checks.values())
         ):
             return False
-        return all(
-            any(
-                tuple(command.split()) in self.checks
-                for command in targeted_checks(
-                    worktree, [path], repo, brief=getattr(self, "brief", None)
-                )
+        pending = self.planned_files - self
+        if pending and pending - existing_implementation_files(worktree, pending):
+            return False
+        targets, uncovered = self.verification_targets(worktree, repo)
+        return (
+            not uncovered
+            and bool(targets)
+            and all(
+                self.checks.get(tuple(parse_check_command(command, repo)))
+                for command in targets
             )
-            for path in sorted(self)
         )
 
+    def verification_targets(self, worktree, repo):
+        commands = set(_brief_verification_commands(worktree, self.brief or "", repo))
+        uncovered = []
+        for path in sorted(self | self.planned_files | self.verify_only):
+            targets = targeted_checks(worktree, [path], repo, brief=self.brief)
+            if not targets and not _deleted_in_worktree(worktree, path):
+                uncovered.append(path)
+            commands.update(targets)
+        return commands, uncovered
 
-def worktree_file_middleware(worktree, written_files, read_cache=None, *, repo=None):
+
+def worktree_file_middleware(
+    worktree, written_files, read_cache=None, *, repo=None, edit_scope=None
+):
+    from deepagents.backends.utils import EMPTY_CONTENT_WARNING
     from langchain.agents.middleware import wrap_tool_call
     from langchain_core.messages import ToolMessage
 
@@ -1571,6 +1595,19 @@ def worktree_file_middleware(worktree, written_files, read_cache=None, *, repo=N
         read_cache = ReadCache()
     unchanged_reads = {}
     cache_lock = threading.Lock()
+
+    def file_version(path):
+        try:
+            info = os.stat(active_checkout_path(worktree, path))
+        except OSError:
+            return None
+        return (
+            info.st_dev,
+            info.st_ino,
+            info.st_size,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+        )
 
     @wrap_tool_call
     def guard_file_call(request, handler):
@@ -1612,7 +1649,7 @@ def worktree_file_middleware(worktree, written_files, read_cache=None, *, repo=N
                         name=call["name"],
                         status="error",
                     )
-                args[key] = relative
+                args[key] = os.path.normpath(relative)
             # files_with_matches on a single file only echoes its path back.
             if (
                 call["name"] == "grep"
@@ -1620,6 +1657,33 @@ def worktree_file_middleware(worktree, written_files, read_cache=None, *, repo=N
                 and os.path.isfile(os.path.join(worktree, args.get("path") or ""))
             ):
                 args["output_mode"] = "content"
+            name = call["name"]
+            path = args.get("file_path") or args.get("path")
+            if (
+                edit_scope is not None
+                and name in MUTATING_TOOLS
+                and path not in edit_scope
+            ):
+                return ToolMessage(
+                    content=f"Path is not a planned edit: {path}",
+                    tool_call_id=call["id"],
+                    name=name,
+                    status="error",
+                )
+            if path and name in EXISTING_FILE_EDITS | {"read_file"}:
+                version = file_version(path)
+                if name == "read_file":
+                    args.setdefault("limit", READ_FILE_LINES)
+                elif version is not None:
+                    with cache_lock:
+                        offset = read_cache.next_unread(path, version)
+                    if offset is not None:
+                        return ToolMessage(
+                            content=f"Read all of {path} before editing; call read_file with offset={offset}.",
+                            tool_call_id=call["id"],
+                            name=name,
+                            status="error",
+                        )
             call = {**call, "args": args}
             request = request.override(tool_call=call)
         result = handler(request)
@@ -1656,7 +1720,17 @@ def worktree_file_middleware(worktree, written_files, read_cache=None, *, repo=N
             target_file = call["args"].get("file_path") or call["args"].get("path")
             if target_file:
                 rel = worktree_file_key(worktree, target_file)
+                header = READ_WINDOW_RE.search(result.content)
                 with cache_lock:
+                    if version is not None and version == file_version(rel):
+                        if header and "truncated mid-line" not in header[4]:
+                            start, end, total = map(int, header.groups()[:3])
+                            if 1 <= start <= end <= total:
+                                read_cache.record_window(
+                                    rel, version, (start - 1, end - start + 1, total)
+                                )
+                        elif result.content == EMPTY_CONTENT_WARNING:
+                            read_cache.record_window(rel, version, (0, 0, 0))
                     is_dup, digest = read_cache.check_and_update(rel, result.content)
                     if is_dup:
                         if unchanged_reads.get(rel) == digest:
@@ -1669,7 +1743,7 @@ def worktree_file_middleware(worktree, written_files, read_cache=None, *, repo=N
                         unchanged_reads.pop(rel, None)
                 if is_dup:
                     sentinel = f"[UNCHANGED: {rel} (sha256:{digest}) already in context. Do not re-read.]"
-                    more = NEXT_OFFSET_RE.search(result.content.split("\n", 1)[0])
+                    more = NEXT_OFFSET_RE.search(header[4]) if header else None
                     if more:
                         sentinel += (
                             f" That read stopped early: call read_file with "
@@ -1682,14 +1756,14 @@ def worktree_file_middleware(worktree, written_files, read_cache=None, *, repo=N
                         status="success",
                     )
 
+        if call["name"] == "edit_file" and getattr(result, "status", None) == "error":
+            return result
+
         # Enforce deterministic head/tail output truncation across tools
-        if isinstance(getattr(result, "content", None), str):
-            limit = (
-                READ_FILE_OUTPUT_LIMIT
-                if call["name"] == "read_file"
-                else DEFAULT_TOOL_OUTPUT_LIMIT
-            )
-            truncated = _truncate_tool_output(result.content, limit=limit)
+        if call["name"] != "read_file" and isinstance(
+            getattr(result, "content", None), str
+        ):
+            truncated = _truncate_tool_output(result.content)
             if truncated != result.content:
                 return result.model_copy(
                     update={"content": truncated, "name": call["name"]}
@@ -1907,7 +1981,7 @@ def implementation_tool_middleware(written_files=None, first_edit=None):
     def first_edit_tools():
         if unread:
             return {"read_file"}
-        return {
+        return {"read_file"} | {
             name
             for exists in first_edit.values()
             for name in (EXISTING_FILE_EDITS if exists else {"write_file"})
@@ -1951,12 +2025,15 @@ def implementation_tool_middleware(written_files=None, first_edit=None):
                         name == "read_file" and path in unread
                         if unread
                         else path in first_edit
-                        and name
-                        in (EXISTING_FILE_EDITS if first_edit[path] else {"write_file"})
+                        and (
+                            name in EXISTING_FILE_EDITS | {"read_file"}
+                            if first_edit[path]
+                            else name == "write_file"
+                        )
                     )
                     if not permitted:
                         action = (
-                            "Read each planned file once with read_file: "
+                            "Read each planned file with read_file: "
                             + ", ".join(sorted(unread))
                             if unread
                             else "Make the first planned edit now with edit_file or "
@@ -2016,21 +2093,7 @@ def verify_stalled_edits(worktree, written_files, repo, recorder, deadline, brie
         written_files.brief = brief
     run_check = build_check_tool(worktree, written_files, repo, deadline=deadline)
     with written_files.verification_lock:
-        commands, uncovered = set(), []
-        spec_commands = _brief_verification_commands(worktree, brief, repo)
-        for path in sorted(written_files):
-            targets = targeted_checks(worktree, [path], repo, brief=brief)
-            if not targets and spec_commands:
-                targets = list(spec_commands)
-            if not targets and _deleted_in_worktree(worktree, path):
-                # Deleted files/dirs have no per-file command to run: a
-                # test command for a deleted file cannot execute. They
-                # stay covered by the suite-level checks CI runs.
-                continue
-            if not targets:
-                uncovered.append(path)
-            commands.update(targets)
-        commands.update(spec_commands)
+        commands, uncovered = written_files.verification_targets(worktree, repo)
         if uncovered:
             raise StalledVerificationFailed(
                 "BLOCKED: no targeted verification for edited files: "
@@ -2460,25 +2523,34 @@ def build_agent(
         model_router.disable_general_purpose(spec)
 
     backend = build_filesystem_backend(worktree)
-    middleware = [worktree_file_middleware(worktree, written_files, repo=repo)]
-    if not correction:
-        middleware.insert(
-            0,
-            FilesystemMiddleware(
-                backend=backend,
-                tools=[
-                    "ls",
-                    "read_file",
-                    "write_file",
-                    *(["edit_file"] if planning else []),
-                    "delete",
-                    "glob",
-                    "grep",
-                ],
-            ),
+    middleware = [
+        worktree_file_middleware(
+            worktree, written_files, repo=repo, edit_scope=first_edit
         )
+    ]
+    middleware.insert(
+        0,
+        FilesystemMiddleware(
+            backend=backend,
+            tools=["read_file"]
+            if correction
+            else [
+                "ls",
+                "read_file",
+                "write_file",
+                *(["edit_file"] if planning else []),
+                "delete",
+                "glob",
+                "grep",
+            ],
+        ),
+    )
     if written_files is not None and not correction:
-        middleware.append(implementation_tool_middleware(written_files, first_edit))
+        middleware.append(
+            implementation_tool_middleware(
+                written_files, first_edit if not repair else None
+            )
+        )
     middleware.insert(
         0,
         coder_tool_middleware(
@@ -2521,7 +2593,15 @@ def build_agent(
             checkpointer=checkpointer,
             middleware=middleware,
         )
-    planned_files = set(planned_files) | set(first_edit or ())
+    planned_files = (
+        set(planned_files)
+        | set(first_edit or ())
+        | (
+            written_files.verify_only
+            if isinstance(written_files, WriteTracker)
+            else set()
+        )
+    )
     if tools is None:
         default_tools = [
             build_check_tool(worktree, written_files, repo, planned_files=planned_files)
@@ -2622,48 +2702,12 @@ def _timeout():
 def verify_rounds():
     """Verify re-prompt bound from CODER_VERIFY_ROUNDS.
 
-    Default 2; 0 disables the gate (legacy single-invoke behavior).
+    Default 2; 0 disables re-prompts, not the completion gate.
     """
     try:
         return max(0, int(os.environ.get("CODER_VERIFY_ROUNDS", DEFAULT_VERIFY_ROUNDS)))
     except ValueError:
         return DEFAULT_VERIFY_ROUNDS
-
-
-def trace_has_passing_check(trace_path):
-    """True when the trace records a passing run_check verdict.
-
-    run_check returns exit=<n> TEXT and never raises, so a failing
-    suite still records ok=True: call presence proves nothing and the
-    gate matches the exit=0 prefix in result_preview instead. Never
-    raises: unreadable traces read as unverified (fail closed into a
-    verify re-prompt).
-    """
-    verified = False
-    try:
-        with open(trace_path, encoding="utf-8") as fh:
-            for line in fh:
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(event, dict):
-                    continue
-                if event.get("type") != "tool_call":
-                    continue
-                if event.get("name") in MUTATING_TOOLS:
-                    verified = False
-                    continue
-                if event.get("name") != "run_check":
-                    continue
-                preview = event.get("result_preview", "")
-                if isinstance(preview, str) and (
-                    preview == "exit=0" or preview.startswith("exit=0\n")
-                ):
-                    verified = True
-    except (OSError, TypeError):
-        return False
-    return verified
 
 
 def trace_verification_evidence(trace_path, repo=None, *, earlier=()):
@@ -2912,13 +2956,6 @@ def extract_reply(result):
     return ""
 
 
-def mark_unverified(summary):
-    """Prefix a summary that exhausted the verify bound without a pass."""
-    if summary:
-        return "[unverified]\n" + summary
-    return "[unverified]"
-
-
 def tier_model(model_tier, brief="", catalog=None):
     """Model override for a pipeline model_tier ('fast', 'strong', None).
 
@@ -2982,6 +3019,7 @@ def run_coder(
     call_budget=None,
     meter=None,
     first_edit=None,
+    verify_only=(),
     cli_fallback=None,
     issue=None,
     run_id=None,
@@ -3028,6 +3066,7 @@ def run_coder(
         repo=repo,
         meter=meter,
         first_edit=first_edit,
+        verify_only=verify_only,
     )
     issue_ref = re.search(r"#\d+\b", issue or brief)
     if issue_ref:
@@ -3171,8 +3210,8 @@ def run_coder(
         return _run_coder_attempt(
             worktree,
             f"{brief}\n\n{correction_context(worktree, error.coder_written_files, error.failures)}",
-            "Correct the failed verification using only edit_file, replace_lines, "
-            "or write_file. Use the supplied current source and failing tests. "
+            "Read each file in full with read_file before correcting it with "
+            "edit_file or replace_lines. Use the supplied failures. "
             "Use worktree-relative paths and make only the changes needed. "
             "Do not commit, push, or open a PR. "
             "Verification runs automatically after the turn. If you cannot safely "
@@ -3192,6 +3231,8 @@ def run_coder(
     except CoderBudgetExceeded:
         raise
     except Exception:
+        if first_edit is not None:
+            raise
         result = _try_cli_fallback(
             twt_errors,
             config=cli_fallback,
@@ -3292,6 +3333,7 @@ def _run_coder_attempt(
     call_cap=None,
     meter=None,
     first_edit=None,
+    verify_only=(),
     prior_tracker=None,
     issue_ref="",
     verify_stalls=False,
@@ -3300,11 +3342,9 @@ def _run_coder_attempt(
     """Invoke the coder with a verify gate.
 
     Returns (summary, usage, calls, started, label, trace, verified,
-    verify_rounds). Unless CODER_VERIFY_ROUNDS=0, a turn with no
-    passing run_check in the trace re-invokes (same thread) with the
-    verify nudge and latest failed check, up to the round bound; an exhausted
-    bound prefixes the summary with [unverified]. Ask once for an omitted
-    terminal line before applying the existing verdict rules. Venv-only.
+    verify_rounds). Re-prompt for incomplete verification up to the
+    configured bound. Ask for a missing status line only after verification
+    passes. Venv-only.
     """
     import observe  # noqa: E402
     from langchain_core.messages import HumanMessage  # noqa: E402
@@ -3329,6 +3369,8 @@ def _run_coder_attempt(
     )
     if getattr(written_files, "brief", None) is None:
         written_files.brief = brief
+    written_files.planned_files.update(first_edit or ())
+    written_files.verify_only.update(verify_only)
     written_files.update(prior_files)
 
     def verified_completion(reason):
@@ -3397,7 +3439,7 @@ def _run_coder_attempt(
         )
 
     try:
-        if first_edit is not None and not prior_files:
+        if first_edit is not None and not prior_files and not repair:
             if not first_edit:
                 raise CoderBudgetExceeded(
                     "BLOCKED: the approved plan names no usable implementation files"
@@ -3407,8 +3449,8 @@ def _run_coder_attempt(
                 for path, exists in first_edit.items()
             )
             brief = (
-                "First edit: read each existing file below IN FULL first (the "
-                "whole target function, or the whole file when it is small). "
+                "First edit: read each existing file below IN FULL first. "
+                "Follow each next offset until you reach the end. "
                 "Only then apply one change with edit_file (one exact "
                 "old_string/new_string replacement), replace_lines (whole "
                 "lines, 1-based inclusive) or write_file (new file). A "
@@ -3510,7 +3552,6 @@ def _run_coder_attempt(
             return invoke_bounded(prompt)
 
         max_rounds = verify_rounds()
-        auto_completed = False
         stall_reason = ""
         reply = ""
         try:
@@ -3524,17 +3565,18 @@ def _run_coder_attempt(
                 result, rounds, verified = run_with_verify(
                     lambda: invoke_bounded(brief),
                     retry_verification,
-                    lambda: declared_blocked or trace_has_passing_check(recorder.path),
+                    lambda: declared_blocked or written_files.verified(worktree, repo),
                     max_rounds,
                     dithered=lambda: trace_has_dither(recorder.path),
                     check_stagnant=is_stagnant,
                 )
                 reply = extract_reply(result)
-                if terminal_contract(reply) is None:
+                verified = verified and not declared_blocked
+                if terminal_contract(reply) is None and verified:
                     reply = extract_reply(invoke_bounded(TERMINAL_NUDGE))
-                    verified = trace_has_passing_check(recorder.path)
-                    if terminal_contract(reply) is None:
-                        stall_reason = "missing_terminal_line"
+                    verified = written_files.verified(worktree, repo)
+                if not verified and not declared_blocked and verify_stalls:
+                    stall_reason = "incomplete_targeted_verification"
         except Exception as error:
             if is_call_cap(error):
                 stall_reason = "model_call_budget_exhausted"
@@ -3551,7 +3593,7 @@ def _run_coder_attempt(
             if not completion and not (verify_stalls and written_files):
                 raise
             if completion:
-                reply, verified, auto_completed = completion, True, True
+                reply, verified = completion, True
                 stall_reason = ""
         if stall_reason:
             completion = "" if correction else verified_completion(stall_reason)
@@ -3565,20 +3607,18 @@ def _run_coder_attempt(
                         "BLOCKED: targeted checks did not verify the current edits"
                     )
             if completion:
-                reply, verified, auto_completed = completion, True, True
+                reply, verified = completion, True
         # Keep the checkpointer connection alive until the run returns.
         _ = holder
         if verified and repair_files:
             written_files.update(existing_implementation_files(worktree, repair_files))
-        reason = implementation_failure(reply, written_files, auto_completed)
+        reason = implementation_failure(reply, written_files, verified)
         if reason:
             recorder.event("coder_verdict", ok=False, reason=reason)
             recorder.termination(
                 "loop_detected" if trace_has_dither(recorder.path) else "gave_up"
             )
             raise RuntimeError(reason)
-        if not verified and max_rounds > 0:
-            reply = mark_unverified(reply)
         recorder.run_end(True)
         recorder.close()
         usage, calls = recorder.totals()
@@ -3631,8 +3671,7 @@ def implementation_failure(reply, written_files, verified=False):
     """Why the coder's reply fails its contract, or "" when it holds.
 
     A reply missing the terminal DONE/BLOCKED line still counts as done
-    when the run wrote files and passed run_check; the pipeline's
-    verification gate and reviewer stage still judge the diff.
+    when the run wrote files and passed the completion gate.
     """
     contract = terminal_contract(reply)
     reasons = []
@@ -3641,6 +3680,8 @@ def implementation_failure(reply, written_files, verified=False):
             reasons.append("missing terminal DONE #<issue> or BLOCKED #<issue> line")
     elif contract.group(1) == "BLOCKED":
         reasons.append("coder reported " + contract.group(0))
+    if not verified:
+        reasons.append("planned edits or targeted verification incomplete")
     if not written_files:
         reasons.append(NO_WRITES)
     return "; ".join(reasons)

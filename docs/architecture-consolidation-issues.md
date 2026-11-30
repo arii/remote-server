@@ -142,9 +142,7 @@ These scripts represent sequential phases of the PR triage lifecycle (discoverin
 
 ### Context / Problem
 The `.github/workflows/` directory contains repetitive boilerplates:
-- `agent-orchestrator.yml`
 - `ai-review.yml`
-- `chatops-trigger.yml`
 - `ci-repair.yml`
 - `ci.yml`
 
@@ -152,9 +150,7 @@ Each workflow independently configures git checkouts, installs Python versions w
 
 ### Target Files
 - `.github/actions/setup-environment/action.yml` (new)
-- `.github/workflows/agent-orchestrator.yml`
 - `.github/workflows/ai-review.yml`
-- `.github/workflows/chatops-trigger.yml`
 - `.github/workflows/ci-repair.yml`
 - `.github/workflows/ci.yml`
 

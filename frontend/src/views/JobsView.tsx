@@ -55,7 +55,7 @@ import type { ScheduleDraft } from './JobSchedulesSection';
 import RepairSection from './RepairSection';
 import TdCommands from './TdCommands';
 import type { TdCommand } from './TdCommands';
-import { useMergeReady, usePrRefState } from './useJobsData';
+import { usePrRefState } from './useJobsData';
 import { useJobsPush } from './useJobsPush';
 import { useRunSubscription } from './useRunSubscription';
 
@@ -929,7 +929,6 @@ export default function JobsView({
   const [notice, setNotice] = useState<string | null>(null);
   const [pr, setPr] = useState(prFieldSeed(initialPr));
   // Relevance state. null = unknown (fail open: buttons stay enabled).
-  const mergeReady = useMergeReady(repo);
   const prState = usePrRefState(pr, repo);
   const [planCard, setPlanCard] = useState<{ repo: string; name: string } | null>(null);
   // Prefill for the schedules section, carried from a finished
@@ -1335,7 +1334,6 @@ export default function JobsView({
       <details>
         <summary>Danger / System Operations</summary>
         <DangerZone
-          mergeReady={mergeReady}
           finishedCount={finishedCount}
           runCount={list.length}
           onDangerAction={onDangerAction}

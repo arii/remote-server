@@ -6,7 +6,7 @@ import type { AttentionItem } from './attentionTypes';
 // required, delete this list — do not extend it with more names.
 const NON_REQUIRED_WORKFLOWS = [/console[- ]?e2e/i];
 
-export function isNonRequiredWorkflowFailure(text: string): boolean {
+function isNonRequiredWorkflowFailure(text: string): boolean {
   return NON_REQUIRED_WORKFLOWS.some((re) => re.test(text));
 }
 
@@ -19,7 +19,7 @@ export function isNonRequiredWorkflowFailure(text: string): boolean {
 // to the whole string, i.e. fail-open.
 const RUN_NAME_RE = /^(?:- failing:|Failing run:|Failing workflow:)\s*(.+?)\s+on\s+/;
 
-export function failureNameSlot(text: string): string {
+function failureNameSlot(text: string): string {
   const m = RUN_NAME_RE.exec((text || '').trimStart());
   return m ? m[1] : text;
 }

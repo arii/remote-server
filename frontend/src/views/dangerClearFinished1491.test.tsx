@@ -6,7 +6,6 @@ describe('Clear finished runs asks for confirmation like the other danger rows (
   it('labels the Clear finished trigger as asking for confirmation', () => {
     const html = renderToStaticMarkup(
       <DangerZone
-        mergeReady={null}
         finishedCount={2}
         runCount={3}
         onDangerAction={() => {}}

@@ -36,7 +36,7 @@ Why: cruft from earlier agent sessions (generated assets, unused pins, duplicate
 - Edit before you add. New files need a one-line reason in the PR.
 - No new dependency without saying what it replaces or enables.
 - No placeholder code that returns fake success. Fail loudly or don't ship.
-- Run the smoke test (`bash scripts/check-format-diff.sh && npm run lint`) before reporting done, and paste the result. A change is verified by the integration suite (console-e2e) passing, not by adding unit tests.
+- Run the smoke test (`bash scripts/check-format-diff.sh && npm run lint`) before reporting done, and paste the result. Verify behavior with the relevant functional checks, including console-e2e where applicable. Do not require a full unit suite for local sign-off.
 - Keep PRs small enough to read. Component status lives in [STATUS.md](STATUS.md); update it when a component's state changes.
 
 ## Commands

@@ -22,7 +22,7 @@ A human-gated operate console: only decisions requiring a human are surfaced; al
 
 - Now: attention queue (failing runs, failed jobs/webhooks, approvals), calm all-clear state, single Report-bug.
 - Review: PR pick/review/merge/update + issues list/assign/create/draft.
-- Jobs: approved-job dispatch + live progress + repair worker + stack actions (deploy/recreate/merge-approved), all gated.
+- Jobs: approved-job dispatch + live progress + repair worker + stack actions (deploy/recreate), all gated.
 - Chat: agent chat stream + abort + ask/suggest.
 - History: unified jobs + ledger + system observability (health, auto-run traces).
 - Global repo picker driving every view; destructive actions require hold-to-confirm + server-side `{intent, confirmed: true}`.

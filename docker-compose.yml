@@ -554,7 +554,7 @@ services:
 
   twt:
     build:
-      context: ../repos/boomtick/tokens-with-taste
+      context: https://github.com/arii/boomtick.git#39b35ff068cc7f3fc056d94c28d5cf6ee7b228c5:tokens-with-taste
       dockerfile: Dockerfile
     image: remote-twt:local
     user: "1000:1000"

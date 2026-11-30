@@ -268,7 +268,7 @@ class FixtureTd:
 
 def _plan(brief, worktree_root, context):
     return {
-        "plan": "1. Fix calculator behavior [files: calc.py]",
+        "plan": "1. Fix calculator behavior [files: calc.py] [verify_only: test_calc.py]",
         "allowed_files": ["calc.py"],
         "verification_commands": ["pytest test_calc.py -q"],
     }

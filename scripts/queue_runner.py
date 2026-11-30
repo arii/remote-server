@@ -190,32 +190,15 @@ def start_tier(fresh, failures, threshold):
 
 
 def route_start_tier(fresh, tier, tier_reason, key, requested_tier):
-    """Apply task-based tier routing on top of the label/failure start tier.
+    from backend.shared import task_router
 
-    Never lowers the tier. The supervisor runs with the pipeline checkout on
-    PYTHONPATH (see docs/twt-queue.md); when the router cannot be imported,
-    the attempt keeps its start tier and warns loudly instead of degrading
-    silently into wasted default attempts.
-    """
-    routing = None
-    try:
-        from backend.shared import task_router
-
-        routing = task_router.route_issue(fresh)
-        if routing["tier"] == "strong" and tier != "strong":
-            tier = "strong"
-            tier_reason = f"{tier_reason}+{routing['tier_rule']}"
-            print(
-                f"WARNING {key} requested tier={requested_tier} "
-                f"but serving tier={tier} ({routing['tier_rule']})",
-                file=sys.stderr,
-                flush=True,
-            )
-    except Exception as error:
-        routing = {"error": str(error)}
+    routing = task_router.route_issue(fresh)
+    if routing["tier"] == "strong" and tier != "strong":
+        tier = "strong"
+        tier_reason = f"{tier_reason}+{routing['tier_rule']}"
         print(
-            f"WARNING {key} task router unavailable ({error}); "
-            f"starting tier={tier} without task signals",
+            f"WARNING {key} requested tier={requested_tier} "
+            f"but serving tier={tier} ({routing['tier_rule']})",
             file=sys.stderr,
             flush=True,
         )
@@ -1066,18 +1049,6 @@ def worker(job_dir):
             and preflight is not None
         ):
             preflight(stage="coder")
-        from scripts import slop_review
-
-        slop = {}
-        pipeline.Pipeline.stage_submit = slop_review.gated_submit(
-            pipeline.Pipeline.stage_submit,
-            slop,
-            root=slop_review.checkout_root(),
-            gh=["gh"],
-            model_factory=lambda: slop_review.default_model(
-                f"{job['attempt_id']}-slop"
-            ),
-        )
         for stage in ("init", "spec", "code", "audit", "submit", "cleanup"):
             original = getattr(pipeline.Pipeline, "stage_" + stage)
 
@@ -1099,7 +1070,7 @@ def worker(job_dir):
                                 for key in ("valid", "verdict", "findings", "errors")
                             }
                         if stage == "submit":
-                            entry["submit_url"] = slop.get("pr_url") or output[1]
+                            entry["submit_url"] = output[1]
                         return output
                     except BaseException as error:
                         entry["error"] = f"{type(error).__name__}: {error}"
@@ -1118,7 +1089,7 @@ def worker(job_dir):
 
         @functools.wraps(original_run)
         def capture_result(instance):
-            value = slop_review.override_result(original_run(instance), slop)
+            value = original_run(instance)
             result.update(value)
             save("pipeline-result.json", value)
             return value
