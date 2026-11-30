@@ -158,3 +158,29 @@ describe("answer drawn from page and vault together", () => {
     expect(r.kept).toEqual([]);
   });
 });
+
+describe("who a claim is about", () => {
+  const page = pageFactLines({ rawTextExcerpt: "The Foundation won a Nobel Prize for its open source Mozilla project. We believe the internet should be open and accessible to all people." });
+  const vault = ["Employer: Acme Robotics", "Bio: Builds computer vision tools in Python"];
+  it("a page achievement does not become the applicant's achievement, even with a vault line to pair with", () => {
+    const r = supportedSentences("I won a Nobel Prize for the open source Mozilla project.", [...vault, ...page], { pageLines: page });
+    expect(r.kept).toEqual([]);
+  });
+  it("the same claim about the organization is still supported by the page", () => {
+    const r = supportedSentences("The Foundation won a Nobel Prize for its open source Mozilla project.", [...vault, ...page], { pageLines: page });
+    expect(r.kept.length).toBe(1);
+    expect(r.support.map((x) => x.fact)).toEqual([page[0]]);
+  });
+  it("neighbouring vault lines still support one sentence, and pairing does not change that", () => {
+    const facts = ["Role: Software engineer working on robot perception code", "Bio: Builds computer vision tools in Python"];
+    const sentence = "I am a software engineer building computer vision tools in Python.";
+    expect(supportedSentences(sentence, facts).kept.length).toBe(1);
+    expect(supportedSentences(sentence, facts, { pageLines: page }).kept.length).toBe(1);
+  });
+  it("a paired sentence labels each support line with its own origin", () => {
+    const lines = [vault[1], vault[0], ...page];
+    const r = supportedSentences("As an engineer building computer vision tools in Python, I want to support the open source Mozilla project.", lines, { pageLines: page });
+    const pageSet = new Set(page);
+    expect(r.support.map((x) => (pageSet.has(x.fact) ? "page" : "vault")).sort()).toEqual(["page", "vault"]);
+  });
+});
