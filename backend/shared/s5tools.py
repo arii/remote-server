@@ -440,10 +440,15 @@ def exec_argv(argv):
             "    sys.exit('config path escapes the worktree')\n"
             "with path.open(encoding='utf-8') as source:\n"
             "    if path.suffix == '.json':\n"
-            "        json.load(source)\n"
+            "        data = json.load(source)\n"
             "    else:\n"
             "        import yaml\n"
-            "        yaml.safe_load(source)\n"
+            "        data = yaml.safe_load(source)\n"
+            "if sys.argv[1].startswith('.github/workflows/') and isinstance(data, dict):\n"
+            "    for job in (data.get('jobs') or {}).values():\n"
+            "        for step in job.get('steps', []):\n"
+            "            if 'run' in step and (not isinstance(step['run'], str) or 'with' in step):\n"
+            "                sys.exit(f'{path.name}: a run step must be a string and cannot have with inputs')\n"
             "print(f'Parsed {sys.argv[1]}')",
             argv[1],
         ]
