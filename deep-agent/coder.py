@@ -91,6 +91,7 @@ ALREADY_APPLIED = "already_applied"
 DEFAULT_VERIFY_ROUNDS = 2
 REPAIR_TOOL_LIMIT = 20
 NEXT_OFFSET_RE = re.compile(r"\bnext offset (\d+)")
+READ_COVERAGE_RE = re.compile(r"@@ lines (\d+)-(\d+) of (\d+) @@")
 REPAIR_REPEAT_LIMIT = 3
 REPAIR_MODEL_LIMIT = 12
 INITIAL_MODEL_LIMIT = 20
@@ -332,13 +333,37 @@ def marked_plan_files(plan):
     return files_named(*re.findall(r"\[files:\s*([^\]]+)\]", plan, re.I))
 
 
+def verification_only_files(plan):
+    """Files listed only under verification-titled plan steps.
+
+    A plan step like ``5. Verify ... [files: tests/...]`` names a check
+    target, not an edit target. Such files are read-only reference for
+    the coder: listing them as edit targets invites edits (or pin
+    churn) the task never asked for.
+    """
+    verify_files, edit_files = set(), set()
+    for match in re.finditer(r"(?m)^\s*\d+\.\s*(.*)$", plan):
+        title = match.group(1)
+        names = {
+            os.path.normpath(path)
+            for path in files_named(*re.findall(r"\[files:\s*([^\]]+)\]", title, re.I))
+        }
+        if re.search(r"verif", title, re.I):
+            verify_files.update(names)
+        else:
+            edit_files.update(names)
+    return {path for path in verify_files if path not in edit_files}
+
+
 def first_edit_targets(worktree, plan, *, exclude=()):
     """Use the plan's file list, not incidental paths in its prose.
 
     Design specs (docs/specs/**) are written by the spec stage, never by
     the coder: listing them as edit targets duplicates the spec and burns
-    calls, so they are filtered here.
+    calls, so they are filtered here. Files named only by verification
+    steps are read-only reference, never edit targets.
     """
+    read_only = verification_only_files(plan)
     paths = marked_plan_files(plan)
     targets = {}
     for path in paths:
@@ -346,6 +371,14 @@ def first_edit_targets(worktree, plan, *, exclude=()):
         if path in exclude:
             continue
         if path == "docs/specs" or path.startswith("docs/specs/"):
+            continue
+        if path in read_only:
+            try:
+                target = assert_inside(worktree, path)
+            except ValueError:
+                continue
+            if os.path.isfile(target):
+                targets[path] = "ro"
             continue
         try:
             target = assert_inside(worktree, path)
@@ -1483,11 +1516,23 @@ def build_filesystem_backend(worktree):
                 normalize_newlines(part) for part in (source, old_string, new_string)
             )
             if not replace_all and old_string.strip() and source.count(old_string) > 1:
+                match_lines = []
+                start = 0
+                while len(match_lines) < 10:
+                    index = source.find(old_string, start)
+                    if index < 0:
+                        break
+                    match_lines.append(source.count("\n", 0, index) + 1)
+                    start = index + 1
+                listed = ", ".join(f"line {number}" for number in match_lines)
+                if source.count(old_string) > len(match_lines):
+                    listed += ", ..."
                 return EditResult(
                     error=f"Error: old_string matches {source.count(old_string)} "
-                    f"regions in '{file_path}', not one — it would duplicate or "
-                    f"scatter the edit. Pass a longer old_string that matches "
-                    f"exactly once, or set replace_all=true to replace every "
+                    f"regions in '{file_path}' ({listed}), not one — it would "
+                    f"duplicate or scatter the edit. Pass a longer old_string "
+                    f"with surrounding job/step headers so it matches exactly "
+                    f"once, or set replace_all=true to replace every "
                     f"occurrence deliberately."
                 )
             proposal = perform_string_replacement(
@@ -1897,21 +1942,63 @@ def build_replace_lines_tool(backend, planned_files):
     return replace_lines
 
 
+def _merge_ranges(ranges):
+    merged = []
+    for start, end in sorted(ranges):
+        if merged and start <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return merged
+
+
+def _coverage_gap(covered_ranges, total):
+    """First unread [start, end] gap, or None when fully covered."""
+    if total is None:
+        return None
+    pos = 1
+    for start, end in _merge_ranges(covered_ranges):
+        if start > pos:
+            return pos, min(start - 1, total)
+        pos = max(pos, end + 1)
+    if pos <= total:
+        return pos, total
+    return None
+
+
 def implementation_tool_middleware(written_files=None, first_edit=None):
     from langchain.agents.middleware import AgentMiddleware
     from langchain_core.messages import ToolMessage
 
     unread = {path for path, exists in (first_edit or {}).items() if exists}
+    # Line ranges already read per planned file: a partial page does not
+    # satisfy the read-everything-first rule.
+    covered = {}
+    totals = {}
     lock = threading.Lock()
 
     def first_edit_tools():
         if unread:
             return {"read_file"}
-        return {
-            name
-            for exists in first_edit.values()
-            for name in (EXISTING_FILE_EDITS if exists else {"write_file"})
-        }
+        names = set()
+        for mode in (first_edit or {}).values():
+            if mode == "ro":
+                names.add("read_file")
+            elif mode:
+                names.update(EXISTING_FILE_EDITS)
+            else:
+                names.add("write_file")
+        return names
+
+    def _allowed_first_edit(name, path):
+        if not isinstance(path, str) or path not in (first_edit or {}):
+            return False
+        mode = first_edit[path]
+        if mode == "ro":
+            return name == "read_file"
+        if mode:
+            return name in EXISTING_FILE_EDITS
+        return name == "write_file"
 
     def grounded_request(request):
         with lock:
@@ -1947,31 +2034,67 @@ def implementation_tool_middleware(written_files=None, first_edit=None):
                 path = os.path.normpath(path)
             with lock:
                 if first_edit is not None and not written_files:
-                    permitted = (
-                        name == "read_file" and path in unread
-                        if unread
-                        else path in first_edit
-                        and name
-                        in (EXISTING_FILE_EDITS if first_edit[path] else {"write_file"})
-                    )
+                    if unread:
+                        permitted = name == "read_file" and path in unread
+                    else:
+                        permitted = _allowed_first_edit(name, path)
                     if not permitted:
-                        action = (
-                            "Read each planned file once with read_file: "
-                            + ", ".join(sorted(unread))
-                            if unread
-                            else "Make the first planned edit now with edit_file or "
-                            "replace_lines for existing files, or write_file for new files: "
-                            + ", ".join(first_edit)
-                        )
+                        if unread:
+                            gaps = []
+                            for pending in sorted(unread):
+                                gap = _coverage_gap(
+                                    covered.get(pending, []),
+                                    totals.get(pending),
+                                )
+                                if gap:
+                                    gaps.append(f"{pending} lines {gap[0]}-{gap[1]}")
+                                else:
+                                    gaps.append(pending)
+                            action = (
+                                "Read the rest of each planned file IN FULL "
+                                "with read_file before editing: " + ", ".join(gaps)
+                            )
+                        else:
+                            action = (
+                                "Make the first planned edit now with edit_file or "
+                                "replace_lines for existing files (batch every "
+                                "change to a file before running checks), or "
+                                "write_file for new files: "
+                                + ", ".join(
+                                    f"{target} (read-only reference)"
+                                    if mode == "ro"
+                                    else target
+                                    for target, mode in first_edit.items()
+                                )
+                            )
                         return ToolMessage(
                             content=action,
                             tool_call_id=call["id"],
                             status="error",
                         )
             result = handler(request)
-            if name == "read_file" and getattr(result, "status", None) == "success":
-                with lock:
-                    unread.discard(path)
+            with lock:
+                if (
+                    name == "read_file"
+                    and isinstance(path, str)
+                    and getattr(result, "status", None) == "success"
+                    and isinstance(getattr(result, "content", None), str)
+                ):
+                    match = READ_COVERAGE_RE.search(result.content)
+                    if match:
+                        start, end, total = (int(part) for part in match.groups())
+                        if totals.get(path) not in (None, total):
+                            covered[path] = []
+                        totals[path] = total
+                        covered.setdefault(path, []).append((start, end))
+                    else:
+                        totals[path] = totals.get(path)
+                        covered[path] = [(1, totals[path])] if totals.get(path) else []
+                    if _coverage_gap(covered.get(path, []), totals.get(path)) is None:
+                        unread.discard(path)
+                elif name in MUTATING_TOOLS and isinstance(path, str):
+                    covered.pop(path, None)
+                    totals.pop(path, None)
             return result
 
     return GroundImplementation()
@@ -3402,19 +3525,28 @@ def _run_coder_attempt(
                 raise CoderBudgetExceeded(
                     "BLOCKED: the approved plan names no usable implementation files"
                 )
+            labels = {
+                True: "read IN FULL then edit",
+                False: "new file",
+                "ro": "read-only reference (do NOT edit)",
+            }
             targets = "\n".join(
-                f"- {path} ({'read then edit' if exists else 'new file'})"
+                f"- {path} ({labels.get(exists, 'read IN FULL then edit')})"
                 for path, exists in first_edit.items()
             )
             brief = (
-                "First edit: read each existing file below IN FULL first (the "
-                "whole target function, or the whole file when it is small). "
-                "Only then apply one change with edit_file (one exact "
-                "old_string/new_string replacement), replace_lines (whole "
-                "lines, 1-based inclusive) or write_file (new file). A "
-                "correct first edit beats a fast one: re-read any region "
-                "you are unsure about instead of guessing line numbers or "
-                "indentation. Do not discover other files before the first "
+                "First edit: read each existing file below IN FULL first — "
+                "page through every line range (offset pages) until nothing "
+                "remains unread; a partial first page is not the whole file. "
+                "Only then apply ALL needed changes with edit_file (one exact "
+                "old_string/new_string replacement per call, with enough "
+                "surrounding context to match exactly once), replace_lines "
+                "(whole lines, 1-based inclusive) or write_file (new file): "
+                "batch every change to a file before running any checks. "
+                "Read-only references are verification targets, never edit "
+                "them. A correct first edit beats a fast one: re-read any "
+                "region you are unsure about instead of guessing line numbers "
+                "or indentation. Do not discover other files before the first "
                 "edit. If you cannot safely edit, report "
                 "the blocker.\n" + targets + "\n\n" + brief
             )
