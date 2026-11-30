@@ -125,6 +125,17 @@ export function autofillCloudNotice(report, { cloudConfigured = false, pageChars
   return `${path} Drafting essay answers sends, for each question, ${page}, the question itself, and the vault facts used for the draft (your bio, work, education and profile links). They can leave this device.`;
 }
 
+// Run Test Prompt sends the typed prompt (and the saved guidance lines added to it) to the model.
+export function promptRunCloudNotice(report, { cloudConfigured = false } = {}) {
+  if (!cloudConfigured) return null;
+  const path = !report
+    ? "Chrome's on-device model is used when it is available; otherwise Google's Firebase AI Logic in the cloud is used."
+    : report.languageModel === "available"
+      ? "Chrome's on-device model is used first; Google's Firebase AI Logic in the cloud is used if it fails."
+      : "On-device AI is not available here, so this prompt would go to Google's Firebase AI Logic in the cloud.";
+  return `${path} Running this test sends the prompt you typed and your saved guidance lines to the model, so they can leave this device.`;
+}
+
 // Which backend answered the last prompt. Never says on-device unless known.
 export function backendLabel(session) {
   if (!session) return "backend unknown";
