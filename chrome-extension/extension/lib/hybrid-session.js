@@ -177,6 +177,9 @@ class HybridPromptSession {
     this.destroyed = false;
     // Telemetry.updateTokenUsage() reads contextUsage/contextWindow when set.
     this.contextWindow = 9216; // on-device Prompt API token limit
+    this.isHybrid = true;
+    // "on_device" or "in_cloud" when the SDK reports which leg answered; null otherwise.
+    this.lastBackend = null;
   }
 
   getModel(responseConstraint) {
@@ -206,12 +209,14 @@ class HybridPromptSession {
     };
   }
 
-  async prompt(text, { responseConstraint } = {}) {
+  async prompt(text, { responseConstraint, signal } = {}) {
     try {
-      const result = await this.getModel(responseConstraint).generateContent(this.buildRequest(text, responseConstraint));
+      // signal cancels the HTTP request; it cannot undo work the backend already started.
+      const result = await this.getModel(responseConstraint).generateContent(this.buildRequest(text, responseConstraint), ...(signal ? [{ signal }] : []));
       const response = result.response;
       const total = response?.usageMetadata?.totalTokenCount;
       if (typeof total === "number") this.contextUsage = total;
+      this.lastBackend = response?.inferenceSource ?? null;
       return response.text();
     } catch (err) {
       if (err?.name !== 'AbortError') {
@@ -230,8 +235,10 @@ class HybridPromptSession {
       for await (const chunk of result.stream) {
         yield chunk.text();
       }
-      const total = (await result.response)?.usageMetadata?.totalTokenCount;
+      const final = await result.response;
+      const total = final?.usageMetadata?.totalTokenCount;
       if (typeof total === "number") this.contextUsage = total;
+      this.lastBackend = final?.inferenceSource ?? null;
     } catch (err) {
       if (err?.name !== 'AbortError') {
         this.lastError = describeCloudFailure(err);
@@ -249,6 +256,11 @@ class HybridPromptSession {
 // Returns a hybrid session, or null when Firebase is not configured locally.
 // options mirrors the LanguageModel.create() options used by the panel;
 // only systemPrompt is mapped (per leg, see buildHybridParams).
+export async function isHybridConfigured() {
+  const configModule = await loadFirebaseConfig();
+  return configLooksUsable(configModule?.firebaseConfig);
+}
+
 export async function createHybridPromptSession(options = {}) {
   const configModule = await loadFirebaseConfig();
   if (!configLooksUsable(configModule?.firebaseConfig)) return null;
@@ -275,3 +287,4 @@ export function __resetHybridSessionForTests() {
   appCheckActive = false;
   firebaseAppPromise = null;
 }
+

@@ -5,8 +5,8 @@
 
 import { matchField } from "./lib/matcher.js";
 import { deriveNamePart } from "./lib/name-parts.js";
-import { checkGrounding, groundedEntries, isCommitmentQuery, isConsentField, isUserConfirmed, makeSuggestion, supportedSentences } from "./lib/answer-policy.js";
-import { createHybridPromptSession, getHybridStatus } from "./lib/hybrid-session.js";
+import { checkGrounding, groundedEntries, pageFactLines, isCommitmentQuery, isConsentField, isUserConfirmed, makeSuggestion, supportedSentences } from "./lib/answer-policy.js";
+import { createHybridPromptSession, getHybridStatus, isHybridConfigured } from "./lib/hybrid-session.js";
 import { deduplicateVault, sanitizeVaultEntries, describeVaultImport } from "./lib/vault.js";
 import { MAX_CHUNKS_PER_PAGE, MAX_CHUNKS_PER_RUN, PROFILE_FACTS_SCHEMA, collectSourcePages, extractFactsFromText, htmlToText } from "./lib/profile-ingest.js";
 import {
@@ -21,8 +21,8 @@ import { improvementSummary } from "./lib/improvement-summary.js";
 import { errorInfo as syncErrorInfo, formatSyncFailure } from "./lib/drive-sync.js";
 import { INTERNALS_URL, MODEL_APIS, collapseRepeatedErrors, describeModelError, describeTaskFailure, formatModelError, makeDownloadMonitor, modelProgressState, redactSecrets } from "./lib/model-download.js";
 import { buildTraceEntry } from "./lib/trace.js";
-import { autofillButtonLabel, modelPanelView, observeView, webHostname } from "./lib/panel-state.js";
-import { getPrompt, guidanceChanged, PROMPT_IDS } from "./lib/prompts.js";
+import { autofillButtonLabel, modelPanelView, observeView, webHostname, improveCloudNotice, autofillCloudNotice, promptRunCloudNotice, backendLabel } from "./lib/panel-state.js";
+import { getPrompt, guidanceChanged, fencePageText, PROMPT_IDS } from "./lib/prompts.js";
 import {
   SUGGESTION_SCHEMA,
   appendGuidanceLine,
@@ -33,6 +33,7 @@ import {
   recordDeltaFeedback,
   revertGuidance
 } from "./lib/prompt-guidance.js";
+import { improveGuidance } from "./lib/self-improve.js";
 import { MAX_EVAL_CASES, casesKey, normalizeCases, removeCase, scoreOutput, suggestFromFailures, summarizeRun } from "./lib/prompt-eval.js";
 import { summarizeHydrationResult } from "./lib/hydration.js";
 import { MAX_PENDING_DELTAS } from "./lib/storage-mutations.js";
@@ -525,21 +526,6 @@ async function checkBuiltInAIStatus() {
   document.getElementById("pill-summarizer-status").textContent = report.summarizer;
   document.getElementById("pill-writer-status").textContent = report.writer;
 
-  // Update Header Badge
-  const badge = document.getElementById("ai-status-badge");
-  const badgeText = document.getElementById("ai-status-text");
-  badge.className = "badge";
-  if (report.languageModel === "available") {
-    badge.classList.add("badge-available");
-    badgeText.textContent = "Nano Ready";
-  } else if (report.languageModel === "downloadable" || report.languageModel === "downloading") {
-    badge.classList.add("badge-downloadable");
-    badgeText.textContent = `Nano ${report.languageModel}`;
-  } else {
-    badge.classList.add("badge-unavailable");
-    badgeText.textContent = "AI Unavailable";
-  }
-
   const items = [];
   for (const api of MODEL_APIS) {
     renderModelProgress(api.key, modelProgressState(report[api.key]));
@@ -572,10 +558,37 @@ async function checkBuiltInAIStatus() {
 
 // Show only what the current model state needs: progress and download button
 // until everything is ready, prompt tools only once the Prompt model is ready.
+function renderHeaderBadge(report) {
+  if (!report) return;
+  const badge = document.getElementById("ai-status-badge");
+  const badgeText = document.getElementById("ai-status-text");
+  badge.className = "badge";
+  if (report.languageModel === "available") {
+    badge.classList.add("badge-available");
+    badgeText.textContent = "Nano Ready";
+  } else if (report.languageModel === "downloadable" || report.languageModel === "downloading") {
+    badge.classList.add("badge-downloadable");
+    badgeText.textContent = `Nano ${report.languageModel}`;
+  } else if (cloudConfigured) {
+    // Configured is not proven working: stay amber until a call succeeds.
+    badge.classList.add("badge-downloadable");
+    badgeText.textContent = "Cloud configured";
+  } else {
+    badge.classList.add("badge-unavailable");
+    badgeText.textContent = "AI Unavailable";
+  }
+}
+
 let lastModelReport = null;
+let cloudConfigured = false;
+const cloudConfigCheck = isHybridConfigured().then((on) => {
+  cloudConfigured = on;
+  if (on && lastModelReport) applyModelView(lastModelReport);
+}).catch((err) => console.warn("Firebase AI Logic config check failed:", err));
 function applyModelView(report) {
   lastModelReport = report;
-  const view = modelPanelView(report);
+  renderHeaderBadge(report);
+  const view = modelPanelView(report, { cloudConfigured });
   const fillBtn = document.getElementById("btn-autofill-now");
   if (fillBtn && !fillBtn.disabled) fillBtn.textContent = autofillButtonLabel(report);
   const show = (id, on) => {
@@ -888,14 +901,20 @@ document.getElementById("btn-run-sandbox").addEventListener("click", async () =>
   if (!input) return;
 
   box.style.display = "block";
-  box.textContent = "Executing prompt on local Gemini Nano...";
+  await cloudConfigCheck;
+  const notice = promptRunCloudNotice(lastModelReport, { cloudConfigured });
+  if (notice && !(await openConsent(notice, "Send and run"))) {
+    box.textContent = "Cancelled. Nothing was sent.";
+    return;
+  }
+  box.textContent = "Running the prompt with the available model...";
 
   const startTime = performance.now();
   try {
     const session = await createPromptSession();
     const result = await session.prompt(getPrompt("ask", { guidance: promptGuidance, vars: { question: input } }));
     const elapsed = Math.round(performance.now() - startTime);
-    box.textContent = `[${elapsed}ms local inference]\n\n${result}`;
+    box.textContent = `[${elapsed}ms, ${backendLabel(session)}]\n\n${result}`;
     session.destroy();
   } catch (err) {
     box.textContent = describeTaskFailure(err, "Prompt");
@@ -967,7 +986,52 @@ document.getElementById("btn-eval-save").addEventListener("click", async () => {
   await renderEvalSamples();
 });
 
+// Run samples, Improve and Auto-Fill drafting all ask before sending anything
+// when cloud can be used. They share one consent box. While it is open the
+// competing actions are disabled, so a second click cannot replace what the
+// pending "Send" would do. openConsent resolves true on Send, false on Cancel.
+const CONSENT_BLOCKED_BUTTONS = ["btn-eval-run", "btn-eval-improve", "btn-autofill-now", "btn-run-sandbox"];
+let consentResolve = null;
+let consentDisabledBefore = null;
+function openConsent(notice, yesLabel) {
+  if (consentResolve) return Promise.resolve(false);
+  consentDisabledBefore = new Map();
+  for (const id of CONSENT_BLOCKED_BUTTONS) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    consentDisabledBefore.set(id, el.disabled);
+    el.disabled = true;
+  }
+  document.getElementById("improve-cloud-consent-text").textContent = notice;
+  document.getElementById("btn-improve-consent-yes").textContent = yesLabel;
+  document.getElementById("improve-cloud-consent").style.display = "";
+  return new Promise((resolve) => {
+    consentResolve = resolve;
+  });
+}
+function closeConsent(answer) {
+  document.getElementById("improve-cloud-consent").style.display = "none";
+  // Restore each button to the state it had, so a button that was disabled
+  // because its own run is in progress stays disabled.
+  for (const [id, was] of consentDisabledBefore || []) {
+    const el = document.getElementById(id);
+    if (el) el.disabled = was;
+  }
+  consentDisabledBefore = null;
+  const resolve = consentResolve;
+  consentResolve = null;
+  resolve?.(answer);
+}
 document.getElementById("btn-eval-run").addEventListener("click", async () => {
+  await cloudConfigCheck;
+  const notice = improveCloudNotice(lastModelReport, { cloudConfigured, action: "run" });
+  if (notice && !(await openConsent(notice, "Send and run"))) {
+    document.getElementById("sandbox-eval-results").textContent = "Cancelled. Nothing was sent.";
+    return;
+  }
+  await runSamples();
+});
+async function runSamples() {
   const out = document.getElementById("sandbox-eval-results");
   const list = document.getElementById("sandbox-eval-suggestions");
   list.textContent = "";
@@ -1032,7 +1096,85 @@ document.getElementById("btn-eval-run").addEventListener("click", async () => {
     row.append(label, row2);
     list.append(row);
   }
+}
+
+// Runs up to 5 rounds: each proposed guidance line is kept only if training
+// samples improve and the held-out sample does not drop (lib/self-improve.js).
+// One run at a time: the module-level flag is the exclusion, not just the
+// disabled button. The run is bounded by IMPROVE_TIMEOUT_MS and by the Stop
+// button; both abort the same signal, which cancels the in-flight model
+// request and stops the loop before it can save anything.
+const IMPROVE_TIMEOUT_MS = 5 * 60 * 1000;
+let improveRunning = false;
+// When cloud can be used, the first click only shows what would leave the
+// device; nothing runs until the user presses "Send and improve".
+document.getElementById("btn-eval-improve").addEventListener("click", async (event) => {
+  if (improveRunning) return;
+  await cloudConfigCheck;
+  const notice = improveCloudNotice(lastModelReport, { cloudConfigured });
+  if (notice && !(await openConsent(notice, "Send and improve"))) {
+    document.getElementById("sandbox-eval-results").textContent = "Cancelled. Nothing was sent.";
+    return;
+  }
+  await runImprove(document.getElementById("btn-eval-improve"));
 });
+document.getElementById("btn-improve-consent-no").addEventListener("click", () => closeConsent(false));
+document.getElementById("btn-improve-consent-yes").addEventListener("click", () => closeConsent(true));
+async function runImprove(button) {
+  if (improveRunning) return;
+  improveRunning = true;
+  const out = document.getElementById("sandbox-eval-results");
+  button.disabled = true;
+  const signal = AbortSignal.any([
+    Telemetry.startTask("Improving guidance: up to 5 rounds over your samples...", 10),
+    AbortSignal.timeout(IMPROVE_TIMEOUT_MS)
+  ]);
+  out.textContent = "Improving: up to 5 rounds, each one runs your samples through the model. Use Stop to cancel; it stops by itself after 5 minutes. Nothing is saved unless the run finishes.";
+  try {
+    const { promptEvalCases = [], userContextVault = [] } = await chrome.storage.local.get(["promptEvalCases", "userContextVault"]);
+    const result = await improveGuidance({
+      cases: normalizeCases(promptEvalCases),
+      guidance: promptGuidance,
+      vaultValues: userContextVault.map((v) => v.value),
+      signal,
+      propose: async ({ failures, history, guidance }) => {
+        const session = await createPromptSession(undefined, { signal });
+        try {
+          const tried = history.map((h) => `- "${h.line}" was ${h.decision} (${h.reason})${h.brokeSamples.length ? `; it made these samples worse: ${h.brokeSamples.map((x) => `"${x}"`).join(", ")}` : ""}`).join("\n") || "- none yet";
+          const failed = failures.map((f) => `- sample "${f.sample}": ${f.type}${f.term ? ` "${f.term}"` : ""}${f.limit ? ` (limit ${f.limit} words)` : ""}`).join("\n");
+          const text = await session.prompt(
+            `You improve the guidance text for an assistant that answers job-application questions.\nCurrent guidance:\n${guidance.perPrompt.ask || guidance.global || "(empty)"}\n\nFailed checks:\n${failed}\n\nAlready tried:\n${tried}\n\nWrite ONE new guidance sentence, different from everything already tried, that would fix these failures without making other answers worse. Reply with the sentence only.`,
+            { signal }
+          );
+          return String(text).trim().split("\n")[0];
+        } finally {
+          session.destroy?.();
+        }
+      },
+      generate: async (guidance, input) => {
+        const session = await createPromptSession(undefined, { signal });
+        try {
+          return await session.prompt(getPrompt("ask", { guidance, vars: { question: input } }), { signal });
+        } finally {
+          session.destroy?.();
+        }
+      }
+    });
+    signal.throwIfAborted();
+    if (result.guidance !== promptGuidance) await saveGuidance(result.guidance);
+    const pct = (n) => `${Math.round(n * 100)}%`;
+    out.textContent = `Your own samples: training ${pct(result.start.train)} to ${pct(result.end.train)}. Held-out check (no-regression only, not proof of generalization): ${pct(result.start.holdout)} to ${pct(result.end.holdout)}.\n` +
+      (result.rounds.map((r) => `Round ${r.round}: ${r.decision.toUpperCase()} "${r.line}" (train ${pct(r.train[0])} to ${pct(r.train[1])}, held-out ${pct(r.holdout[0])} to ${pct(r.holdout[1])}; ${r.reason})`).join("\n") || "No changes proposed.");
+  } catch (err) {
+    out.textContent = signal.aborted
+      ? `Stopped: ${signal.reason?.name === "TimeoutError" ? "timed out after 5 minutes" : "cancelled"}. Nothing was saved.`
+      : `Not improved: ${err.message}`;
+  } finally {
+    Telemetry.endTask();
+    improveRunning = false;
+    button.disabled = false;
+  }
+}
 
 // ----------------------------------------------------------------------------
 // PROMPT GUIDANCE: user-editable guidance injected into every on-device prompt,
@@ -1259,12 +1401,12 @@ function renderSuggestionReview(suggestions, doc, vault = []) {
     row.append(q, meta, ta);
     for (const sup of sg.support || []) {
       const d = document.createElement("div"); d.className = "review-support";
-      d.textContent = `Word overlap with your vault text, not proof it is true: "${sup.sentence}" overlaps "${sup.fact}"`;
+      d.textContent = `Word overlap with ${sup.origin === "page" ? "the page text" : "your vault text"}, not proof it is true: "${sup.sentence}" overlaps "${sup.fact}"`;
       row.appendChild(d);
     }
     if (sg.dropped?.length) {
       const d = document.createElement("div"); d.className = "review-support";
-      d.textContent = `${sg.dropped.length} sentence(s) with no overlap in your vault were removed.`;
+      d.textContent = `${sg.dropped.length} sentence(s) with no overlap in your vault or the page text were removed: "${sg.dropped.join(" ")}"`;
       row.appendChild(d);
     }
     const field = () => (doc.fields || []).find((f) => f.fieldId === sg.fieldId);
@@ -1471,8 +1613,22 @@ document.getElementById("btn-autofill-now").addEventListener("click", async () =
     // 4. Stage 2: On-Device LLM synthesis ONLY for remaining tailored essays or unmapped fields
     if (longFormFields.length > 0) {
       btn.textContent = `Stage 2: Tailoring ${longFormFields.length} Essay/Cover Letter Field(s)...`;
-      Telemetry.updateStage(`[3/4] Streaming Gemini Nano Synthesis for ${longFormFields.length} field(s)...`, 65);
-      const session = await getClonedSession();
+      const writingStage = `[3/4] Writing ${longFormFields.length} field(s) with the available model...`;
+      Telemetry.updateStage(writingStage, 65);
+      const pageLines = pageFactLines(doc.pageContext);
+      const pageExcerpt = fencePageText(pageLines.join(" ").slice(0, 2500));
+      // Nothing is sent before this point. When cloud can be used, say what
+      // leaves the browser and wait for an explicit Send.
+      await cloudConfigCheck;
+      const consentNotice = autofillCloudNotice(lastModelReport, { cloudConfigured, pageChars: pageExcerpt.length });
+      if (consentNotice) Telemetry.updateStage("[3/4] Waiting for your consent. Nothing has been sent.", 65);
+      const consented = consentNotice ? await openConsent(consentNotice, "Send and draft") : true;
+      if (consented) Telemetry.updateStage(writingStage, 65);
+      if (!consented) {
+        Telemetry.updateStage("[3/4] Cancelled. Nothing was sent.", 65);
+        statusBox.textContent = `Stage 1 filled ${stage1Result.filledCount} fields. Essay drafting cancelled, nothing was sent.`;
+      }
+      const session = consented ? await getClonedSession() : null;
 
       if (session) {
         const portfolioUrl =
@@ -1502,6 +1658,7 @@ document.getElementById("btn-autofill-now").addEventListener("click", async () =
                 `${bioEntry}\n${expEntries}\n` +
                 (portfolioUrl ? `- Portfolio URL: ${portfolioUrl}\n` : "") +
                 (githubUrl ? `- GitHub URL: ${githubUrl}\n` : ""),
+              pagetext: pageExcerpt || "none",
               org: ctx.organization || "the role"
             }
           });
@@ -1516,10 +1673,15 @@ document.getElementById("btn-autofill-now").addEventListener("click", async () =
             // Grounding: keep only sentences supported by a vault fact line, show the
             // support, and never write the draft to the page without acceptance.
             const factLines = vaultFacts.filter((v) => v.value).map((v) => `${v.key}: ${v.value}`);
-            const gv = checkGrounding(synthesized.trim(), factLines.join("\n"), { banned: ["LocalForm AI", "LocalForm"] });
-            const sup = supportedSentences(synthesized.trim(), factLines);
+            const groundingLines = [...factLines, ...pageLines];
+            const gv = checkGrounding(synthesized.trim(), groundingLines.join("\n"), { banned: ["LocalForm AI", "LocalForm"] });
+            const sup = supportedSentences(synthesized.trim(), groundingLines, { pageLines });
+            const pageSet = new Set(pageLines);
+            sup.support = sup.support.map((x) => ({ ...x, origin: pageSet.has(x.fact) ? "page" : "vault" }));
+            const usedPage = sup.support.some((x) => x.origin === "page");
+            const usedVault = sup.support.some((x) => x.origin === "vault");
             if (gv.ok && sup.kept.length) {
-              suggestions.push(makeSuggestion(field, { value: sup.kept.join(" "), source: "ai-draft", reason: "AI draft, unverified. Check every claim", support: sup.support, dropped: sup.dropped }));
+              suggestions.push(makeSuggestion(field, { value: sup.kept.join(" "), source: "ai-draft", reason: "AI draft, unverified. Check every claim", support: sup.support, dropped: sup.dropped, provenance: `Drafted by the available model (on-device or cloud, see the AI Model panel) from ${usedPage && usedVault ? "the page text and your vault facts" : usedPage ? "the page text on this site" : "your vault facts"}` }));
             } else {
               suggestions.push(makeSuggestion(field, { value: "", source: "ai-draft", reason: `Draft discarded (${gv.ok ? "no supported sentences" : gv.reason}). Left empty.`, dropped: sup.dropped }));
             }

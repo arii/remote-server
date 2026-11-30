@@ -1,7 +1,17 @@
 import { describe, it, expect } from "vitest";
-import { autofillButtonLabel, modelPanelView, observeView, webHostname } from "../extension/lib/panel-state.js";
+import { autofillButtonLabel, improveCloudNotice, modelPanelView, observeView, webHostname } from "../extension/lib/panel-state.js";
 
 const r = (languageModel, summarizer, writer) => ({ languageModel, summarizer, writer });
+
+describe("modelPanelView with a configured cloud fallback", () => {
+  it("keeps prompt tools usable when the built-in Prompt model is unavailable", () => {
+    const report = { languageModel: "unavailable", summarizer: "unavailable", writer: "unavailable" };
+    expect(modelPanelView(report).promptReady).toBe(false);
+    const v = modelPanelView(report, { cloudConfigured: true });
+    expect(v.promptReady).toBe(true);
+    expect(v.headline).toMatch(/Cloud fallback is configured/);
+  });
+});
 
 describe("modelPanelView", () => {
   it("checking when report is null", () => {
@@ -102,5 +112,16 @@ describe("modelPanelView status card", () => {
     const v = modelPanelView({ languageModel: "available", summarizer: "available", writer: "unavailable" });
     expect(v).toMatchObject({ headline: "Prompt model is ready", action: null });
     expect(v.detail).toContain("Writer (unavailable)");
+  });
+});
+
+describe("improveCloudNotice", () => {
+  it("is null with no cloud config, and names the active path otherwise", () => {
+    expect(improveCloudNotice({ languageModel: "unavailable" }, { cloudConfigured: false })).toBeNull();
+    expect(improveCloudNotice({ languageModel: "unavailable" }, { cloudConfigured: true })).toMatch(/every step would go to Google/);
+    expect(improveCloudNotice({ languageModel: "available" }, { cloudConfigured: true })).toMatch(/on-device model is used first/);
+    expect(improveCloudNotice(null, { cloudConfigured: true })).toMatch(/Firebase AI Logic in the cloud is used/);
+    expect(improveCloudNotice({ languageModel: "unavailable" }, { cloudConfigured: true, action: "run" })).toMatch(/Running samples sends each saved sample question/);
+    expect(improveCloudNotice({ languageModel: "unavailable" }, { cloudConfigured: false, action: "run" })).toBeNull();
   });
 });

@@ -43,13 +43,33 @@ export function isUserConfirmed(entry, query) {
 }
 
 const STOP = new Set(["about", "which", "their", "there", "would", "could", "should", "these", "those", "where", "while", "being", "other", "using", "through"]);
-const words = (s) => (norm(s).match(/[a-z]{5,}/g) || []).filter((w) => !STOP.has(w));
+// Light stemming so "sets"/"setting" and "controls"/"controlling" count as the same word.
+const stem = (w) => (w.length > 6 ? w.replace(/(ing|ed|es|s)$/, "") : w.replace(/s$/, "")).replace(/([^aeiou])\1$/, "$1");
+// Function words that carry no claim by themselves. Everything else in a first-person sentence, including
+// short verbs and negations ("lost", "quit", "not", "never"), must appear in the person's own lines.
+const FIRST_PERSON_FUNCTION_WORDS = new Set(["i", "am", "a", "an", "the", "and", "of", "in", "on", "at", "to", "for", "with", "my", "me", "as", "is", "are", "was", "were", "have", "has", "had", "by", "from", "that", "this", "it", "its", "also", "about", "ve", "m", "d", "ll", "s"]);
+const FUNCTION_STEMS = new Set([...FIRST_PERSON_FUNCTION_WORDS].map((w) => stem(w)));
+const tokens = (s) => (norm(s).match(/[a-z]+/g) || []).map(stem);
+const words = (s) => (norm(s).match(/[a-z]{5,}/g) || []).filter((w) => !STOP.has(w)).map(stem);
 
 // Keep only sentences whose content words are mostly present in one fact line.
 // Returns {kept, dropped, support}. Still lexical: the result is a draft for
 // review, never proof, and is never written to the page without acceptance.
-export function supportedSentences(text, factLines) {
-  const lines = (factLines || []).map((l) => ({ l, w: new Set(words(l)) }));
+const FIRST_PERSON_RE = /\b(?:I|I['\u2019](?:m|ve|d|ll)|[Mm]y|[Mm]e|[Mm]yself|[Ww]e|[Ww]e['\u2019](?:re|ve|d|ll)|[Oo]ur|[Oo]urs|[Oo]urselves|[Uu]s)\b/;
+
+export function supportedSentences(text, factLines, { pageLines = [] } = {}) {
+  const raw = factLines || [];
+  // A sentence may paraphrase two adjacent lines (a page sentence and the next), so each line is
+  // also tried joined with its neighbour. Unrelated lines are never joined.
+  const pageSet = new Set(pageLines);
+  const mk = (parts) => ({
+    parts,
+    w: new Set(words(parts.join(" "))),
+    // words that come from the person's own (non-page) lines
+    vault: new Set(words(parts.filter((x) => !pageSet.has(x)).join(" "))),
+    vaultTokens: new Set(tokens(parts.filter((x) => !pageSet.has(x)).join(" ")))
+  });
+  const lines = raw.flatMap((l, i) => [mk([l]), ...(i + 1 < raw.length && raw[i + 1] ? [mk([l, raw[i + 1]])] : [])]);
   const kept = [];
   const dropped = [];
   const support = [];
@@ -57,14 +77,25 @@ export function supportedSentences(text, factLines) {
     const ws = words(sent);
     let best = null;
     let bestScore = 0;
+    // Sentences about the applicant fail closed: every substantive word must appear in the person's own
+    // vault lines. A page that says "we won X" is a claim about the organization, and a model may also
+    // invent words found nowhere, so partial overlap is never enough for an "I did X" claim. Organization
+    // sentences are supported by page text at the 0.6 overlap.
+    const aboutMe = FIRST_PERSON_RE.test(sent);
+    const need = aboutMe ? 1 : 0.6;
     for (const f of lines) {
-      const hit = ws.filter((w) => f.w.has(w)).length;
+      // For these sentences only the person's own lines count toward support; page-only words do not.
+      const hit = ws.filter((w) => (aboutMe ? f.vault : f.w).has(w)).length;
       const score = ws.length ? hit / ws.length : 0;
-      if (score > bestScore) { bestScore = score; best = f.l; }
+      // On a tie the smaller set of lines wins, so an unneeded line is never shown as support.
+      if (score > bestScore || (score > 0 && score === bestScore && f.parts.length < best.length)) { bestScore = score; best = f.parts; }
     }
-    if (ws.length === 0 || bestScore >= 0.6) {
+    // First-person: also every short word (verbs, negations) must be in one supporting vault line, and a
+    // sentence with no content words at all is dropped, not kept.
+    const shortOk = !aboutMe || (ws.length > 0 && lines.some((f) => tokens(sent).every((t) => FUNCTION_STEMS.has(t) || f.vaultTokens.has(t))));
+    if (aboutMe ? shortOk && bestScore >= need : ws.length === 0 || bestScore >= need) {
       kept.push(sent);
-      if (best) support.push({ sentence: sent, fact: best });
+      for (const fact of best || []) support.push({ sentence: sent, fact });
     } else dropped.push(sent);
   }
   return { kept, dropped, support };
@@ -89,14 +120,25 @@ export function checkGrounding(text, facts, { banned = [] } = {}) {
   return { ok: true };
 }
 
+// Lines of the page's own text (the form page the user is on) usable as grounding for answers
+// about the page or organization. Untrusted data: lexical support only, never proof.
+export function pageFactLines(pageContext) {
+  const text = String(pageContext?.rawTextExcerpt || "");
+  return text
+    .split(/(?<=[.!?])\s+/)
+    .map((x) => x.trim())
+    .filter((x) => x.length >= 30)
+    .slice(0, 40);
+}
+
 // Suggestion record kept for the review list; provenance says where it came from.
-export function makeSuggestion(field, { value, source, entry = null, reason = "", support = [], dropped = [], verified = false }) {
+export function makeSuggestion(field, { value, source, entry = null, reason = "", support = [], dropped = [], verified = false, provenance = "" }) {
   return {
     fieldId: field.fieldId,
     query: field.query,
     value,
     source, // "vault" | "ai-draft"
-    provenance: entry ? `Vault entry "${entry.key}"` : "Generated on this device from your vault facts",
+    provenance: provenance || (entry ? `Vault entry "${entry.key}"` : "Drafted by the available model (on-device or cloud, see the AI Model panel) from your vault facts"),
     entryId: entry?.id || null,
     reason,
     verified,

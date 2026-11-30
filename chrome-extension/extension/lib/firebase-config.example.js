@@ -23,14 +23,19 @@
 //      Debug tokens stay local to your machine and are never shared.
 //   5. Re-run `npm run build` and reload the unpacked extension.
 //
-// Without this file the extension still works fully on-device through
-// Chrome's built-in LanguageModel/Summarizer APIs; only the cloud fallback
-// leg of hybrid inference is disabled. That no-config mode is also what a
-// judge gets from the submission zip: the hackathon rules forbid production
-// API keys, live Google Cloud project secrets, and debug tokens in the repo,
-// the submission form, AND the testing instructions, so credentials are never
-// shared. A judge who wants to exercise the cloud fallback can paste config
-// values from their own free Firebase project into their local copy of this file.
+// Without this file the extension still works on-device through Chrome's
+// built-in LanguageModel/Summarizer APIs, but then it does NOT call Firebase
+// AI Logic at all: the hybrid session is only created when this config is
+// usable. A run without this file therefore does not exercise the Firebase
+// AI Logic path.
+//
+// Hackathon rules (https://firebasehybridaihackathon.devpost.com/rules) say
+// entrants must not include production API keys or live Google Cloud project
+// secrets in the repository, submission form or testing instructions, and that
+// App Check debug tokens are accepted in submissions. Keep real config values
+// and debug tokens out of the repository. How a judge should run the Firebase
+// path with their own free Firebase project is the entrant's decision to
+// settle against those rules; this file does not claim it satisfies them.
 //
 // Never commit real config values or debug tokens.
 

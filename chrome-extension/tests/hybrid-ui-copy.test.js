@@ -43,5 +43,12 @@ describe("stable extension setup copy", () => {
     expect(readme).toContain("more than 4 GB GPU VRAM");
     expect(readme).toContain("22 GB free");
   });
+  it("the shared cloud consent box comes before every tab pane, whatever extra classes the panes carry", () => {
+    const at = html.indexOf('id="improve-cloud-consent"');
+    expect(at).toBeGreaterThan(-1);
+    const firstPane = html.search(/<[a-z]+[^>]*class="[^"]*\btab-pane\b/);
+    expect(firstPane).toBeGreaterThan(-1);
+    expect(at).toBeLessThan(firstPane);
+  });
 });
 
