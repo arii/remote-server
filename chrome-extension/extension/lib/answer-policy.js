@@ -50,14 +50,21 @@ const words = (s) => (norm(s).match(/[a-z]{5,}/g) || []).filter((w) => !STOP.has
 // Keep only sentences whose content words are mostly present in one fact line.
 // Returns {kept, dropped, support}. Still lexical: the result is a draft for
 // review, never proof, and is never written to the page without acceptance.
-export function supportedSentences(text, factLines) {
+export function supportedSentences(text, factLines, { pageLines = [] } = {}) {
   const raw = factLines || [];
   // A sentence may paraphrase two adjacent lines (a page sentence and the next), so each line is
   // also tried joined with its neighbour. Unrelated lines are never joined.
   const lines = raw.flatMap((l, i) => [
-    { l, w: new Set(words(l)) },
-    ...(i + 1 < raw.length && raw[i + 1] ? [{ l: `${l} ${raw[i + 1]}`, w: new Set(words(`${l} ${raw[i + 1]}`)) }] : [])
+    { parts: [l], w: new Set(words(l)) },
+    ...(i + 1 < raw.length && raw[i + 1] ? [{ parts: [l, raw[i + 1]], w: new Set(words(`${l} ${raw[i + 1]}`)) }] : [])
   ]);
+  // An answer drawn from context ties one claim about the person (a vault line) to one claim about the
+  // page (a page line). Those pairs are tried too, and both lines are shown as support. Only one of each.
+  const pageSet = new Set(pageLines);
+  if (pageSet.size) {
+    const mine = raw.filter((l) => l && !pageSet.has(l));
+    for (const v of mine) for (const g of pageSet) lines.push({ parts: [v, g], w: new Set(words(`${v} ${g}`)) });
+  }
   const kept = [];
   const dropped = [];
   const support = [];
@@ -68,11 +75,11 @@ export function supportedSentences(text, factLines) {
     for (const f of lines) {
       const hit = ws.filter((w) => f.w.has(w)).length;
       const score = ws.length ? hit / ws.length : 0;
-      if (score > bestScore) { bestScore = score; best = f.l; }
+      if (score > bestScore) { bestScore = score; best = f.parts; }
     }
     if (ws.length === 0 || bestScore >= 0.6) {
       kept.push(sent);
-      if (best) support.push({ sentence: sent, fact: best });
+      for (const fact of best || []) support.push({ sentence: sent, fact });
     } else dropped.push(sent);
   }
   return { kept, dropped, support };
