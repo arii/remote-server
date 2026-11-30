@@ -1667,21 +1667,12 @@ class Pipeline:
             max_loops=1,
             preview_url=self.preview_url,
             spec_file=self.spec_path,
-            issue_id=self.issue_id,
-            verification_commands=self.verification_commands,
             verification_evidence=self.verification_evidence,
             thread_id=f"{self.thread_id}-audit-{int(time.time())}",
         )
         state = drive_to_settled(
             gen.run, gen.run, self._audit_policy, limit=self.drive_limit
         )
-        if isinstance(state, dict):
-            for check in (
-                (state.get("gate") or {}).get("verification", {}).get("commands", [])
-            ):
-                argv = check["command"]
-                if s5tools.is_test_command(argv):
-                    self._test_checks[tuple(argv)] = check["exit"] == 0
         if not isinstance(state, dict) or state.get("drive_exhausted"):
             return BLOCKED, state, "audit drive exhausted"
         if not state.get("valid"):

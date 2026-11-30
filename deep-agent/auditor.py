@@ -18,7 +18,6 @@ import time
 import skills_registry
 import verdicts
 import literal_checks
-from backend.shared.s5tools import verification_env
 
 MAX_AUDIT_LOOPS_DEFAULT = 2
 
@@ -285,19 +284,15 @@ class AuditorGraph:
         max_loops=MAX_AUDIT_LOOPS_DEFAULT,
         thread_id=None,
         spec_file=None,
-        verification_commands=None,
         preview_url=None,
         verification_evidence=None,
-        issue_id=None,
     ):
-        self.issue_id = issue_id
         self.worktree_root = os.path.abspath(worktree_root)
         self.audit_fn = audit_fn
         self.td_runner = td_runner
         self.max_loops = max_loops
         self.thread_id = thread_id or f"audit-{int(time.time())}"
         self.spec_file = spec_file
-        self.verification_commands = list(verification_commands or [])
         self.verification_evidence = list(verification_evidence or [])
         self.preview_url = preview_url
         self.last_model_spec = None
@@ -306,86 +301,16 @@ class AuditorGraph:
         self.review_calls_metered = False
 
     def hard_gate(self):
-        """Zero-LLM deterministic gate.
-
-        Runs td audit-code + td audit-impact (+ td verify-scope when a
-        spec file is configured, + verification commands). Returns
-        (valid, gate_payload, errors).
-        """
-        checks = ["audit-code", "audit-impact"]
-        payloads, errors = {}, []
-        for name in checks:
-            extra = None
-            if name == "audit-impact" and self.preview_url:
-                extra = ["--preview-url", self.preview_url]
-            ok, payload = run_td_gate(
-                name, self.worktree_root, runner=self.td_runner, extra_args=extra
-            )
-            if not ok:
-                return False, payloads, [payload]
-            payloads[name] = payload
-            # Short-circuit: a failing gate blocks later gates outright.
-            gate_errors = collect_gate_violations([(name, payload)])
-            if gate_errors:
-                return False, payloads, gate_errors
-        if self.spec_file:
-            # The scope gate allows exactly this issue's generated spec
-            # (docs/specs/issue-<N>.md) when it knows the issue.
-            scope_args = ["--spec-file", self.spec_file]
-            if self.issue_id:
-                scope_args += ["--issue", str(self.issue_id)]
-            ok, payload = run_td_gate(
-                "verify-scope",
-                self.worktree_root,
-                runner=self.td_runner,
-                extra_args=scope_args,
-            )
-            if not ok:
-                return False, payloads, [payload]
-            payloads["verify-scope"] = payload
-            if payload.get("passed") is False:
-                errors.append("verify-scope: gate reported passed=false")
-        for argv in self.verification_commands:
-            try:
-                with verification_env(self.worktree_root) as env:
-                    proc = subprocess.run(
-                        list(argv),
-                        capture_output=True,
-                        text=True,
-                        timeout=600,
-                        cwd=self.worktree_root,
-                        env=env,
-                        check=False,
-                    )
-            except Exception as exc:
-                return False, payloads, [f"verify {' '.join(argv)}: {exc}"]
-            verification = payloads.setdefault(
-                "verification", {"passed": True, "commands": []}
-            )
-            verification["commands"].append(
-                {
-                    "command": list(argv),
-                    "exit": proc.returncode,
-                    "output": ((proc.stdout or "") + (proc.stderr or ""))[-4000:],
-                }
-            )
-            if proc.returncode != 0:
-                verification["passed"] = False
-                tail = (proc.stderr or proc.stdout or "")[-500:]
-                return (
-                    False,
-                    payloads,
-                    [f"verify {' '.join(argv)}: exit {proc.returncode}: {tail}"],
-                )
-        failed = [
-            (n, p)
-            for n, p in payloads.items()
-            if isinstance(p, dict) and (p.get("violations") or p.get("passed") is False)
-        ]
-        errors.extend(collect_gate_violations(failed))
-        if errors:
-            return False, payloads, errors
-        return True, payloads, []
+        """Check impact before semantic review; the coder owns scope and code checks."""
+        name = "audit-impact"
+        extra = ["--preview-url", self.preview_url] if self.preview_url else None
+        ok, payload = run_td_gate(
+            name, self.worktree_root, runner=self.td_runner, extra_args=extra
+        )
+        if not ok:
+            return False, {}, [payload]
+        errors = collect_gate_violations([(name, payload)])
+        return not errors, {name: payload}, errors
 
     def build_verdict(self, state):
         """Structured audit verdict (status + evidence)."""
@@ -915,9 +840,7 @@ class AuditorGraph:
             from backend.shared import ledger
 
             verdict = outer.build_verdict(dict(state))
-            calls = [
-                {"name": "td audit-code + td audit-impact", "args": outer.worktree_root}
-            ]
+            calls = [{"name": "td audit-impact", "args": outer.worktree_root}]
             lines = decisions.build_decisions(
                 calls,
                 [f"valid={state.get('valid')}"],
