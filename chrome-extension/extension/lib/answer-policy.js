@@ -64,12 +64,6 @@ export function supportedSentences(text, factLines, { pageLines = [] } = {}) {
     vault: new Set(words(parts.filter((x) => !pageSet.has(x)).join(" ")))
   });
   const lines = raw.flatMap((l, i) => [mk([l]), ...(i + 1 < raw.length && raw[i + 1] ? [mk([l, raw[i + 1]])] : [])]);
-  // An answer drawn from context ties one claim about the person (a vault line) to one claim about the
-  // page (a page line). Those pairs are tried too, and both lines are shown as support. Only one of each.
-  if (pageSet.size) {
-    const mine = raw.filter((l) => l && !pageSet.has(l));
-    for (const v of mine) for (const g of pageSet) lines.push(mk([v, g]));
-  }
   const kept = [];
   const dropped = [];
   const support = [];
@@ -81,8 +75,8 @@ export function supportedSentences(text, factLines, { pageLines = [] } = {}) {
     // about the organization, so overlap with page text alone never makes "I won X" supported.
     const aboutMe = pageSet.size > 0 && FIRST_PERSON_RE.test(sent);
     for (const f of lines) {
-      if (aboutMe && !ws.some((w) => f.vault.has(w))) continue;
-      const hit = ws.filter((w) => f.w.has(w)).length;
+      // For these sentences only the person's own lines count toward support; page-only words do not.
+      const hit = ws.filter((w) => (aboutMe ? f.vault : f.w).has(w)).length;
       const score = ws.length ? hit / ws.length : 0;
       // On a tie the smaller set of lines wins, so an unneeded line is never shown as support.
       if (score > bestScore || (score > 0 && score === bestScore && f.parts.length < best.length)) { bestScore = score; best = f.parts; }
