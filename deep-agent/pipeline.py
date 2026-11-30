@@ -216,9 +216,10 @@ def split_brief(brief):
     Returns up to SPLIT_MAX_PARTS sequential [{id, title, brief,
     acceptance}] (contiguous acceptance groups), or None when the brief has
     fewer than 2 acceptance items. Each sub-brief carries the title, a
-    bounded context preamble, its own acceptance list, and every file the
-    parent allows (the coder gate rejects writes outside the allowed list).
-    """
+    bounded context preamble, its own acceptance list, and only the files
+    its own items name (blanket-sharing the parent's files kept every part
+    as big as the parent, so nothing ever completed; file-less groups merge
+    into the previous group so every part stays actionable)."""
     import issue_generator
 
     items = acceptance_items(brief)
@@ -235,17 +236,37 @@ def split_brief(brief):
     parts = min(SPLIT_MAX_PARTS, len(items))
     size = math.ceil(len(items) / parts)
     groups = [items[i : i + size] for i in range(0, len(items), size)]
+    # Partition, don't blanket-share: each group gets only the files its
+    # own acceptance items name (plus files named inline in the group
+    # text). Handing every part the full allowed list kept sub-tasks as
+    # big as the parent and nothing ever completed. Groups naming no
+    # files merge into the previous group so every part stays actionable.
+    grouped = []
+    for group in groups:
+        mentioned = "\n".join(group)
+        files = [
+            f for f in allowed if f in mentioned or os.path.basename(f) in mentioned
+        ]
+        files.extend(f for f in brief_files("\n".join(group)) if f not in files)
+        if files or not grouped:
+            grouped.append((group, files))
+        else:
+            prev_group, prev_files = grouped[-1]
+            grouped[-1] = (prev_group + group, prev_files)
+    while len(grouped) > 1 and not grouped[0][1]:
+        first_group, _ = grouped.pop(0)
+        nxt_group, nxt_files = grouped[0]
+        grouped[0] = (first_group + nxt_group, nxt_files)
     subs = []
-    for n, group in enumerate(groups, 1):
-        files = list(dict.fromkeys([*allowed, *brief_files("\n".join(group))]))
-        text = [f"# {title} (part {n} of {len(groups)})", *context]
+    for n, (group, files) in enumerate(grouped, 1):
+        text = [f"# {title} (part {n} of {len(grouped)})", *context]
         text += ["", "## Acceptance", *[f"- {item}" for item in group]]
         if files:
             text += ["", "### Allowed Files", *[f"- `{path}`" for path in files]]
         subs.append(
             {
                 "id": n,
-                "title": f"{title} (part {n} of {len(groups)})",
+                "title": f"{title} (part {n} of {len(grouped)})",
                 "brief": "\n".join(text) + "\n",
                 "acceptance": group,
             }
