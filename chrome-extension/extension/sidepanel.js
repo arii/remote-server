@@ -1613,15 +1613,19 @@ document.getElementById("btn-autofill-now").addEventListener("click", async () =
     // 4. Stage 2: On-Device LLM synthesis ONLY for remaining tailored essays or unmapped fields
     if (longFormFields.length > 0) {
       btn.textContent = `Stage 2: Tailoring ${longFormFields.length} Essay/Cover Letter Field(s)...`;
-      Telemetry.updateStage(`[3/4] Writing ${longFormFields.length} field(s) with the available model...`, 65);
+      const writingStage = `[3/4] Writing ${longFormFields.length} field(s) with the available model...`;
+      Telemetry.updateStage(writingStage, 65);
       const pageLines = pageFactLines(doc.pageContext);
       const pageExcerpt = fencePageText(pageLines.join(" ").slice(0, 2500));
       // Nothing is sent before this point. When cloud can be used, say what
       // leaves the browser and wait for an explicit Send.
       await cloudConfigCheck;
       const consentNotice = autofillCloudNotice(lastModelReport, { cloudConfigured, pageChars: pageExcerpt.length });
+      if (consentNotice) Telemetry.updateStage("[3/4] Waiting for your consent. Nothing has been sent.", 65);
       const consented = consentNotice ? await openConsent(consentNotice, "Send and draft") : true;
+      if (consented) Telemetry.updateStage(writingStage, 65);
       if (!consented) {
+        Telemetry.updateStage("[3/4] Cancelled. Nothing was sent.", 65);
         statusBox.textContent = `Stage 1 filled ${stage1Result.filledCount} fields. Essay drafting cancelled, nothing was sent.`;
       }
       const session = consented ? await getClonedSession() : null;
