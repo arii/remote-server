@@ -43,5 +43,13 @@ describe("stable extension setup copy", () => {
     expect(readme).toContain("more than 4 GB GPU VRAM");
     expect(readme).toContain("22 GB free");
   });
+  it("the shared cloud consent box is not inside a tab pane, so Auto-Fill can show it", () => {
+    const at = html.indexOf('id="improve-cloud-consent"');
+    expect(at).toBeGreaterThan(-1);
+    const before = html.slice(0, at);
+    const lastPane = before.lastIndexOf('class="tab-pane"');
+    const lastPaneEnd = before.lastIndexOf("</main>");
+    expect(lastPane === -1 || lastPaneEnd > lastPane).toBe(true);
+  });
 });
 
