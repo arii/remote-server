@@ -50,7 +50,7 @@ const words = (s) => (norm(s).match(/[a-z]{5,}/g) || []).filter((w) => !STOP.has
 // Keep only sentences whose content words are mostly present in one fact line.
 // Returns {kept, dropped, support}. Still lexical: the result is a draft for
 // review, never proof, and is never written to the page without acceptance.
-const FIRST_PERSON_RE = /\b(?:I|I['\u2019](?:m|ve|d|ll)|[Mm]y|[Mm]e|[Mm]yself)\b/;
+const FIRST_PERSON_RE = /\b(?:I|I['\u2019](?:m|ve|d|ll)|[Mm]y|[Mm]e|[Mm]yself|[Ww]e|[Ww]e['\u2019](?:re|ve|d|ll)|[Oo]ur|[Oo]urs|[Oo]urselves|[Uu]s)\b/;
 
 export function supportedSentences(text, factLines, { pageLines = [] } = {}) {
   const raw = factLines || [];
