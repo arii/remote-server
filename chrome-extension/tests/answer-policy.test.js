@@ -143,22 +143,6 @@ describe("cloud consent and route text", () => {
   });
 });
 
-describe("answer drawn from page and vault together", () => {
-  const page = pageFactLines({ rawTextExcerpt: "The Mozilla Foundation is a nonprofit that supports and leads the open source Mozilla project. We believe the internet should be open and accessible to all people." });
-  const both = "As an engineer building computer vision tools in Python, I want to support the open source Mozilla project.";
-  it("one vault line plus one page line support a single sentence, and both are shown", () => {
-    const lines = [FACTS[2], FACTS[0], FACTS[1], ...page]; // the bio line is not next to a page line
-    expect(supportedSentences(both, lines).kept).toEqual([]);
-    const r = supportedSentences(both, lines, { pageLines: page });
-    expect(r.kept).toEqual([both]);
-    expect(r.support.map((x) => x.fact).sort()).toEqual(["Bio: Builds computer vision tools in Python", page[0]].sort());
-  });
-  it("a fabricated claim is still dropped when pairing is on", () => {
-    const r = supportedSentences("I won a Nobel Prize for my work on warehouse robots at Acme Robotics.", [...FACTS, ...page], { pageLines: page });
-    expect(r.kept).toEqual([]);
-  });
-});
-
 describe("who a claim is about", () => {
   const page = pageFactLines({ rawTextExcerpt: "The Foundation won a Nobel Prize for its open source Mozilla project. We believe the internet should be open and accessible to all people." });
   const vault = ["Employer: Acme Robotics", "Bio: Builds computer vision tools in Python"];
@@ -177,10 +161,15 @@ describe("who a claim is about", () => {
     expect(supportedSentences(sentence, facts).kept.length).toBe(1);
     expect(supportedSentences(sentence, facts, { pageLines: page }).kept.length).toBe(1);
   });
-  it("a paired sentence labels each support line with its own origin", () => {
+  it("a sentence about the applicant that mixes a vault claim and a page claim is dropped, not guessed", () => {
     const lines = [vault[1], vault[0], ...page];
     const r = supportedSentences("As an engineer building computer vision tools in Python, I want to support the open source Mozilla project.", lines, { pageLines: page });
-    const pageSet = new Set(page);
-    expect(r.support.map((x) => (pageSet.has(x.fact) ? "page" : "vault")).sort()).toEqual(["page", "vault"]);
+    expect(r.kept).toEqual([]);
+  });
+  it("a word the bio and the page award share does not carry the rest of the award over to the applicant", () => {
+    const awardPage = pageFactLines({ rawTextExcerpt: "The Foundation won a Nobel Prize for its computer vision tools and its open source work." });
+    const lines = [vault[1], vault[0], ...awardPage];
+    const r = supportedSentences("I won a Nobel Prize for computer vision.", lines, { pageLines: awardPage });
+    expect(r.kept).toEqual([]);
   });
 });
