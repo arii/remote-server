@@ -23,6 +23,26 @@ class SkillMissing(RuntimeError):
     pass
 
 
+def _queue_default_skill():
+    """Queue checkout's own audit skill text, or None.
+
+    The worker's S5_CHECKOUT points at the target repo, so lift it for
+    the repo_root() lookup and restore it right away.
+    """
+    saved = os.environ.pop("S5_CHECKOUT", None)
+    try:
+        from backend.shared.cli import repo_root
+
+        path = Path(repo_root()) / ".agents/skills/hostile-anti-slop-audit/SKILL.md"
+        text = path.read_text(encoding="utf-8")
+        return text if text.strip() else None
+    except (OSError, ImportError, ValueError):
+        return None
+    finally:
+        if saved is not None:
+            os.environ["S5_CHECKOUT"] = saved
+
+
 def load_skill(root):
     path = Path(root) / SKILL_PATH
     try:
@@ -187,12 +207,35 @@ def gated_submit(original, state, *, root, gh, model_factory, diff_fn=None):
             return ok, url
         state["pr_url"] = url
         status = "SLOP_REVIEW_FAILED"
+        review_skill = None
         try:
-            skill = load_skill(root)
-        except SkillMissing as error:
-            status = "SLOP_REVIEW_CONFIG"
-            result = {"status": "FAIL", "findings": [], "detail": str(error)}
-        else:
+            review_skill = load_skill(root)
+        except SkillMissing:
+            # Repos outside the lane program carry no audit skill; fall back
+            # to the queue checkout's own copy so a missing skill file warns
+            # instead of blocking every cross-repo issue (#453). Resolved via
+            # the sanctioned repo_root() helper with the worker's target-repo
+            # S5_CHECKOUT override lifted for the lookup only.
+            review_skill = _queue_default_skill()
+            if review_skill is None:
+                status = "SLOP_REVIEW_CONFIG"
+                result = {
+                    "status": "FAIL",
+                    "findings": [],
+                    "detail": (
+                        "no audit skill in "
+                        + str(root)
+                        + " and no queue default skill available"
+                    ),
+                }
+            else:
+                review_skill += (
+                    "\n\n[Reviewing with the queue default skill: "
+                    + str(root)
+                    + " carries no hostile-anti-slop-audit SKILL.md.]"
+                )
+        if review_skill is not None:
+            skill = review_skill
             try:
                 from backend.shared import twt_receipts
 
