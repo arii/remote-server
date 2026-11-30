@@ -91,6 +91,7 @@ ALREADY_APPLIED = "already_applied"
 DEFAULT_VERIFY_ROUNDS = 2
 REPAIR_TOOL_LIMIT = 20
 NEXT_OFFSET_RE = re.compile(r"\bnext offset (\d+)")
+READ_WINDOW_RE = re.compile(r"(?m)^@@ lines (\d+)-(\d+) of (\d+)([^\n]*) @@$")
 REPAIR_REPEAT_LIMIT = 3
 REPAIR_MODEL_LIMIT = 12
 INITIAL_MODEL_LIMIT = 20
@@ -108,7 +109,7 @@ RECURSION_LIMIT = int(
 )
 
 DEFAULT_TOOL_OUTPUT_LIMIT = 4000
-READ_FILE_OUTPUT_LIMIT = 8000
+READ_FILE_LINES = 600
 
 
 def _truncate_tool_output(text: str, limit: int = DEFAULT_TOOL_OUTPUT_LIMIT) -> str:
@@ -136,6 +137,24 @@ class ReadCache:
 
     def __init__(self):
         self._cache: dict[str, str] = {}
+        self._windows = {}
+
+    def record_window(self, path, version, window):
+        if self._windows.get(path, (None, ()))[0] != version:
+            self._windows[path] = (version, set())
+        self._windows[path][1].add(window)
+
+    def next_unread(self, path, version):
+        cached_version, windows = self._windows.get(path, (None, ()))
+        end = 0
+        if cached_version == version:
+            for offset, limit, total_lines in sorted(windows):
+                if offset > end:
+                    break
+                end = max(end, offset + limit)
+                if end == total_lines:
+                    return None
+        return end
 
     def get(self, path: str) -> str | None:
         return self._cache.get(path)
@@ -156,9 +175,11 @@ class ReadCache:
     def invalidate(self, path: str) -> None:
         """Invalidate cached digest for path when modified or deleted."""
         self._cache.pop(path, None)
+        self._windows.pop(path, None)
 
     def clear(self) -> None:
         self._cache.clear()
+        self._windows.clear()
 
 
 # Dithering guard (#1160 gap 3, #1176): this many consecutive
@@ -1578,6 +1599,7 @@ class WriteTracker(set):
 
 
 def worktree_file_middleware(worktree, written_files, read_cache=None, *, repo=None):
+    from deepagents.backends.utils import EMPTY_CONTENT_WARNING
     from langchain.agents.middleware import wrap_tool_call
     from langchain_core.messages import ToolMessage
 
@@ -1585,6 +1607,19 @@ def worktree_file_middleware(worktree, written_files, read_cache=None, *, repo=N
         read_cache = ReadCache()
     unchanged_reads = {}
     cache_lock = threading.Lock()
+
+    def file_version(path):
+        try:
+            info = os.stat(active_checkout_path(worktree, path))
+        except OSError:
+            return None
+        return (
+            info.st_dev,
+            info.st_ino,
+            info.st_size,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+        )
 
     @wrap_tool_call
     def guard_file_call(request, handler):
@@ -1626,7 +1661,7 @@ def worktree_file_middleware(worktree, written_files, read_cache=None, *, repo=N
                         name=call["name"],
                         status="error",
                     )
-                args[key] = relative
+                args[key] = os.path.normpath(relative)
             # files_with_matches on a single file only echoes its path back.
             if (
                 call["name"] == "grep"
@@ -1634,6 +1669,22 @@ def worktree_file_middleware(worktree, written_files, read_cache=None, *, repo=N
                 and os.path.isfile(os.path.join(worktree, args.get("path") or ""))
             ):
                 args["output_mode"] = "content"
+            name = call["name"]
+            path = args.get("file_path") or args.get("path")
+            if path and name in EXISTING_FILE_EDITS | {"read_file"}:
+                version = file_version(path)
+                if name == "read_file":
+                    args.setdefault("limit", READ_FILE_LINES)
+                elif version is not None:
+                    with cache_lock:
+                        offset = read_cache.next_unread(path, version)
+                    if offset is not None:
+                        return ToolMessage(
+                            content=f"Read all of {path} before editing; call read_file with offset={offset}.",
+                            tool_call_id=call["id"],
+                            name=name,
+                            status="error",
+                        )
             call = {**call, "args": args}
             request = request.override(tool_call=call)
         result = handler(request)
@@ -1670,7 +1721,17 @@ def worktree_file_middleware(worktree, written_files, read_cache=None, *, repo=N
             target_file = call["args"].get("file_path") or call["args"].get("path")
             if target_file:
                 rel = worktree_file_key(worktree, target_file)
+                header = READ_WINDOW_RE.search(result.content)
                 with cache_lock:
+                    if version is not None and version == file_version(rel):
+                        if header and "truncated mid-line" not in header[4]:
+                            start, end, total = map(int, header.groups()[:3])
+                            if 1 <= start <= end <= total:
+                                read_cache.record_window(
+                                    rel, version, (start - 1, end - start + 1, total)
+                                )
+                        elif result.content == EMPTY_CONTENT_WARNING:
+                            read_cache.record_window(rel, version, (0, 0, 0))
                     is_dup, digest = read_cache.check_and_update(rel, result.content)
                     if is_dup:
                         if unchanged_reads.get(rel) == digest:
@@ -1683,7 +1744,7 @@ def worktree_file_middleware(worktree, written_files, read_cache=None, *, repo=N
                         unchanged_reads.pop(rel, None)
                 if is_dup:
                     sentinel = f"[UNCHANGED: {rel} (sha256:{digest}) already in context. Do not re-read.]"
-                    more = NEXT_OFFSET_RE.search(result.content.split("\n", 1)[0])
+                    more = NEXT_OFFSET_RE.search(header[4]) if header else None
                     if more:
                         sentinel += (
                             f" That read stopped early: call read_file with "
@@ -1697,13 +1758,10 @@ def worktree_file_middleware(worktree, written_files, read_cache=None, *, repo=N
                     )
 
         # Enforce deterministic head/tail output truncation across tools
-        if isinstance(getattr(result, "content", None), str):
-            limit = (
-                READ_FILE_OUTPUT_LIMIT
-                if call["name"] == "read_file"
-                else DEFAULT_TOOL_OUTPUT_LIMIT
-            )
-            truncated = _truncate_tool_output(result.content, limit=limit)
+        if call["name"] != "read_file" and isinstance(
+            getattr(result, "content", None), str
+        ):
+            truncated = _truncate_tool_output(result.content)
             if truncated != result.content:
                 return result.model_copy(
                     update={"content": truncated, "name": call["name"]}
@@ -1921,7 +1979,7 @@ def implementation_tool_middleware(written_files=None, first_edit=None):
     def first_edit_tools():
         if unread:
             return {"read_file"}
-        return {
+        return {"read_file"} | {
             name
             for exists in first_edit.values()
             for name in (EXISTING_FILE_EDITS if exists else {"write_file"})
@@ -1965,12 +2023,15 @@ def implementation_tool_middleware(written_files=None, first_edit=None):
                         name == "read_file" and path in unread
                         if unread
                         else path in first_edit
-                        and name
-                        in (EXISTING_FILE_EDITS if first_edit[path] else {"write_file"})
+                        and (
+                            name in EXISTING_FILE_EDITS | {"read_file"}
+                            if first_edit[path]
+                            else name == "write_file"
+                        )
                     )
                     if not permitted:
                         action = (
-                            "Read each planned file once with read_file: "
+                            "Read each planned file with read_file: "
                             + ", ".join(sorted(unread))
                             if unread
                             else "Make the first planned edit now with edit_file or "
@@ -2461,22 +2522,23 @@ def build_agent(
 
     backend = build_filesystem_backend(worktree)
     middleware = [worktree_file_middleware(worktree, written_files, repo=repo)]
-    if not correction:
-        middleware.insert(
-            0,
-            FilesystemMiddleware(
-                backend=backend,
-                tools=[
-                    "ls",
-                    "read_file",
-                    "write_file",
-                    *(["edit_file"] if planning else []),
-                    "delete",
-                    "glob",
-                    "grep",
-                ],
-            ),
-        )
+    middleware.insert(
+        0,
+        FilesystemMiddleware(
+            backend=backend,
+            tools=["read_file"]
+            if correction
+            else [
+                "ls",
+                "read_file",
+                "write_file",
+                *(["edit_file"] if planning else []),
+                "delete",
+                "glob",
+                "grep",
+            ],
+        ),
+    )
     if written_files is not None and not correction:
         middleware.append(implementation_tool_middleware(written_files, first_edit))
     middleware.insert(
@@ -3128,8 +3190,8 @@ def run_coder(
         return _run_coder_attempt(
             worktree,
             f"{brief}\n\n{correction_context(worktree, error.coder_written_files, error.failures)}",
-            "Correct the failed verification using only edit_file, replace_lines, "
-            "or write_file. Use the supplied current source and failing tests. "
+            "Read each file in full with read_file before correcting it with "
+            "edit_file or replace_lines. Use the supplied failures. "
             "Use worktree-relative paths and make only the changes needed. "
             "Do not commit, push, or open a PR. "
             "Verification runs automatically after the turn. If you cannot safely "
@@ -3363,8 +3425,8 @@ def _run_coder_attempt(
                 for path, exists in first_edit.items()
             )
             brief = (
-                "First edit: read each existing file below IN FULL first (the "
-                "whole target function, or the whole file when it is small). "
+                "First edit: read each existing file below IN FULL first. "
+                "Follow each next offset until you reach the end. "
                 "Only then apply one change with edit_file (one exact "
                 "old_string/new_string replacement), replace_lines (whole "
                 "lines, 1-based inclusive) or write_file (new file). A "
