@@ -217,23 +217,16 @@ systemctl --user start twt-queue.service
 
 `--retry` is a state-only operator command: it never launches a pipeline. It takes
 the supervisor lock, requires exactly one eligible manifest entry and a failed
-summary without a saved worker halt, and runs canonical receipt reconciliation
-before moving the old run directory to `state_dir/archive/ISSUE-TIMESTAMP`.
-The runtime also moves a registered `.worktrees/issue-N` into the same repo's
-`.worktrees/.queue-retry/ISSUE-TIMESTAMP`, renaming its branch to
-`queue-retry/ISSUE-TIMESTAMP`. Dirty and untracked files survive. The archived
-run's `worktree-archive.json` links the old path, preserved branch/HEAD and new
-path. Both archive operations resume from durable intent after interruption;
-the retry is not eligible until both complete. No worktree is deleted.
-Logs, journals, ledger and summary are preserved after reconciliation (journal ledger paths
-still describe the original run location). It removes only that issue from
-`completed`, records the archive in `status.json`, and prioritizes its next attempt
-ahead of the normal manifest order. No manifest edit is needed. A live supervisor,
+summary without a saved worker halt, and reconciles receipts before prioritizing
+the issue ahead of the normal manifest order. Both redispatch and `--retry` keep
+the issue's job directory, logs, receipt journals, branch and worktree in place.
+The stable task key is `owner/repo#N`; each attempt has its own receipt ID.
+No manifest edit is needed. A live supervisor,
 an unfinished/current run, a successful run, or unresolved receipt costs prevent
 retry. Only one retry can be pending at a time.
 
-Prior reconciled spend, including reservations, reduces the next attempt's budget;
-retry does not grant a fresh allowance. Exhausted budgets cannot be retried.
+The issue cap applies to cumulative reconciled spend, including reservations;
+retry does not grant a fresh allowance. Exhausted spend budgets cannot be retried.
 Unpinned queue turns require a gateway advertising `queue_routing_phases`.
 The first request and free replays use a fresh trace and a $0 ceiling. When the
 free route is exhausted, the worker can wait 60 seconds for a rate limit or
@@ -611,7 +604,7 @@ The per-turn coder limits (`INITIAL_MODEL_LIMIT` 20, `REPAIR_MODEL_LIMIT` 12) ar
 **Exhaustion.** The run ends `BUDGET_EXHAUSTED` (exit nonzero, no PR, worktree kept, `result["partial"]` lists done and not_done acceptance items). It is in `COUNTED_STATUSES` (#1638): it bumps `tier_failures`, so once the count reaches `strong_after_failures` the next attempt starts on the strong tier (`MAX_CALLS_PER_PARENT` stays absolute, so there is no in-run escalation). A strong attempt that also exhausts its cap does not escalate again and nothing retries by itself. `BUDGET_UNSPLITTABLE` does not count: a stronger model does not fix a brief that needs scoping. The ledger gets `Needs Okay: BUDGET_EXHAUSTED, queue run <id>` with state `Needs Okay`. The supervisor does not requeue it. Operator options:
 
 - split the issue by hand into smaller issues with explicit done-when items;
-- `--retry owner/repo#N`, which is the explicit approval and starts a fresh parent budget. The old job dir, including `budget.json`, is archived and done sub-briefs are not reused: the retry re-runs every sub-brief from the start (`budget.json` is a record, not resume input);
+- resume with `--retry owner/repo#N` after changing the inputs if needed. The pipeline reuses the saved spec, completed stages, and their budget and verification evidence from `state/pipeline-checkpoint.json` when the issue input, worktree HEAD, and working changes still match. If inputs change, stage verification is redone against the preserved worktree;
 - add the `model:strong` label to start on the strong tier.
 
 **Reading `--budget-report`.** `python3 scripts/queue_runner.py --config <config> --budget-report` reads every job's `summary.json["budget"]` under `state_dir` and prints, offline (runs with 0 calls are skipped), runs and verified completion rate per call bucket, calls per verified completion, and the budget-exhaustion rate. Sample from fixtures:

@@ -1032,9 +1032,7 @@ def worker(job_dir):
         import pipeline
         from backend.shared import runs
 
-        stale = clear_stale_issue_worktree(job, directory, owner)
-        if stale is not None:
-            print(f"cleared stale worktree; salvage at {stale}", file=sys.stderr)
+        prior = coverage(state)
         install_budget_guard(cap, directory, fatal, stops)
         if tier == "strong":
             strong_model = check_strong_start(cap, fatal)
@@ -1077,7 +1075,7 @@ def worker(job_dir):
             root=slop_review.checkout_root(),
             gh=["gh"],
             model_factory=lambda: slop_review.default_model(
-                f"slop-{job['issue']['number']}"
+                f"{job['attempt_id']}-slop"
             ),
         )
         for stage in ("init", "spec", "code", "audit", "submit", "cleanup"):
@@ -1139,7 +1137,10 @@ def worker(job_dir):
                 str(issue["number"]),
                 "--submit-pr",
                 "--keep-worktree",
-            ]
+            ],
+            task_id=f"{issue['repo']}#{issue['number']}",
+            attempt_id=job["attempt_id"],
+            prior_trace_ids=prior["trace_ids"],
         )
     except StrongRefused as error:
         code = 1
@@ -1153,6 +1154,7 @@ def worker(job_dir):
         fatal.append(f"{type(error).__name__}: {error}")
         reconciliation = {"reconciled": False, "error": fatal[-1]}
     summary = {
+        "attempt_id": job["attempt_id"],
         "issue": job["issue"]["number"],
         "repo": job["issue"]["repo"],
         "exit_code": code,
@@ -1256,287 +1258,12 @@ def reconcile_job(config, source, directory, runtime_directory):
     summary_path = directory / "summary.json"
     if summary_path.exists():
         summary = read_json(summary_path)
-        summary["reconciliation"] = read_json(recovery)
-        sync_to_canonical_ledger(directory, summary)
-    return read_json(recovery)
-
-
-def archive_issue_worktree(directory):
-    directory = Path(directory).resolve()
-    job = read_json(directory / "job.json")
-    repo = Path(job["checkout"]).resolve()
-    source = repo / ".worktrees" / f"issue-{job['issue']['number']}"
-    destination = source.parent / ".queue-retry" / directory.name
-    manifest = directory / "worktree-archive.json"
-    owner = (directory.stat().st_uid, directory.stat().st_gid)
-
-    def git(*args, cwd=repo):
-        return subprocess.check_output(
-            ["git", "-C", str(cwd), *args], text=True
-        ).strip()
-
-    if manifest.exists():
-        record = read_json(manifest)
-        if record["source"] != str(source) or record["destination"] != str(destination):
-            raise SafetyStop("retry worktree archive differs from saved intent")
-    else:
-        if destination.exists() or source.is_symlink():
-            raise SafetyStop("unexpected retry worktree archive or symlink")
-        record = {"source": str(source), "destination": str(destination)}
-        if not source.exists():
-            record["absent"] = True
-        else:
-            common = (
-                source / git("rev-parse", "--git-common-dir", cwd=source)
-            ).resolve()
-            if common != (repo / git("rev-parse", "--git-common-dir")).resolve():
-                raise SafetyStop("retry worktree belongs to another repository")
-            if (
-                Path(git("rev-parse", "--show-toplevel", cwd=source)).resolve()
-                != source
-            ):
-                raise SafetyStop("retry source is not a worktree root")
-            branch = git("rev-parse", "--abbrev-ref", "HEAD", cwd=source)
-            if branch in ("main", "master"):
-                raise SafetyStop("refusing to rename a primary branch during retry")
-            record.update(
-                branch=None if branch == "HEAD" else branch,
-                archive_branch="queue-retry/" + directory.name,
-                head=git("rev-parse", "HEAD", cwd=source),
-            )
-        write_json(manifest, record, owner)
-    if record.get("absent"):
-        if source.exists() or destination.exists():
-            raise SafetyStop("worktree appeared after an absent archive intent")
-        return 0
-    if source.exists():
-        if destination.exists() or source.is_symlink():
-            raise SafetyStop("retry worktree source and archive conflict")
-        branch = (
-            git("symbolic-ref", "--short", "HEAD", cwd=source)
-            if record["branch"]
-            else "HEAD"
-        )
-        if record["branch"] and branch == record["branch"]:
-            old_ref = "refs/heads/" + record["branch"]
-            new_ref = "refs/heads/" + record["archive_branch"]
-            refs = dict(
-                line.split(" ", 1)
-                for line in git(
-                    "for-each-ref",
-                    "--format=%(refname) %(objectname)",
-                    old_ref,
-                    new_ref,
-                ).splitlines()
-            )
-            if old_ref not in refs:
-                if refs.get(new_ref) != record["head"]:
-                    raise SafetyStop("renamed retry branch differs from saved evidence")
-                git("symbolic-ref", "HEAD", new_ref, cwd=source)
-            else:
-                git("branch", "-m", record["archive_branch"], cwd=source)
-        elif branch != (record["archive_branch"] if record["branch"] else "HEAD"):
-            raise SafetyStop("retry worktree branch changed during archival")
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        git("worktree", "move", str(source), str(destination))
-    if not destination.is_dir():
-        raise SafetyStop("retry worktree source and archive missing")
-    if destination.is_symlink():
-        raise SafetyStop("retry worktree archive is a symlink")
-    git("worktree", "repair", str(destination))
-    if git("rev-parse", "HEAD", cwd=destination) != record["head"]:
-        raise SafetyStop("archived worktree HEAD differs from saved evidence")
-    if git("rev-parse", "--abbrev-ref", "HEAD", cwd=destination) != (
-        record["archive_branch"] if record["branch"] else "HEAD"
-    ):
-        raise SafetyStop("archived worktree branch differs from saved evidence")
-    record["complete"] = True
-    write_json(manifest, record, owner)
-    return 0
-
-
-def _default_branch_name(repo):
-    """Checked-out default branch short name (origin/HEAD), or "main"."""
-    try:
-        ref = subprocess.check_output(
-            ["git", "-C", str(repo), "symbolic-ref", "refs/remotes/origin/HEAD"],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        ).strip()
-    except (subprocess.CalledProcessError, OSError):
-        return "main"
-    if ref.startswith("refs/remotes/origin/") and len(ref) > len(
-        "refs/remotes/origin/"
-    ):
-        return ref.split("/")[-1]
-    return "main"
-
-
-def clear_stale_issue_worktree(job, directory, owner):
-    """Remove a leftover issue worktree from a dead run before dispatch.
-
-    A crashed or BLOCKED run leaves .worktrees/issue-N (and its
-    agent/issue-N branch checked out), which makes the next dispatch
-    fail inside `td worktree create` ("already exists"). Deleting
-    blindly would lose in-flight edits, so: verify the tree belongs
-    to this checkout, save tracked modifications as an appliable
-    patch plus an untracked inventory into the job dir, refuse
-    primary branches and trees whose branch is held by another live
-    worktree, then `git worktree remove --force` plus a branch rename
-    aside (commits preserved; the freed name lets `worktree add -b`
-    succeed).
-    Returns the salvage patch path, or None when nothing was there.
-    Raises SafetyStop instead of guessing on anything ambiguous.
-    """
-    repo = Path(job["checkout"]).resolve()
-    number = job["issue"]["number"]
-    directory = Path(directory).resolve()
-    source = repo / ".worktrees" / f"issue-{number}"
-    if not source.exists() and not source.is_symlink():
-        return None
-
-    def git(*args, cwd=repo):
-        return subprocess.check_output(
-            ["git", "-C", str(cwd), *args], text=True, stderr=subprocess.STDOUT
-        ).strip()
-
-    if source.is_symlink():
-        raise SafetyStop("stale worktree path is a symlink, not removing")
-
-    def common_dir(path):
-        # --git-common-dir may print a path relative to cwd.
-        out = Path(git("rev-parse", "--git-common-dir", cwd=path))
-        if not out.is_absolute():
-            out = Path(path) / out
-        return out.resolve()
-
-    try:
-        if (
-            common_dir(source) != common_dir(repo)
-            or Path(git("rev-parse", "--show-toplevel", cwd=source)).resolve() != source
+        if summary.get("attempt_id") == read_json(directory / "job.json").get(
+            "attempt_id"
         ):
-            raise SafetyStop("stale worktree belongs to another repository")
-        branch = git("rev-parse", "--abbrev-ref", "HEAD", cwd=source)
-    except subprocess.CalledProcessError as error:
-        raise SafetyStop(f"cannot inspect stale worktree: {error}") from error
-    if branch in ("HEAD",):
-        branch = None
-    if branch is not None and (
-        branch in ("main", "master") or branch == _default_branch_name(repo)
-    ):
-        raise SafetyStop(f"refusing to remove worktree on primary branch {branch}")
-    try:
-        holders = [
-            line.split(" ", 1)[0]
-            for line in git("worktree", "list", "--porcelain").splitlines()
-            if line.startswith("worktree ")
-        ]
-        if branch is not None:
-            for other in holders:
-                if Path(other) == source:
-                    continue
-                try:
-                    other_branch = git("rev-parse", "--abbrev-ref", "HEAD", cwd=other)
-                except subprocess.CalledProcessError:
-                    continue
-                if other_branch == branch:
-                    raise SafetyStop(
-                        f"branch {branch} still checked out in live worktree "
-                        f"{other}; operator decides"
-                    )
-    except SafetyStop:
-        raise
-    except subprocess.CalledProcessError as error:
-        raise SafetyStop(f"cannot list worktrees: {error}") from error
-    try:
-        diff = subprocess.check_output(
-            ["git", "-C", str(source), "diff", "HEAD", "--"],
-            text=True,
-            stderr=subprocess.STDOUT,
-        )
-        inventory = subprocess.check_output(
-            [
-                "git",
-                "-C",
-                str(source),
-                "status",
-                "--porcelain",
-                "--untracked-files=all",
-                "--ignored",
-            ],
-            text=True,
-            stderr=subprocess.STDOUT,
-        )
-    except subprocess.CalledProcessError as error:
-        raise SafetyStop(f"cannot salvage stale worktree: {error}") from error
-    patch_path = directory / "stale-worktree.patch"
-    with open(patch_path, "w", encoding="utf-8") as handle:
-        handle.write(diff)
-    files_path = directory / "stale-worktree-files.txt"
-    with open(files_path, "w", encoding="utf-8") as handle:
-        handle.write(inventory)
-    if owner is not None:
-        try:
-            os.chown(patch_path, *owner)
-            os.chown(files_path, *owner)
-        except OSError as error:
-            raise SafetyStop(f"cannot own salvage files: {error}") from error
-    try:
-        git("worktree", "remove", "--force", str(source))
-    except subprocess.CalledProcessError as error:
-        raise SafetyStop(f"cannot remove stale worktree: {error}") from error
-    if branch is not None:
-        # Free the branch name for `worktree add -b` without losing the
-        # dead run's commits: rename aside (a later prune reports it).
-        stale_branch = f"agent/issue-{number}-stale-{int(time.time())}"
-        try:
-            git("branch", "-m", branch, stale_branch)
-        except subprocess.CalledProcessError as error:
-            raise SafetyStop(f"cannot rename stale branch {branch}: {error}") from error
-    return str(patch_path)
-
-
-def archive_retry_worktree(config, root, archive):
-    runtime = Path(config["runtime_state_dir"]) / archive.relative_to(root)
-    with (archive / "worktree-archive.log").open("a") as log:
-        subprocess.run(
-            worker_command(config, "--archive-worktree", runtime),
-            input=Path(__file__).read_text(),
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            text=True,
-            check=True,
-        )
-
-
-def archive_failed_leftover(root, name, key):
-    """Archive a leftover job dir from a recorded failed run.
-
-    Returns the archive name when the directory held a summary with a
-    nonzero exit code (safe to redispatch: evidence is preserved under
-    archive/), else None (ambiguous: keep the halt).
-    """
-    directory = root / name
-    summary_path = directory / "summary.json"
-    try:
-        recorded = read_json(summary_path) if summary_path.is_file() else {}
-    except ValueError:
-        recorded = {}
-    if not (
-        isinstance(recorded, dict)
-        and isinstance(recorded.get("exit_code"), int)
-        and recorded["exit_code"] != 0
-    ):
-        return None
-    archive_root = root / "archive"
-    archive_root.mkdir(mode=0o700, exist_ok=True)
-    archived = archive_root / f"{name}-{time.time_ns()}"
-    directory.rename(archived)
-    print(
-        f"ARCHIVE {key} failed run preserved at {archived.name}; redispatching",
-        flush=True,
-    )
-    return archived.name
+            summary["reconciliation"] = read_json(recovery)
+            sync_to_canonical_ledger(directory, summary)
+    return read_json(recovery)
 
 
 def reconcile_completed(config, root, status):
@@ -1585,34 +1312,6 @@ def reconcile_completed(config, root, status):
     return dropped
 
 
-def finish_retry(root, status_path, status, config):
-    intent = status.get("retry_intent")
-    if not intent:
-        return
-    key = intent["issue"]
-    repo, number = key.rsplit("#", 1)
-    issue = {"repo": repo, "number": int(number)}
-    ordered_issues([issue])
-    directory = root / (repo.replace("/", "_") + "-" + str(issue["number"]))
-    archive = Path(intent["directory"])
-    if directory.exists():
-        if archive.exists():
-            raise SafetyStop("retry source and archive both exist; inspect evidence")
-        directory.rename(archive)
-    elif not archive.is_dir():
-        raise SafetyStop("retry source and archive missing; inspect evidence")
-    archive_retry_worktree(config, root, archive)
-    status["completed"] = [item for item in status["completed"] if item != key]
-    status.get("skipped", {}).pop(key, None)
-    status.update(retry=key, done=False)
-    status.setdefault("retry_spend", {})[key] = intent["prior_spend_usd"]
-    status.setdefault("retry_archives", []).append(
-        {field: intent[field] for field in ("issue", "directory", "cost_usd")}
-    )
-    status.pop("retry_intent")
-    write_json(status_path, status)
-
-
 def retry_issue(config_path, key):
     repo, number = key.rsplit("#", 1)
     issue = {"repo": repo, "number": int(number)}
@@ -1630,7 +1329,6 @@ def retry_issue(config_path, key):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         status_path = root / "status.json"
         status = read_json(status_path)
-        finish_retry(root, status_path, status, config)
         if status.get("current") or status.get("retry"):
             raise SafetyStop("resolve the current or pending retry before retrying")
         saved = read_json(directory / "job.json")["issue"]
@@ -1638,8 +1336,7 @@ def retry_issue(config_path, key):
             raise SafetyStop("retry issue differs from saved job")
         summary = read_json(directory / "summary.json")
         if (
-            key not in status.get("completed", [])
-            or type(summary.get("exit_code")) is not int
+            type(summary.get("exit_code")) is not int
             or summary["exit_code"] == 0
             or summary.get("halt_queue") is not False
         ):
@@ -1652,31 +1349,16 @@ def retry_issue(config_path, key):
         recovery = reconcile_job(
             config, Path(__file__).read_text(), directory, runtime / name
         )
-        prior = status.get("retry_spend", {}).get(key, 0)
-        cost = recovery.get("cost_usd")
-        if any(
-            isinstance(value, bool)
-            or not isinstance(value, (int, float))
-            or not math.isfinite(value)
-            or value < 0
-            for value in (prior, cost)
-        ):
+        spent = recovery.get("cost_usd")
+        if type(spent) not in (int, float) or not math.isfinite(spent) or spent < 0:
             raise SafetyStop("retry requires known nonnegative prior spend")
-        spent = prior + cost
         if spent >= cap:
             raise BudgetStop("issue budget exhausted; retry refused")
-        archive_root = root / "archive"
-        archive_root.mkdir(mode=0o700, exist_ok=True)
-        archive = archive_root / f"{name}-{time.time_ns()}"
-        status["retry_intent"] = {
-            "issue": key,
-            "directory": str(archive),
-            "cost_usd": cost,
-            "prior_spend_usd": spent,
-        }
+        status["completed"] = [item for item in status["completed"] if item != key]
+        status.get("skipped", {}).pop(key, None)
+        status.update(retry=key, done=False)
         write_json(status_path, status)
-        finish_retry(root, status_path, status, config)
-        print(f"REQUEUED {key} archive={archive} prior_spend_usd={spent:.8f}")
+        print(f"REQUEUED {key} prior_spend_usd={spent:.8f}")
     return 0
 
 
@@ -1766,7 +1448,6 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
             )
             write_json(status_path, status)
             return 2
-        finish_retry(root, status_path, status, config)
         reconcile_completed(config, root, status)
         write_json(status_path, status)
         ledger = QueueLedger(config, status, status_path)
@@ -1779,7 +1460,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                 ordered_issues([issue])
                 name = repo.replace("/", "_") + "-" + str(issue["number"])
                 directory = root / name
-                saved = read_json(directory / "job.json")["issue"]
+                job = read_json(directory / "job.json")
+                saved = job["issue"]
                 if (saved["repo"], saved["number"]) != (repo, issue["number"]):
                     raise SafetyStop("current issue differs from saved job")
                 try:
@@ -1790,6 +1472,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                     audit_failures(config)
                 summary_path = directory / "summary.json"
                 summary = read_json(summary_path) if summary_path.exists() else {}
+                if summary.get("attempt_id") != job.get("attempt_id"):
+                    summary = {}
                 if summary.get("halt_queue") is True:
                     if not clear_halt:
                         status.update(
@@ -1806,7 +1490,11 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                         halt_acknowledged_at=time.time(),
                     )
                     write_json(summary_path, summary)
-                if current not in status["completed"]:
+                if (
+                    summary.get("attempt_id") == job.get("attempt_id")
+                    and summary.get("exit_code") == 0
+                    and current not in status["completed"]
+                ):
                     status["completed"].append(current)
                 status.update(current=None, last_recovery=recovery)
                 write_json(status_path, status)
@@ -1950,24 +1638,12 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                 name = issue["repo"].replace("/", "_") + "-" + str(issue["number"])
                 directory = root / name
                 if directory.exists():
-                    if archive_failed_leftover(root, name, key) is None:
-                        status.update(
-                            halted=True,
-                            reason="unfinished issue directory requires inspection",
-                            current=key,
-                        )
-                        write_json(status_path, status)
-                        return 2
-                try:
-                    remaining_cap = checked_cap(
-                        cap - status.get("retry_spend", {}).get(key, 0)
-                    )
-                except ValueError as error:
-                    status.update(
-                        halted=True, reason=f"issue budget prevents dispatch: {error}"
-                    )
-                    write_json(status_path, status)
-                    return 2
+                    saved = read_json(directory / "job.json")["issue"]
+                    if (saved["repo"], saved["number"]) != (
+                        issue["repo"],
+                        issue["number"],
+                    ):
+                        raise SafetyStop("issue differs from saved job")
                 ledger.boundary()
                 held = ledger.claimed_elsewhere(key)
                 if held:
@@ -1979,7 +1655,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                     status.update(stopped=True, current=None)
                     write_json(status_path, status)
                     return 0
-                directory.mkdir(mode=0o700)
+                directory.mkdir(mode=0o700, exist_ok=True)
                 runtime_directory = runtime_root / name
                 tier, tier_reason = start_tier(
                     fresh, status.get("tier_failures", {}).get(key, 0), strong_after
@@ -1992,13 +1668,14 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                     fresh, tier, tier_reason, key, requested_tier
                 )
                 job = {
+                    "attempt_id": uuid.uuid4().hex,
                     "issue": {
                         "repo": issue["repo"],
                         "number": issue["number"],
                         "title": fresh["title"],
                         "body": fresh.get("body") or "",
                     },
-                    "cap_usd": remaining_cap,
+                    "cap_usd": cap,
                     "checkout": config["repo_paths"][issue["repo"]],
                     "pipeline_checkout": config["pipeline_checkout"],
                     "environment": config.get("environment", {}),
@@ -2014,8 +1691,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                 write_json(status_path, status)
                 ledger.claim(key)
                 print(f"START {key} tier={tier} reason={tier_reason}", flush=True)
-                print(f"START {key} tier={tier} reason={tier_reason}", flush=True)
-                with (directory / "run.log").open("w") as log:
+                with (directory / "run.log").open("a") as log:
                     process = subprocess.Popen(
                         worker_command(config, "--worker", runtime_directory),
                         stdin=subprocess.PIPE,
@@ -2043,7 +1719,10 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                     write_json(status_path, status)
                     ledger.result(key, None)
                     return 2
-                if process.returncode != summary.get("exit_code"):
+                if (
+                    process.returncode != summary.get("exit_code")
+                    or summary.get("attempt_id") != job["attempt_id"]
+                ):
                     status.update(
                         halted=True,
                         reason="worker exit disagrees with its summary",
@@ -2067,6 +1746,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                     failures.pop(key, None)
                 status.setdefault("attempts", {}).setdefault(key, []).append(
                     {
+                        "attempt_id": job["attempt_id"],
                         "tier": tier,
                         "reason": tier_reason,
                         "status": summary["result"].get("status"),
@@ -2309,19 +1989,8 @@ def print_queue_proof(config, issue_key=None, reader=None, provenance=None):
     issue_dir = root / dir_name
     summary_path = issue_dir / "summary.json"
     if not summary_path.exists():
-        archive_dir = root / "archive"
-        matches = (
-            sorted(archive_dir.glob(f"{dir_name}-*")) if archive_dir.exists() else []
-        )
-        if matches and (matches[-1] / "summary.json").exists():
-            summary_path = matches[-1] / "summary.json"
-            issue_dir = matches[-1]
-        else:
-            print(
-                f"PROOF FAILED: no summary.json found for {issue_key}",
-                file=sys.stderr,
-            )
-            return 1
+        print(f"PROOF FAILED: no summary.json found for {issue_key}", file=sys.stderr)
+        return 1
 
     summary = read_json(summary_path)
     job_path = issue_dir / "job.json"
@@ -2424,11 +2093,10 @@ def main():
     )
     group.add_argument("--worker", type=Path)
     group.add_argument("--reconcile", type=Path)
-    group.add_argument("--archive-worktree", type=Path)
     parser.add_argument(
         "--retry",
         metavar="REPO#ISSUE",
-        help="archive a reconciled failed run and prioritize one retry; queue must be idle",
+        help="resume a reconciled failed run ahead of other work; queue must be idle",
     )
     parser.add_argument(
         "--budget-report",
@@ -2467,7 +2135,6 @@ def main():
         if (
             args.worker
             or args.reconcile
-            or args.archive_worktree
             or args.retry
             or args.status
             or args.budget_report
@@ -2485,7 +2152,6 @@ def main():
         if (
             args.worker
             or args.reconcile
-            or args.archive_worktree
             or args.retry
             or args.budget_report
             or args.proof
@@ -2495,14 +2161,7 @@ def main():
         print(queue_status(read_json(args.config)))
         return 0
     if args.budget_report:
-        if (
-            args.worker
-            or args.reconcile
-            or args.archive_worktree
-            or args.retry
-            or args.proof
-            or args.only_issue
-        ):
+        if args.worker or args.reconcile or args.retry or args.proof or args.only_issue:
             parser.error("--budget-report requires supervisor configuration only")
         print(budget_report(Path(read_json(args.config)["state_dir"])))
         return 0
@@ -2510,7 +2169,6 @@ def main():
         if (
             args.worker
             or args.reconcile
-            or args.archive_worktree
             or args.retry
             or args.clear_halt
             or args.only_issue
@@ -2522,7 +2180,6 @@ def main():
         if (
             args.worker
             or args.reconcile
-            or args.archive_worktree
             or args.retry
             or args.stop
             or args.status
@@ -2538,27 +2195,19 @@ def main():
             args.config, clear_halt=args.clear_halt, only_issue=args.only_issue
         )
     if args.retry:
-        if (
-            args.worker
-            or args.reconcile
-            or args.archive_worktree
-            or args.clear_halt
-            or args.only_issue
-        ):
+        if args.worker or args.reconcile or args.clear_halt or args.only_issue:
             parser.error(
                 "--retry requires supervisor configuration without --clear-halt"
             )
         return retry_issue(args.config, args.retry)
-    directory = args.worker or args.reconcile or args.archive_worktree
+    directory = args.worker or args.reconcile
     if directory:
         if args.clear_halt or args.only_issue:
             parser.error(
-                "--worker/--reconcile/--archive-worktree cannot be combined with supervisor options"
+                "--worker/--reconcile cannot be combined with supervisor options"
             )
         with (directory / "worker.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if args.archive_worktree:
-                return archive_issue_worktree(directory)
             return worker(directory) if args.worker else recover(directory)
     return supervise(args.config, clear_halt=args.clear_halt)
 

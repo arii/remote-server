@@ -244,7 +244,7 @@ def gated_submit(original, state, *, root, gh, model_factory, diff_fn=None):
                 # review call needs its own scope: reusing the settled run
                 # refuses every request ("Pipeline stopped") and fails the
                 # review without looking at the diff (#1786, #1828).
-                with twt_receipts.run(f"slop-{state.get('pr_url', 'review')}"):
+                with twt_receipts.run(f"{twt_receipts.current.get().run_id}-slop"):
                     result = review_diff(
                         diff_getter(worktree_root), skill, model_fn, ledger_fn
                     )

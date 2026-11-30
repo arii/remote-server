@@ -115,7 +115,7 @@ def _option(argv, *names):
     return None, rest
 
 
-def main(argv=None):
+def main(argv=None, *, task_id=None, attempt_id=None, prior_trace_ids=()):
     """Subcommands: run-pipeline | eval-pipeline. Returns exit code."""
     args = list(argv if argv is not None else sys.argv[1:])
     if not args:
@@ -173,6 +173,9 @@ def main(argv=None):
         submit_pr=submit,
         answers=answers,
         keep_worktree=keep,
+        task_id=task_id,
+        thread_id=attempt_id,
+        prior_trace_ids=prior_trace_ids,
     )
     result = pipe.run()
     print(json_dumps(result))

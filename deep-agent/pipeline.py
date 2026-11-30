@@ -12,6 +12,7 @@ Stdlib-only at import; langgraph loads lazily inside the graph
 modules. All model/tool seams are injectable for deterministic evals.
 """
 
+import hashlib
 import json
 import math
 import os
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 from uuid import uuid4
 
 from backend import ledger as history_ledger
@@ -316,14 +318,10 @@ class SpecEvidenceError(RuntimeError):
     """The validated spec could not be saved as immutable run evidence."""
 
 
-def spec_evidence_path(thread_id):
-    """spec-validated.md beside S5_BUDGET_STATE (the run evidence directory).
-
-    Without a configured run directory the state dir is shared across runs,
-    so the thread id keeps each run's artifact distinct.
-    """
+def spec_evidence_path(thread_id, *, per_attempt=False):
+    """Attempt-keyed spec evidence, or spec-validated.md in a single-run directory."""
     configured = os.environ.get("S5_BUDGET_STATE")
-    if configured:
+    if configured and not per_attempt:
         return os.path.join(os.path.dirname(os.path.abspath(configured)), SPEC_EVIDENCE)
     from backend.shared import ledger
 
@@ -955,6 +953,8 @@ class Pipeline:
         cli_fallback=None,
         require_claim=None,
         require_receipts=None,
+        task_id=None,
+        prior_trace_ids=(),
     ):
         self.repo = os.path.abspath(repo)
         self.intent = intent
@@ -984,6 +984,12 @@ class Pipeline:
         self.current_model_tier = self.start_model_tier
         self.escalations_used = 0
         self.thread_id = thread_id or f"pipeline-{uuid4().hex}"
+        self.task_id = task_id
+        self.prior_trace_ids = set(prior_trace_ids)
+        self.checkpoint = {}
+        if task_id:
+            self.checkpoint_path = Path(ledger.state_dir()) / "pipeline-checkpoint.json"
+            self.issue_hash = hashlib.sha256(intent.encode()).hexdigest()
         self.verification_commands = list(verification_commands or [])
         self.verification_evidence = []
         self._test_checks = {}
@@ -1021,6 +1027,66 @@ class Pipeline:
     def _repo_slug(self):
         """owner/name for the checkout, '' when unknown (default verify policy)."""
         return s5tools.repo_for_checkout(self.repo)
+
+    def _checkpoint_inputs(self):
+        def git(root, *args):
+            return subprocess.check_output(["git", "-C", root, *args])
+
+        branch = f"branch refs/heads/agent/issue-{self.issue_id}".encode()
+        listing = git(self.repo, "worktree", "list", "--porcelain", "-z")
+        worktree = next(
+            (
+                os.fsdecode(record.split(b"\0", 1)[0].removeprefix(b"worktree "))
+                for record in listing.split(b"\0\0")
+                if branch in record.split(b"\0")
+            ),
+            "",
+        )
+        root = worktree or self.repo
+        changes = hashlib.sha256()
+        if worktree:
+            changes.update(git(root, "diff", "--binary", "HEAD", "--"))
+            untracked = git(root, "ls-files", "--others", "--exclude-standard", "-z")
+            changes.update(untracked)
+            for name in filter(None, untracked.split(b"\0")):
+                path = Path(root) / os.fsdecode(name)
+                if path.is_symlink():
+                    changes.update(
+                        hashlib.sha256(os.fsencode(os.readlink(path))).digest()
+                    )
+                else:
+                    with path.open("rb") as handle:
+                        changes.update(hashlib.file_digest(handle, "sha256").digest())
+        return {
+            "task_id": self.task_id,
+            "issue_hash": self.issue_hash,
+            "worktree": worktree,
+            "head": git(root, "rev-parse", "HEAD").decode().strip(),
+            "diff_hash": changes.hexdigest(),
+        }
+
+    def _load_checkpoint(self):
+        if not self.task_id or not self.checkpoint_path.exists():
+            return
+        saved = json.loads(self.checkpoint_path.read_text())
+        if saved["inputs"] == self._checkpoint_inputs():
+            self.checkpoint = saved
+            self.verification_evidence = saved["verification_evidence"]
+            self._test_checks = {
+                tuple(argv): passed for argv, passed in saved["test_checks"]
+            }
+
+    def _save_checkpoint(self, **progress):
+        if not self.task_id:
+            return
+        self.checkpoint.update(
+            **progress,
+            inputs=self._checkpoint_inputs(),
+            budget=self.budget,
+            verification_evidence=self.verification_evidence,
+            test_checks=list(self._test_checks.items()),
+        )
+        write_budget(self.checkpoint_path, self.checkpoint)
 
     def log(self, stage, message):
         self.events.append({"stage": stage, "message": message})
@@ -1292,7 +1358,7 @@ class Pipeline:
 
         def provision_with_spec():
             root, error = provision()
-            if not error and not worktree_root:
+            if not error and (not worktree_root or self.task_id):
                 issue_generator.write_spec(os.path.join(root, spec_path), brief)
             return root, error
 
@@ -1710,13 +1776,23 @@ class Pipeline:
         return ("strong" if self.start_model_tier == "strong" else tier), used
 
     def _run(self, started):
-        ok, reason = self.stage_init()
-        if not ok:
-            self.log("init", f"BLOCKED: {reason}")
-            return self._result(BLOCKED, "", reason, 0, started)
-        self.log("init", "td init ready")
+        self._load_checkpoint()
+        if not self.checkpoint:
+            ok, reason = self.stage_init()
+            if not ok:
+                self.log("init", f"BLOCKED: {reason}")
+                return self._result(BLOCKED, "", reason, 0, started)
+            self.log("init", "td init ready")
+            self._save_checkpoint(stage="init")
+        else:
+            self.log("init", "resumed")
 
-        ok, _spec_state, spec = self.stage_spec()
+        spec = self.checkpoint.get("spec")
+        if spec:
+            ok, _spec_state = True, {}
+            self.log("spec", "resumed")
+        else:
+            ok, _spec_state, spec = self.stage_spec()
         if not ok:
             errors = (
                 _spec_state.get("errors")
@@ -1734,19 +1810,21 @@ class Pipeline:
             return self._result(BLOCKED, "", "spec stage returned no text", 0, started)
         self.log("spec", f"validated ({len(spec)} chars)")
         try:
-            save_validated_spec(spec_evidence_path(self.thread_id), spec)
+            path = spec_evidence_path(self.thread_id, per_attempt=bool(self.task_id))
+            save_validated_spec(path, spec)
         except SpecEvidenceError as exc:
             reason = f"pipeline error: {exc}. Fix the run evidence directory and retry."
             self.log("spec", f"BLOCKED: {reason}")
             return self._result(BLOCKED, "", reason, 0, started)
 
-        worktree = ""
+        if not self.checkpoint.get("spec"):
+            self._save_checkpoint(stage="spec", spec=spec)
+
+        worktree = self.checkpoint.get("inputs", {}).get("worktree", "")
+        completed = self.checkpoint.get("stage")
         audit_cycles = 0
         repair_cycles = 0
-        # One refactor away from a NameError: the first loop pass
-        # reads `detail` only when audit_cycles is nonzero, so it
-        # survived uninitialized — initialize it outright. (#1136)
-        detail = ""
+        detail = self.checkpoint.get("repair_notes", "")
 
         subs = None
         if over_budget(spec, self.spec_path):
@@ -1775,12 +1853,16 @@ class Pipeline:
                     "acceptance": acceptance_items(spec) or [brief_title(spec)],
                 }
             ]
-        self.budget = new_budget(subs)
+        self.budget = self.checkpoint.get("budget") or new_budget(subs)
         self._save_budget()
         split = len(subs) > 1
-        if split:
+        approved = completed in ("audit", "submit")
+        precoded = completed == "code"
+        if split and not (precoded or approved):
             self.log("split", f"{len(subs)} sub-briefs")
             for sub, record in zip(subs, self.budget["sub_briefs"]):
+                if record["status"] == "done":
+                    continue
                 self._await_if_paused()
                 if self.budget["parent"]["calls_used"] >= MAX_CALLS_PER_PARENT:
                     self.stage_exhausted = True
@@ -1833,12 +1915,15 @@ class Pipeline:
                     )
                 self._mark(record, "done", "run_check passed; pre-audit passed")
                 self.log("code", f"part {record['id']} done worktree={worktree}")
+                self._save_checkpoint()
             # The auditor reads the spec file: restore the whole brief.
             import issue_generator
 
             issue_generator.write_spec(os.path.join(worktree, self.spec_path), spec)
-        precoded = split
-        while True:
+            precoded = not detail
+            if precoded:
+                self._save_checkpoint(stage="code")
+        while not approved:
             self._await_if_paused()
             if precoded:
                 precoded = False
@@ -1858,7 +1943,7 @@ class Pipeline:
                 ok, _code_state, worktree = self.stage_code(
                     spec,
                     worktree_root=worktree or None,
-                    repair_notes=detail if repair_cycles else "",
+                    repair_notes=detail,
                 )
                 self._end_stage(None if split else record)
                 if not ok:
@@ -1894,6 +1979,8 @@ class Pipeline:
                 if not pre_ok:
                     repair_cycles += 1
                     self.log("pre_audit", f"FAILED ({failure_class}): {reason[:200]}")
+                    detail = f"Pre-audit {failure_class} failure:\n{reason}"
+                    self._save_checkpoint(stage="spec", repair_notes=detail)
                     if repair_cycles >= self.max_repair_cycles:
                         return self._result(
                             CHANGES_REQUESTED,
@@ -1906,8 +1993,8 @@ class Pipeline:
                     self.current_model_tier, self.escalations_used = self._next_tier(
                         repair_cycles + 1, failure_class
                     )
-                    detail = f"Pre-audit {failure_class} failure:\n{reason}"
                     continue
+                self._save_checkpoint(stage="code", repair_notes="")
 
             status, _audit_state, detail = self.stage_audit(worktree)
             if status == APPROVED:
@@ -1917,6 +2004,7 @@ class Pipeline:
                         self._mark(record, "done", "audit approved")
                 self.budget["parent"]["verified"] = True
                 self._save_budget()
+                self._save_checkpoint(stage="audit", repair_notes="")
                 break
             self.log("audit", f"{status}: {detail[:200]}")
             if status == BLOCKED:
@@ -1928,6 +2016,7 @@ class Pipeline:
                     started,
                     repair_cycles=repair_cycles,
                 )
+            self._save_checkpoint(stage="spec", repair_notes=detail)
             audit_cycles += 1
             repair_cycles += 1
             if (
@@ -1958,8 +2047,11 @@ class Pipeline:
                     started,
                 )
 
-        submit_url = ""
-        if self.submit_pr:
+        submit_url = self.checkpoint.get("submit_url", "")
+        if completed == "submit":
+            self._opened_pr_url = submit_url
+            self.log("submit", "resumed")
+        elif self.submit_pr:
             title = (self.intent[:70] + "...") if len(self.intent) > 70 else self.intent
             ok, submit_url = self.stage_submit(worktree, title, spec[:500])
             self.log("submit", submit_url if ok else f"FAILED: {submit_url}")
@@ -1988,6 +2080,8 @@ class Pipeline:
                         started,
                         submit_url="",
                     )
+            if ok:
+                self._save_checkpoint(stage="submit", submit_url=submit_url)
         ok = False
         if self.keep_worktree:
             self.log("cleanup", "retained")
@@ -2014,7 +2108,9 @@ class Pipeline:
                 missing_receipts.append("PR URL")
 
             receipts = twt_receipts.current.get()
-            trace_ids = receipts.ids if receipts is not None else set()
+            trace_ids = self.prior_trace_ids | (
+                receipts.ids if receipts is not None else set()
+            )
             if receipts is not None and not receipts.error:
                 spend = runs.total_metered_spend(ledger.LEDGER)
                 cost_usd = spend.get("spent", 0.0)
