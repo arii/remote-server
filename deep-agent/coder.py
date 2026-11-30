@@ -353,32 +353,6 @@ def marked_plan_files(plan):
     return files_named(*re.findall(r"\[files:\s*([^\]]+)\]", plan, re.I))
 
 
-def first_edit_targets(worktree, plan, *, exclude=()):
-    """Use the plan's file list, not incidental paths in its prose.
-
-    Design specs (docs/specs/**) are written by the spec stage, never by
-    the coder: listing them as edit targets duplicates the spec and burns
-    calls, so they are filtered here.
-    """
-    paths = marked_plan_files(plan)
-    targets = {}
-    for path in paths:
-        path = os.path.normpath(path)
-        if path in exclude:
-            continue
-        if path == "docs/specs" or path.startswith("docs/specs/"):
-            continue
-        try:
-            target = assert_inside(worktree, path)
-        except ValueError:
-            continue
-        if os.path.isfile(target):
-            targets[path] = True
-        elif not os.path.lexists(target) and os.path.isdir(os.path.dirname(target)):
-            targets[path] = False
-    return targets
-
-
 def plan_path_hints(worktree, brief):
     """Show paths that actually exist, without sending a repository-wide listing."""
     subject = brief.split("### Grounded Code Context (RAG):", 1)[0]
@@ -490,7 +464,9 @@ def _default_plan_fn(brief, worktree_root, context):
     prompt = (
         "Propose an implementation plan for this brief. "
         "Reply with a numbered step list, one step per line, each "
-        "naming its files like [files: path1, path2]. "
+        "naming edit targets like [files: path1, path2]. "
+        "Put files used only for verification in [verify_only: path1, path2], "
+        "not in [files: ...]. Stay within Allowed Files for edits. "
         "Keep it to the brief; no questions."
         f"\n\n{verification_guidance(context.get('repo') or None)}"
         f"{skills_block}"
@@ -652,6 +628,17 @@ def _spec_command_targets_exist(worktree, argv):
         rest = tupled[3:] if tupled[:1] == ("python3",) else tupled[1:]
         targets = [arg.split("::")[0] for arg in rest if not arg.startswith("-")]
         return all(exists_file(target) for target in targets)
+    if tupled[: len(FRONTEND_VITEST_PREFIX)] == FRONTEND_VITEST_PREFIX:
+        return all(
+            exists_file(f"frontend/{path}")
+            for path in tupled[len(FRONTEND_VITEST_PREFIX) :]
+        )
+    if tupled[:3] == ("pnpm", "exec", "vitest"):
+        return all(
+            exists_file(path)
+            for path in tupled[3:]
+            if re.search(r"\.(test|spec)\.[cm]?[jt]sx?$", path)
+        )
     if (
         len(tupled) == 2
         and tupled[0] == "python3"
@@ -1547,6 +1534,7 @@ class WriteTracker(set):
         super().__init__()
         self.brief = brief
         self.planned_files = set()
+        self.verify_only = set()
         self.mutations = 0
         self.check_generation = 0
         self.checks = {}
@@ -1596,7 +1584,7 @@ class WriteTracker(set):
     def verification_targets(self, worktree, repo):
         commands = set(_brief_verification_commands(worktree, self.brief or "", repo))
         uncovered = []
-        for path in sorted(self | self.planned_files):
+        for path in sorted(self | self.planned_files | self.verify_only):
             targets = targeted_checks(worktree, [path], repo, brief=self.brief)
             if not targets and not _deleted_in_worktree(worktree, path):
                 uncovered.append(path)
@@ -1604,7 +1592,9 @@ class WriteTracker(set):
         return commands, uncovered
 
 
-def worktree_file_middleware(worktree, written_files, read_cache=None, *, repo=None):
+def worktree_file_middleware(
+    worktree, written_files, read_cache=None, *, repo=None, edit_scope=None
+):
     from deepagents.backends.utils import EMPTY_CONTENT_WARNING
     from langchain.agents.middleware import wrap_tool_call
     from langchain_core.messages import ToolMessage
@@ -1677,6 +1667,17 @@ def worktree_file_middleware(worktree, written_files, read_cache=None, *, repo=N
                 args["output_mode"] = "content"
             name = call["name"]
             path = args.get("file_path") or args.get("path")
+            if (
+                edit_scope is not None
+                and name in MUTATING_TOOLS
+                and path not in edit_scope
+            ):
+                return ToolMessage(
+                    content=f"Path is not a planned edit: {path}",
+                    tool_call_id=call["id"],
+                    name=name,
+                    status="error",
+                )
             if path and name in EXISTING_FILE_EDITS | {"read_file"}:
                 version = file_version(path)
                 if name == "read_file":
@@ -2530,7 +2531,11 @@ def build_agent(
         model_router.disable_general_purpose(spec)
 
     backend = build_filesystem_backend(worktree)
-    middleware = [worktree_file_middleware(worktree, written_files, repo=repo)]
+    middleware = [
+        worktree_file_middleware(
+            worktree, written_files, repo=repo, edit_scope=first_edit
+        )
+    ]
     middleware.insert(
         0,
         FilesystemMiddleware(
@@ -2549,7 +2554,11 @@ def build_agent(
         ),
     )
     if written_files is not None and not correction:
-        middleware.append(implementation_tool_middleware(written_files, first_edit))
+        middleware.append(
+            implementation_tool_middleware(
+                written_files, first_edit if not repair else None
+            )
+        )
     middleware.insert(
         0,
         coder_tool_middleware(
@@ -2592,7 +2601,15 @@ def build_agent(
             checkpointer=checkpointer,
             middleware=middleware,
         )
-    planned_files = set(planned_files) | set(first_edit or ())
+    planned_files = (
+        set(planned_files)
+        | set(first_edit or ())
+        | (
+            written_files.verify_only
+            if isinstance(written_files, WriteTracker)
+            else set()
+        )
+    )
     if tools is None:
         default_tools = [
             build_check_tool(worktree, written_files, repo, planned_files=planned_files)
@@ -3010,6 +3027,7 @@ def run_coder(
     call_budget=None,
     meter=None,
     first_edit=None,
+    verify_only=(),
     cli_fallback=None,
     issue=None,
     run_id=None,
@@ -3056,6 +3074,7 @@ def run_coder(
         repo=repo,
         meter=meter,
         first_edit=first_edit,
+        verify_only=verify_only,
     )
     issue_ref = re.search(r"#\d+\b", issue or brief)
     if issue_ref:
@@ -3320,6 +3339,7 @@ def _run_coder_attempt(
     call_cap=None,
     meter=None,
     first_edit=None,
+    verify_only=(),
     prior_tracker=None,
     issue_ref="",
     verify_stalls=False,
@@ -3356,6 +3376,7 @@ def _run_coder_attempt(
     if getattr(written_files, "brief", None) is None:
         written_files.brief = brief
     written_files.planned_files.update(first_edit or ())
+    written_files.verify_only.update(verify_only)
     written_files.update(prior_files)
 
     def verified_completion(reason):
@@ -3424,7 +3445,7 @@ def _run_coder_attempt(
         )
 
     try:
-        if first_edit is not None and not prior_files:
+        if first_edit is not None and not prior_files and not repair:
             if not first_edit:
                 raise CoderBudgetExceeded(
                     "BLOCKED: the approved plan names no usable implementation files"

@@ -17,6 +17,7 @@ import json
 import math
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -62,6 +63,55 @@ SPLIT_CONTEXT_LINES = 20
 
 AGENT_PAUSED = "PAUSED_BY_USER"
 PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
+
+
+def planned_scope(root, plan, allowed, spec_path):
+    edits = {}
+    verify_only = set()
+    for role, raw_paths in re.findall(
+        r"\[(files|verify_only):\s*([^\]]+)\]", plan, re.I
+    ):
+        for raw in raw_paths.split(","):
+            path = os.path.normpath(raw.strip().strip("`"))
+            if os.path.isabs(path) or path in (".", ".."):
+                raise RuntimeError(f"BLOCKED: invalid planned path {raw.strip()!r}")
+            try:
+                target = Path(s5tools.active_checkout_path(root, path))
+            except ValueError as exc:
+                raise RuntimeError(
+                    f"BLOCKED: invalid planned path {path}: {exc}"
+                ) from exc
+            if role.lower() == "verify_only":
+                if not target.is_file():
+                    raise RuntimeError(
+                        f"BLOCKED: missing planned verification file: {path}"
+                    )
+                verify_only.add(path)
+            else:
+                if (
+                    path == spec_path
+                    or path.startswith("docs/specs/")
+                    or (allowed and path not in allowed)
+                ):
+                    raise RuntimeError(
+                        f"BLOCKED: planned edit outside Allowed Files: {path}"
+                    )
+                exists = target.is_file()
+                if not exists and not (
+                    allowed.get(path)
+                    and not os.path.lexists(target)
+                    and target.parent.is_dir()
+                ):
+                    raise RuntimeError(f"BLOCKED: missing planned edit file: {path}")
+                edits[path] = exists
+    if not edits:
+        raise RuntimeError("BLOCKED: plan has no edit files")
+    if verify_only.intersection(edits):
+        raise RuntimeError(
+            "BLOCKED: files cannot be both edit and verify_only: "
+            + ", ".join(sorted(verify_only.intersection(edits)))
+        )
+    return edits, verify_only
 
 
 def _count_run_rows(thread_id: str, trace_ids: set[str]):
@@ -1175,9 +1225,14 @@ class Pipeline:
         import issue_generator
 
         spec_path = self.spec_path
-        spec_allowed = issue_generator.explicit_allowed_paths(brief)
+        allowed = {
+            os.path.normpath(path): create
+            for path, create in issue_generator.allowed_file_entries(brief).items()
+        }
+        scopes = {}
 
         def implement(task, plan, root, errors):
+            edit_files, verify_only = scopes[plan]
             prompt = (
                 f"{task}\n\nPlan:\n{plan}\n\n"
                 f"Repair notes:\n{repair_notes}\n\nErrors:\n{errors}"
@@ -1185,22 +1240,11 @@ class Pipeline:
             kwargs = {}
             if getattr(self, "current_model_tier", None):
                 kwargs["model_tier"] = self.current_model_tier
+            kwargs["first_edit"] = edit_files
+            kwargs["verify_only"] = verify_only
             if errors or repair_notes:
                 kwargs["repair"] = True
-                kwargs["repair_files"] = [
-                    path
-                    for path in dict.fromkeys(
-                        [
-                            *coder.files_named(plan),
-                            *spec_allowed,
-                        ]
-                    )
-                    if os.path.normpath(path) != os.path.normpath(spec_path)
-                ]
-            else:
-                kwargs["first_edit"] = coder.first_edit_targets(
-                    root, plan, exclude=(spec_path,)
-                )
+                kwargs["repair_files"] = tuple(edit_files)
             meter = {}
             try:
                 result = coder.run_coder(
@@ -1298,7 +1342,7 @@ class Pipeline:
             planner = self.plan_fn or coder._default_plan_fn
             result = dict(planner(task, root, context))
             if not coder.marked_plan_files(result.get("plan", "")):
-                paths = ", ".join(path for path in spec_allowed if path != spec_path)
+                paths = ", ".join(path for path in allowed if path != spec_path)
                 retry = (
                     "The previous reply did not name files in [files: ...] markers. "
                     "Return numbered implementation steps with [files: path1, path2] "
@@ -1311,14 +1355,27 @@ class Pipeline:
                     raise coder.CoderBudgetExceeded(
                         "BLOCKED: coder plan still has no [files: ...] markers after one retry"
                     )
-            result["allowed_files"] = list(
-                dict.fromkeys(
-                    [
-                        *result.get("allowed_files", []),
-                        *spec_allowed,
-                    ]
-                )
+            plan_text = result["plan"]
+            edit_files, verify_only = scopes[plan_text] = planned_scope(
+                root, plan_text, allowed, spec_path
             )
+            commands = list(result.get("verification_commands", ()))
+            commands.extend(
+                coder.targeted_checks(root, verify_only, self._repo_slug(), brief=brief)
+            )
+            for argv in (
+                *(
+                    shlex.split(cmd)
+                    for cmd in (*commands, *coder.extract_verification_commands(brief))
+                ),
+                *self.verification_commands,
+            ):
+                if not coder._spec_command_targets_exist(root, argv):
+                    raise RuntimeError(
+                        f"BLOCKED: missing planned test path: {shlex.join(argv)}"
+                    )
+            result["verification_commands"] = list(dict.fromkeys(commands))
+            result["allowed_files"] = list(edit_files)
             return result
 
         context = dict(self.answers)
