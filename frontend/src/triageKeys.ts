@@ -6,7 +6,7 @@ export const TRIAGE_HINT = 'j/k move · Enter opens';
 // Selection-index reducer: move the keyboard cursor one step, clamped to
 // the list. A null cursor means "nowhere yet": j lands on the first row,
 // k on the last.
-export function moveSelection(
+function moveSelection(
   cursor: number | null,
   dir: 1 | -1,
   count: number,
@@ -37,7 +37,7 @@ export function isEditableFocus(el: Focusable | null | undefined): boolean {
 
 // True when Enter already has a native target (button, link, summary):
 // native activation wins and the triage cursor stays out of the way.
-export function isActivationFocus(el: Focusable | null | undefined): boolean {
+function isActivationFocus(el: Focusable | null | undefined): boolean {
   if (isEditableFocus(el)) return true;
   const tag = ((el && el.tagName) || '').toUpperCase();
   return tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY';
@@ -58,12 +58,12 @@ export interface TriageKeysOptions {
   rowTestId?: (index: number) => string;
 }
 
-export type TriageAction = 'open' | 'defer' | 'agent';
+type TriageAction = 'open' | 'defer' | 'agent';
 
 // Letter-key triage (#962): o opens like Enter, D defers like d,
 // c asks the agent. Pure so the matrix stays unit-tested; the hook
 // below only adds focus guards and cursor bounds.
-export function resolveTriageKey(
+function resolveTriageKey(
   key: string,
   wired: { defer: boolean; agent: boolean },
 ): TriageAction | null {
