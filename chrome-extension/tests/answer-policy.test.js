@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { fencePageText, getPrompt } from "../extension/lib/prompts.js";
-import { autofillCloudNotice, backendLabel } from "../extension/lib/panel-state.js";
+import { autofillCloudNotice, promptRunCloudNotice, backendLabel } from "../extension/lib/panel-state.js";
 import { pageFactLines, checkGrounding, isCommitmentQuery, isConsentField, isUserConfirmed, makeSuggestion, supportedSentences } from "../extension/lib/answer-policy.js";
 
 const FACTS = ["Employer: Acme Robotics", "Role: Software engineer working on robot perception code", "Bio: Builds computer vision tools in Python"];
@@ -130,6 +130,10 @@ describe("cloud consent and route text", () => {
     expect(t).toMatch(/900 of up to 2500 characters/);
     expect(t).toMatch(/vault facts/);
     expect(t).toMatch(/leave this device/);
+  });
+  it("Run Test Prompt asks first when cloud is configured and says the typed prompt leaves", () => {
+    expect(promptRunCloudNotice(null, { cloudConfigured: false })).toBeNull();
+    expect(promptRunCloudNotice({ languageModel: "unavailable" }, { cloudConfigured: true })).toMatch(/prompt you typed.*leave this device/);
   });
   it("never says on-device unless known", () => {
     expect(backendLabel({ isHybrid: true, lastBackend: null })).toMatch(/not reported/);
