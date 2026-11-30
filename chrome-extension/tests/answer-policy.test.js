@@ -175,7 +175,7 @@ describe("who a claim is about", () => {
   it("known counterexample: an invented or page-only award stays dropped when most other words come from the bio", () => {
     const awardPage = pageFactLines({ rawTextExcerpt: "The Foundation won a Nobel Prize for its computer vision tools and its open source work." });
     const lines = [vault[1], vault[0], ...awardPage];
-    for (const s of ["I won a Nobel Prize for my computer vision tools.", "I received the Turing Award for my computer vision tools."]) {
+    for (const s of ["I won a Nobel Prize for my computer vision tools.", "I received the Turing Award for my computer vision tools.", "We won the Turing Award for our computer vision tools."]) {
       expect(supportedSentences(s, lines, { pageLines: awardPage }).kept).toEqual([]);
     }
   });
