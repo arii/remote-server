@@ -40,6 +40,7 @@ MAX_OUT = 4000
 # NOTE: no ("npx", "tsc") — it fetches the `tsc` squat placeholder,
 # not TypeScript, so it stays rejected (see #517 for the twin fix).
 CHECK_PREFIXES = (
+    ("parse_config",),
     ("python3", "-m", "pytest"),
     ("pytest",),
     ("pnpm", "exec", "vitest"),
@@ -288,6 +289,12 @@ def _pytest_args_safe(args):
 
 
 def _check_args_safe(prefix, args):
+    if prefix == ("parse_config",):
+        return (
+            len(args) == 1
+            and _safe_positional(args[0])
+            and args[0].endswith((".yml", ".yaml", ".json"))
+        )
     if prefix[0] == "git":
         return _git_args_safe(prefix[1], list(args))
     if prefix in (("pytest",), ("python3", "-m", "pytest")):
@@ -421,6 +428,25 @@ def exec_argv(argv):
     program. Verification commands (pytest, go, npm) run checkout code by
     design; the git inspect commands must stay read-only."""
     argv = list(argv)
+    if argv[:1] == ["parse_config"]:
+        return [
+            sys.executable,
+            "-I",
+            "-c",
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "path = Path(sys.argv[1]).resolve(strict=True)\n"
+            "if not path.is_relative_to(Path.cwd()):\n"
+            "    sys.exit('config path escapes the worktree')\n"
+            "with path.open(encoding='utf-8') as source:\n"
+            "    if path.suffix == '.json':\n"
+            "        json.load(source)\n"
+            "    else:\n"
+            "        import yaml\n"
+            "        yaml.safe_load(source)\n"
+            "print(f'Parsed {sys.argv[1]}')",
+            argv[1],
+        ]
     if argv[:1] != ["git"] or len(argv) < 2:
         return argv
     head = [

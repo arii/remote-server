@@ -684,15 +684,9 @@ def _brief_verification_commands(worktree, brief, repo):
     return valid
 
 
-# Suffixes and basenames that can never have unit tests (issue #1827).
-# Edits confined to these map to the whitespace/sanity check the
-# run_check grammar allows; semantic validation stays with CI, which
-# must pass before any merge.
+CONFIG_CHECK_SUFFIXES = frozenset({".yml", ".yaml", ".json"})
 STATIC_CHECK_SUFFIXES = frozenset(
     {
-        ".yml",
-        ".yaml",
-        ".json",
         ".toml",
         ".ini",
         ".cfg",
@@ -819,11 +813,10 @@ def targeted_checks(worktree, files, repo, brief=None):
                         if imports.search(source):
                             tests.add(relative)
         else:
-            # Static-only files (config, docs, data) can never have unit
-            # tests: map the whitespace/sanity check the run_check grammar
-            # allows instead of leaving the file uncovered (uncovered files
-            # hard-block salvage). Semantic validation stays with CI.
-            if path.suffix in STATIC_CHECK_SUFFIXES or path.name in STATIC_CHECK_NAMES:
+            if (
+                path.suffix in (STATIC_CHECK_SUFFIXES | CONFIG_CHECK_SUFFIXES)
+                or path.name in STATIC_CHECK_NAMES
+            ):
                 static.add(path)
 
     for path in sorted(tests):
@@ -856,7 +849,12 @@ def targeted_checks(worktree, files, repo, brief=None):
     for path in sorted(static):
         if not existing(path):
             continue
-        cmd = f"git diff --check -- {path.as_posix()}"
+        prefix = (
+            ("parse_config",)
+            if path.suffix in CONFIG_CHECK_SUFFIXES
+            else ("git", "diff", "--check", "--")
+        )
+        cmd = shlex.join((*prefix, path.as_posix()))
         if check_allowed(shlex.split(cmd), repo) and cmd not in commands:
             commands.append(cmd)
     return commands[:8]

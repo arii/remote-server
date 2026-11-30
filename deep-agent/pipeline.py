@@ -1549,6 +1549,7 @@ class Pipeline:
         if self.pre_audit_fn is not None:
             return self.pre_audit_fn(worktree_root)
         import ast
+        from coder import CONFIG_CHECK_SUFFIXES
 
         # 1. AST syntax validation on modified .py files
         try:
@@ -1586,10 +1587,16 @@ class Pipeline:
                         return False, "mechanical", err_msg
 
         # 2. Deterministic verification commands
-        for argv in self.verification_commands:
+        config_checks = [
+            ("parse_config", path)
+            for path in changed_files
+            if Path(path).suffix in CONFIG_CHECK_SUFFIXES
+            and Path(worktree_root, path).is_file()
+        ]
+        for argv in [*config_checks, *self.verification_commands]:
             try:
                 proc = subprocess.run(
-                    list(argv),
+                    s5tools.exec_argv(argv),
                     capture_output=True,
                     text=True,
                     timeout=120,
@@ -1601,7 +1608,9 @@ class Pipeline:
                 if proc.returncode != 0:
                     output = ((proc.stderr or "") + (proc.stdout or ""))[-2000:]
                     cmd_str = " ".join(argv)
-                    f_class = "test_failure"
+                    f_class = (
+                        "mechanical" if argv[0] == "parse_config" else "test_failure"
+                    )
                     if "SyntaxError" in output or "IndentationError" in output:
                         f_class = "mechanical"
                     return (
