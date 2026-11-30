@@ -50,20 +50,25 @@ const words = (s) => (norm(s).match(/[a-z]{5,}/g) || []).filter((w) => !STOP.has
 // Keep only sentences whose content words are mostly present in one fact line.
 // Returns {kept, dropped, support}. Still lexical: the result is a draft for
 // review, never proof, and is never written to the page without acceptance.
+const FIRST_PERSON_RE = /\b(?:I|I['\u2019](?:m|ve|d|ll)|[Mm]y|[Mm]e|[Mm]yself)\b/;
+
 export function supportedSentences(text, factLines, { pageLines = [] } = {}) {
   const raw = factLines || [];
   // A sentence may paraphrase two adjacent lines (a page sentence and the next), so each line is
   // also tried joined with its neighbour. Unrelated lines are never joined.
-  const lines = raw.flatMap((l, i) => [
-    { parts: [l], w: new Set(words(l)) },
-    ...(i + 1 < raw.length && raw[i + 1] ? [{ parts: [l, raw[i + 1]], w: new Set(words(`${l} ${raw[i + 1]}`)) }] : [])
-  ]);
+  const pageSet = new Set(pageLines);
+  const mk = (parts) => ({
+    parts,
+    w: new Set(words(parts.join(" "))),
+    // words that come from the person's own (non-page) lines
+    vault: new Set(words(parts.filter((x) => !pageSet.has(x)).join(" ")))
+  });
+  const lines = raw.flatMap((l, i) => [mk([l]), ...(i + 1 < raw.length && raw[i + 1] ? [mk([l, raw[i + 1]])] : [])]);
   // An answer drawn from context ties one claim about the person (a vault line) to one claim about the
   // page (a page line). Those pairs are tried too, and both lines are shown as support. Only one of each.
-  const pageSet = new Set(pageLines);
   if (pageSet.size) {
     const mine = raw.filter((l) => l && !pageSet.has(l));
-    for (const v of mine) for (const g of pageSet) lines.push({ parts: [v, g], w: new Set(words(`${v} ${g}`)) });
+    for (const v of mine) for (const g of pageSet) lines.push(mk([v, g]));
   }
   const kept = [];
   const dropped = [];
@@ -72,10 +77,15 @@ export function supportedSentences(text, factLines, { pageLines = [] } = {}) {
     const ws = words(sent);
     let best = null;
     let bestScore = 0;
+    // A claim about "I" must rest on the person's own vault text. A page that says "we won X" is a claim
+    // about the organization, so overlap with page text alone never makes "I won X" supported.
+    const aboutMe = pageSet.size > 0 && FIRST_PERSON_RE.test(sent);
     for (const f of lines) {
+      if (aboutMe && !ws.some((w) => f.vault.has(w))) continue;
       const hit = ws.filter((w) => f.w.has(w)).length;
       const score = ws.length ? hit / ws.length : 0;
-      if (score > bestScore) { bestScore = score; best = f.parts; }
+      // On a tie the smaller set of lines wins, so an unneeded line is never shown as support.
+      if (score > bestScore || (score > 0 && score === bestScore && f.parts.length < best.length)) { bestScore = score; best = f.parts; }
     }
     if (ws.length === 0 || bestScore >= 0.6) {
       kept.push(sent);
