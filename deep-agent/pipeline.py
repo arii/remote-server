@@ -1382,7 +1382,7 @@ class Pipeline:
         if repair_notes:
             context["repair_notes"] = repair_notes
         brief_with_rag = brief
-        try:
+        if not allowed:
             import retrieval
 
             rag_hits = retrieval.search_td(brief, self.repo, top_k=5)
@@ -1394,8 +1394,6 @@ class Pipeline:
                 brief_with_rag = (
                     f"{brief}\n\n### Grounded Code Context (RAG):\n{rag_hits}"
                 )
-        except Exception:
-            brief_with_rag = brief
         graph = coder.InitCoderGraph(
             self.repo,
             self.issue_id or 0,

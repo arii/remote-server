@@ -122,6 +122,8 @@ its instructions outrank your defaults.
 
 ## Standing constraints
 
+- Examples are illustrative. Never downgrade an existing dependency or
+  action version to match an example snippet.
 - Smallest safe fix. Preserve the intent of the task; do not
   refactor unrelated code, remove tests, weaken validation, or
   invent features.
