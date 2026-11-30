@@ -1,8 +1,14 @@
-"""Exercise queue recovery through TwT HTTP requests and the receipt journal."""
+"""Queue budget guard: ceiling without phases, fail fast on gateway errors.
+
+The gateway price-ranks every eligible model under the per-call headroom
+ceiling; the queue sends no phase and performs no replays. Retries,
+cooldowns and provider failover live in the gateway, which already fans
+each request out. These tests pin the client side of that contract:
+one dispatch per model call, ceiling header set, no phase header,
+BudgetStop on cap/ceiling/STOP, fail-fast on gateway exhaustion.
+"""
 
 import asyncio
-import contextlib
-import io
 import json
 import tempfile
 import unittest
@@ -25,10 +31,6 @@ CATALOG = [
 ]
 ATTEMPTS = [
     {"provider": "google", "model": GEMMA, "reason": "Retry-After cooldown"},
-]
-TRANSPORT_ATTEMPTS = [
-    {"provider": "groq", "model": "qwen", "http_status": 429},
-    {"provider": "google", "model": GEMMA, "called": True, "reason": "timeout"},
 ]
 
 
@@ -58,11 +60,21 @@ class GatewayModel:
         )
 
 
+class DefaultGatewayModel(GatewayModel):
+    model_name = "route:default"
+
+
 class QueueModel(model_router._BoundedHistory, GatewayModel):
     pass
 
 
-class QueueCooldownTest(unittest.TestCase):
+class DefaultQueueModel(model_router._BoundedHistory, DefaultGatewayModel):
+    pass
+
+
+class QueueGuardTest(unittest.TestCase):
+    model_class = QueueModel
+
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.stop = root / "STOP"
@@ -78,11 +90,11 @@ class QueueCooldownTest(unittest.TestCase):
         self.enterContext(
             mock.patch.object(model_router, "_remote_spec", model_router._remote_spec)
         )
-        self.scope = twt_receipts.ReceiptRun("queue-cooldown", URL)
+        self.scope = twt_receipts.ReceiptRun("queue-guard", URL)
         token = twt_receipts.current.set(self.scope)
         self.addCleanup(twt_receipts.current.reset, token)
         self.dispatched = []
-        self.responses = [self.exhausted(ATTEMPTS), (200, {"choices": []})]
+        self.responses = [(200, {"choices": []})]
         self.spend_checks = []
         self.features = ["request_cost_ceiling", "queue_routing_phases"]
         self.sleep = self.enterContext(mock.patch.object(queue_runner.time, "sleep"))
@@ -119,19 +131,15 @@ class QueueCooldownTest(unittest.TestCase):
             }
         }
 
-    @classmethod
-    def free_replay_timeout(cls):
-        return cls.exhausted(
-            [
-                {
-                    "provider": "google",
-                    "model": GEMMA,
-                    "called": True,
-                    "reason": "timeout",
-                },
-            ],
-            f"google ({GEMMA}): timeout",
-        )
+    @staticmethod
+    def ceiling_refused():
+        return 502, {
+            "error": {
+                "type": "no_provider_available",
+                "message": "request cost ceiling: paid attempt cost cannot be bounded",
+                "attempts": [],
+            }
+        }
 
     def gateway(self, request):
         if request.url.path.endswith("/models"):
@@ -150,7 +158,7 @@ class QueueCooldownTest(unittest.TestCase):
         return httpx.Response(status, json=payload)
 
     def run_model(self):
-        model = QueueModel()
+        model = self.model_class()
         model.client = self.client
         return model._generate([])
 
@@ -159,231 +167,80 @@ class QueueCooldownTest(unittest.TestCase):
             transport=httpx.MockTransport(self.gateway),
             event_hooks={"request": [twt_receipts.acapture]},
         ) as client:
-            model = QueueModel()
+            model = self.model_class()
             model.client = client
             return await model._agenerate([])
 
-    def assert_attempts(self, free=2, paid=False):
-        traces = [trace for trace, *_ in self.dispatched]
+    def assert_single_dispatch(self, phase=None, cap="1", model="route:strong"):
+        self.assertEqual(len(self.dispatched), 1)
+        trace, dispatched_cap, dispatched_model, dispatched_phase = self.dispatched[0]
+        self.assertEqual(Decimal(dispatched_cap), Decimal(cap))
+        self.assertEqual(dispatched_model, model)
+        self.assertEqual(dispatched_phase, phase)
         self.assertEqual(
-            [(Decimal(cap), model, phase) for _, cap, model, phase in self.dispatched],
-            [(0, "route:strong", "free")] * free
-            + (
-                [
-                    (Decimal("0.8"), "route:strong", "google"),
-                    (Decimal("0.8"), "route:strong", "nebius"),
-                ]
-                if paid
-                else []
-            ),
-        )
-        self.assertEqual(len(set(traces)), free + (2 if paid else 0))
-        for n in range(1, len(traces)):
-            self.assertIn(set(traces[:n]), self.spend_checks)
-        self.assertEqual(
+            [trace],
             [
                 json.loads(line)["trace_id"]
                 for line in self.scope.path.read_text().splitlines()
             ],
-            traces,
         )
 
-    def test_cooldown_replays_only_the_failed_turn_at_zero_cost(self):
+    def test_dispatch_sends_ceiling_without_phase(self):
         self.run_model()
-        self.sleep.assert_called_once_with(60)
-        self.assert_attempts()
+        self.assert_single_dispatch()
+        self.sleep.assert_not_called()
 
-    def test_timeout_replays_at_zero_cost_after_transport_cooldown(self):
-        self.responses[0] = self.exhausted(TRANSPORT_ATTEMPTS)
+    def test_default_route_also_sends_no_phase(self):
+        self.model_class = DefaultQueueModel
         self.run_model()
-        self.sleep.assert_called_once_with(300)
-        self.assert_attempts()
+        self.assert_single_dispatch(model="route:default")
 
-    def test_existing_transport_cooldown_is_retryable(self):
-        self.responses[0] = self.exhausted(
-            [
-                {
-                    "provider": "google",
-                    "model": GEMMA,
-                    "called": False,
-                    "reason": "transport failure cooldown",
-                },
-            ]
-        )
-        self.run_model()
-        self.sleep.assert_called_once_with(300)
-        self.assert_attempts()
-
-    def test_async_cooldown_uses_the_same_budget_and_fresh_trace(self):
-        with mock.patch.object(
-            queue_runner.asyncio, "sleep", new_callable=mock.AsyncMock
-        ) as sleep:
-            asyncio.run(self.run_model_async())
-        sleep.assert_awaited_once_with(60)
-        self.assert_attempts()
-
-    def test_async_timeout_replay_uses_transport_cooldown(self):
-        self.responses[0] = self.exhausted(TRANSPORT_ATTEMPTS)
-        with mock.patch.object(
-            queue_runner.asyncio, "sleep", new_callable=mock.AsyncMock
-        ) as sleep:
-            asyncio.run(self.run_model_async())
-        sleep.assert_awaited_once_with(300)
-        self.assert_attempts()
-
-    def test_rate_limit_replay_can_recover_a_transport_timeout(self):
-        self.responses.insert(1, self.free_replay_timeout())
-        self.run_model()
-        self.assertEqual(self.sleep.call_args_list, [mock.call(60), mock.call(300)])
-        self.assert_attempts(free=3)
-
-    def test_async_rate_limit_replay_can_recover_a_transport_timeout(self):
-        self.responses.insert(1, self.free_replay_timeout())
-        with mock.patch.object(
-            queue_runner.asyncio, "sleep", new_callable=mock.AsyncMock
-        ) as sleep:
-            asyncio.run(self.run_model_async())
-        self.assertEqual(sleep.await_args_list, [mock.call(60), mock.call(300)])
-        self.assert_attempts(free=3)
-
-    def test_transport_replay_exhaustion_enters_paid_phase_once(self):
-        self.responses[1:1] = [
-            self.free_replay_timeout(),
-            self.free_replay_timeout(),
-            self.exhausted([]),
-        ]
-        log = io.StringIO()
-        with contextlib.redirect_stderr(log):
-            self.run_model()
-        self.assertEqual(self.sleep.call_args_list, [mock.call(60), mock.call(300)])
-        self.assert_attempts(free=3, paid=True)
-        self.assertIn(
-            f"TWT_PAID_FALLBACK google reason=free_replays_exhausted free_trace={self.dispatched[2][0]}",
-            log.getvalue(),
-        )
-        self.assertIn(
-            "TWT_PAID_FALLBACK nebius reason=google_paid_exhausted",
-            log.getvalue(),
-        )
-
-    def test_async_transport_replay_exhaustion_enters_paid_phase_once(self):
-        self.responses[1:1] = [
-            self.free_replay_timeout(),
-            self.free_replay_timeout(),
-            self.exhausted([]),
-        ]
-        with mock.patch.object(
-            queue_runner.asyncio, "sleep", new_callable=mock.AsyncMock
-        ) as sleep:
-            asyncio.run(self.run_model_async())
-        self.assertEqual(sleep.await_args_list, [mock.call(60), mock.call(300)])
-        self.assert_attempts(free=3, paid=True)
-
-    def test_initial_transport_recovery_cannot_restart_at_rate_limit(self):
-        self.responses[:1] = [
-            self.exhausted(TRANSPORT_ATTEMPTS),
-            self.exhausted(ATTEMPTS),
-            self.exhausted([]),
-        ]
-        self.run_model()
-        self.sleep.assert_called_once_with(300)
-        self.assert_attempts(paid=True)
-
-    def test_stop_during_second_recovery_refuses_dispatch(self):
-        self.responses.insert(1, self.free_replay_timeout())
-        self.sleep.side_effect = lambda seconds: (
-            self.stop.touch() if seconds == 300 else None
-        )
-        with self.assertRaises(queue_runner.BudgetStop):
-            self.run_model()
-        self.assertEqual(self.sleep.call_args_list, [mock.call(60), mock.call(300)])
-        self.assert_attempts()
-
-    def test_no_replay_after_paid_phase_fails(self):
-        self.responses[:] = [
-            self.exhausted([]),
-            self.exhausted(
-                [{"provider": "google", "model": "flash", "http_status": 429}]
-            ),
-            self.exhausted(
-                [{"provider": "nebius", "model": "nano", "http_status": 429}]
-            ),
-        ]
+    def test_gateway_exhaustion_fails_fast_without_replay(self):
+        self.responses.insert(0, self.exhausted(ATTEMPTS))
         with self.assertRaisesRegex(RuntimeError, "No provider available"):
             self.run_model()
-        self.assert_attempts(free=1, paid=True)
+        self.assertEqual(len(self.dispatched), 1)
         self.sleep.assert_not_called()
 
-    def test_no_replay_for_paid_timeout_or_unattempted_timeout(self):
-        self.responses[0] = self.exhausted(
-            [
-                {
-                    "provider": "nebius",
-                    "model": "nano",
-                    "called": True,
-                    "reason": "timeout",
-                },
-                {
-                    "provider": "google",
-                    "model": GEMMA,
-                    "called": False,
-                    "reason": "timeout",
-                },
-            ]
-        )
-        self.responses[1:] = [self.exhausted([]), (200, {"choices": []})]
-        self.run_model()
-        self.assert_attempts(free=1, paid=True)
-        self.sleep.assert_not_called()
+    def test_async_gateway_exhaustion_fails_fast(self):
+        self.responses.insert(0, self.exhausted(ATTEMPTS))
+        with self.assertRaisesRegex(RuntimeError, "No provider available"):
+            asyncio.run(self.run_model_async())
+        self.assertEqual(len(self.dispatched), 1)
 
-    def test_stop_during_wait_refuses_dispatch(self):
-        self.sleep.side_effect = lambda _: self.stop.touch()
+    def test_ceiling_refusal_becomes_budget_stop(self):
+        self.responses.insert(0, self.ceiling_refused())
         with self.assertRaises(queue_runner.BudgetStop):
             self.run_model()
         self.assertEqual(len(self.dispatched), 1)
+        self.sleep.assert_not_called()
 
-    def test_stop_during_transport_cooldown_refuses_dispatch(self):
-        self.responses[0] = self.exhausted(TRANSPORT_ATTEMPTS)
-        self.sleep.side_effect = lambda _: self.stop.touch()
+    def test_no_headroom_stops_before_dispatch(self):
+        queue_runner.refresh_spend.side_effect = lambda scope: 1.0
         with self.assertRaises(queue_runner.BudgetStop):
-            self.run_model()
-        self.assertEqual(len(self.dispatched), 1)
-
-    def test_second_rate_limit_advances_to_paid_without_repeating_wait(self):
-        self.responses.insert(1, self.exhausted(ATTEMPTS))
-        self.responses.insert(2, self.exhausted([]))
-        self.run_model()
-        self.sleep.assert_called_once_with(60)
-        self.assert_attempts(paid=True)
-
-    def test_unstructured_error_does_not_authorize_paid(self):
-        self.responses[1] = (502, {"error": {"message": "not a routing exhaustion"}})
-        with self.assertRaisesRegex(RuntimeError, "not a routing exhaustion"):
-            self.run_model()
-        self.assert_attempts()
-
-    def test_feature_missing_stops_before_dispatch(self):
-        self.features.remove("queue_routing_phases")
-        with self.assertRaisesRegex(queue_runner.SafetyStop, "queue_routing_phases"):
             self.run_model()
         self.assertEqual(self.dispatched, [])
 
-    def test_paid_phase_has_no_dispatch_after_reconciliation_hits_cap(self):
-        self.responses[0] = self.exhausted([])
-        queue_runner.refresh_spend.side_effect = lambda scope: 1.0 if scope.ids else 0.0
+    def test_stop_file_stops_before_dispatch(self):
+        self.stop.touch()
         with self.assertRaises(queue_runner.BudgetStop):
             self.run_model()
-        self.assert_attempts(free=1)
+        self.assertEqual(self.dispatched, [])
 
-    def test_stop_after_free_exhaustion_prevents_paid_phase(self):
-        self.responses[0] = self.exhausted([])
-
-        def stop_after_receipt(scope):
-            if scope.ids:
-                self.stop.touch()
-            return self.spend(scope)
-
-        queue_runner.refresh_spend.side_effect = stop_after_receipt
-        with self.assertRaises(queue_runner.BudgetStop):
+    def test_missing_gateway_feature_fails_fast(self):
+        self.features.remove("request_cost_ceiling")
+        with self.assertRaisesRegex(queue_runner.SafetyStop, "request_cost_ceiling"):
             self.run_model()
-        self.assert_attempts(free=1)
+        self.assertEqual(self.dispatched, [])
+
+    def test_unstructured_error_does_not_authorize_paid(self):
+        self.responses.insert(
+            0, (502, {"error": {"message": "not a routing exhaustion"}})
+        )
+        with self.assertRaisesRegex(RuntimeError, "not a routing exhaustion"):
+            self.run_model()
+        self.assertEqual(len(self.dispatched), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
