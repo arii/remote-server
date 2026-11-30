@@ -190,32 +190,15 @@ def start_tier(fresh, failures, threshold):
 
 
 def route_start_tier(fresh, tier, tier_reason, key, requested_tier):
-    """Apply task-based tier routing on top of the label/failure start tier.
+    from backend.shared import task_router
 
-    Never lowers the tier. The supervisor runs with the pipeline checkout on
-    PYTHONPATH (see docs/twt-queue.md); when the router cannot be imported,
-    the attempt keeps its start tier and warns loudly instead of degrading
-    silently into wasted default attempts.
-    """
-    routing = None
-    try:
-        from backend.shared import task_router
-
-        routing = task_router.route_issue(fresh)
-        if routing["tier"] == "strong" and tier != "strong":
-            tier = "strong"
-            tier_reason = f"{tier_reason}+{routing['tier_rule']}"
-            print(
-                f"WARNING {key} requested tier={requested_tier} "
-                f"but serving tier={tier} ({routing['tier_rule']})",
-                file=sys.stderr,
-                flush=True,
-            )
-    except Exception as error:
-        routing = {"error": str(error)}
+    routing = task_router.route_issue(fresh)
+    if routing["tier"] == "strong" and tier != "strong":
+        tier = "strong"
+        tier_reason = f"{tier_reason}+{routing['tier_rule']}"
         print(
-            f"WARNING {key} task router unavailable ({error}); "
-            f"starting tier={tier} without task signals",
+            f"WARNING {key} requested tier={requested_tier} "
+            f"but serving tier={tier} ({routing['tier_rule']})",
             file=sys.stderr,
             flush=True,
         )

@@ -2,13 +2,11 @@
 
 The supervisor runs with the pipeline checkout on PYTHONPATH (see
 docs/twt-queue.md) so dispatch-time tier routing imports the same way in
-production as under pytest. When the router cannot be imported, the attempt
-keeps its start tier and warns loudly instead of degrading silently into
-wasted default attempts.
+production as under pytest. An unavailable router must fail dispatch rather
+than downgrade to the default tier.
 """
 
 import importlib.util
-import io
 import os
 import sys
 import unittest
@@ -35,10 +33,10 @@ class TestSuggestedTier(unittest.TestCase):
         self.assertEqual(decision["tier"], "strong")
         self.assertEqual(decision["tier_rule"], "task:many_files")
 
-    def test_two_files_stays_default(self):
+    def test_two_files_routes_strong(self):
         issue = make_issue("ci.yml", "lint.py", title="Align lint commands")
         decision = task_router.route_issue(issue)
-        self.assertEqual(decision["tier"], "default")
+        self.assertEqual(decision["tier"], "strong")
 
     def test_architectural_routes_strong(self):
         issue = {"title": "Refactor the router", "body": "redesign the flow"}
@@ -65,19 +63,15 @@ class TestRouteStartTier(unittest.TestCase):
         self.assertEqual((tier, reason), ("strong", "label:strong"))
         self.assertNotIn("error", routing)
 
-    def test_router_failure_warns_loud_and_keeps_tier(self):
+    def test_router_failure_does_not_downgrade(self):
         fresh = make_issue("a.py", "b.py", "c.py")
-        err = io.StringIO()
         with (
             mock.patch.dict(sys.modules, {"backend.shared": None}),
-            mock.patch.object(sys, "stderr", err),
+            self.assertRaises(ImportError),
         ):
-            tier, reason, routing = qr.route_start_tier(
+            qr.route_start_tier(
                 fresh, "default", "default", "o/r#1", "default"
             )
-        self.assertEqual((tier, reason), ("default", "default"))
-        self.assertIn("error", routing)
-        self.assertIn("WARNING o/r#1 task router unavailable", err.getvalue())
 
 
 if __name__ == "__main__":

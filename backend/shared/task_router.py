@@ -24,7 +24,7 @@ PROMPT_OVERHEAD_TOKENS = 6000
 # Task-property rules that mean "start strong" — deterministic, no
 # failure history needed. Tuned to the failures observed in the queue:
 # multi-file edits and large specs are where free tiers churn.
-STRONG_FILE_COUNT = 3
+STRONG_FILE_COUNT = 2
 STRONG_INPUT_TOKENS = 12000
 
 _FILE_RE = re.compile(r"[\w./-]+\.(?:py|ts|tsx|js|jsx|md|json|yaml|yml|toml|sh)")
