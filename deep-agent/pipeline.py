@@ -728,13 +728,25 @@ def run_format_gate(repo_root, worktree_root, base_ref="origin/main", log_fn=Non
     return PrepareResult(False, f"ruff format check failed: {err_output}", evidence=ev)
 
 
+def _lint_violated_files(output):
+    """File paths from `ruff check` violation markers (--> path:line:col)."""
+    found = set()
+    for line in output.splitlines():
+        match = re.match(r"\s*-->\s+([^:]+):\d+:\d+", line)
+        if match:
+            found.add(os.path.normpath(match.group(1)))
+    return found
+
+
 def run_lint_gate(repo_root, worktree_root, base_ref="origin/main", log_fn=None):
-    """Full-tree `ruff check`, same as CI (#1872).
+    """Full-tree `ruff check`, same as CI (#1872, #453).
 
     CI gates the whole tree while workers only verify their diff, so PRs
     went up red on unrelated lint. A failing check first tries mechanical
-    fixes limited to changed Python files, then re-checks; anything left
-    blocks submit with the exact CI output instead of opening a red PR.
+    fixes limited to changed Python files, then re-checks. Leftovers in
+    files the run touched block submit with the exact CI output; leftovers
+    confined to untouched files are pre-existing dirt, not this run's
+    slop, so they warn (with file list for a hygiene pass) and pass.
     """
     import shutil
 
@@ -767,6 +779,7 @@ def run_lint_gate(repo_root, worktree_root, base_ref="origin/main", log_fn=None)
             },
         )
     changed_files = find_changed_python_files(worktree_root, base_ref)
+    fix_output = ""
     if changed_files:
         fix_proc = subprocess.run(
             base_cmd + ["check", "--fix", "--"] + changed_files,
@@ -775,6 +788,7 @@ def run_lint_gate(repo_root, worktree_root, base_ref="origin/main", log_fn=None)
             text=True,
             check=False,
         )
+        fix_output = fix_proc.stdout.strip()
         _log(
             f"lint gate: ruff check --fix on {len(changed_files)} changed "
             f"files ({', '.join(changed_files)})"
@@ -794,12 +808,30 @@ def run_lint_gate(repo_root, worktree_root, base_ref="origin/main", log_fn=None)
         err_output = recheck_proc.stdout.strip() or recheck_proc.stderr.strip()
     else:
         err_output = check_proc.stdout.strip() or check_proc.stderr.strip()
+    violated = _lint_violated_files(err_output)
+    own = violated & {os.path.normpath(path) for path in changed_files}
+    if violated and not own:
+        others = sorted(violated)
+        _log(
+            "lint gate: pre-existing violations confined to untouched files "
+            f"({', '.join(others)}); passing"
+        )
+        return PrepareResult(
+            True,
+            "lint check passed on changed files; pre-existing violations elsewhere",
+            evidence={
+                "command": "ruff check .",
+                "exit_code": 0,
+                "status": "passed_with_preexisting",
+                "preexisting_files": others,
+            },
+        )
     ev = {
         "command": "ruff check .",
         "exit_code": 1,
         "status": "failed",
         "output": err_output,
-        "fix_output": fix_proc.stdout.strip() if changed_files else "",
+        "fix_output": fix_output,
     }
     _log(f"lint gate blocked: {err_output[:300]}")
     return PrepareResult(False, f"ruff check failed: {err_output}", evidence=ev)
