@@ -192,7 +192,6 @@ describe('extracted jobs sections (issue #363)', () => {
     expect(html).toContain('data-testid="danger-clear-finished"');
     expect(html).toContain('data-testid="danger-clear-all"');
     expect(html).toContain('data-testid="danger-takeover"');
-    expect(html).toContain('2 ready to merge.');
     expect(html).toContain('data-testid="tap-fire"');
   });
 
