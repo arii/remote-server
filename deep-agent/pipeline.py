@@ -1762,7 +1762,19 @@ class Pipeline:
                 self._end_stage(record)
                 if not ok:
                     reason = (
-                        _code_state if isinstance(_code_state, str) else "coder failed"
+                        _code_state
+                        if isinstance(_code_state, str)
+                        else (
+                            (
+                                isinstance(_code_state, dict)
+                                and (
+                                    _code_state.get("fatal")
+                                    or "; ".join(_code_state.get("errors") or [])
+                                    or None
+                                )
+                            )
+                            or "coder failed"
+                        )
                     )
                     self.log("code", f"BLOCKED (part {record['id']}): {reason}")
                     return self._coder_stopped(
@@ -1819,7 +1831,19 @@ class Pipeline:
                 self._end_stage(None if split else record)
                 if not ok:
                     reason = (
-                        _code_state if isinstance(_code_state, str) else "coder failed"
+                        _code_state
+                        if isinstance(_code_state, str)
+                        else (
+                            (
+                                isinstance(_code_state, dict)
+                                and (
+                                    _code_state.get("fatal")
+                                    or "; ".join(_code_state.get("errors") or [])
+                                    or None
+                                )
+                            )
+                            or "coder failed"
+                        )
                     )
                     self.log("code", f"BLOCKED: {reason}")
                     return self._coder_stopped(
