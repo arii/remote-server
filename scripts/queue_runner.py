@@ -632,6 +632,42 @@ def skip_reason(issue):
     return issue.get("skip_reason")
 
 
+def failure_class(detail):
+    """Normalize a terminal failure into a repeatable class, or None.
+
+    Cosmetic details (counts, filenames, exact commands) differ run to
+    run while the root cause repeats; counting raw strings let 55 jobs
+    burn on the same few classes without ever tripping the common
+    blocker. Capacity and unknown failures return None: they stay on
+    the exact-match halt path instead of parking.
+    """
+    text = str(detail or "").lower()
+    if any(
+        term in text
+        for term in (
+            "repeated unchanged",
+            "dithered",
+            "repeated identical",
+            "stalled after",
+        )
+    ):
+        return "spin-repeat"
+    if "budget exhausted" in text or "call budget" in text:
+        return "budget-exhausted"
+    if (
+        "targeted verification failed" in text
+        or "no targeted verification" in text
+        or "targeted checks did not verify" in text
+        or "verification failed" in text
+    ):
+        return "verification-failed"
+    if "recursion limit" in text:
+        return "recursion-limit"
+    if "timed out" in text:
+        return "timeout"
+    return None
+
+
 def only_issue_keys(value):
     """`only_issues` config: a list of exactly one "owner/repo#N". The pass dispatches
     only that issue (still subject to ready, ledger and budget checks), then ends."""
@@ -1954,6 +1990,13 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                 key = f"{issue['repo']}#{issue['number']}"
                 if key in status["completed"]:
                     continue
+                if key in status.get("skipped", {}) and status.get("retry") != key:
+                    continue
+                if status.get("retry") == key and key in status.get("skipped", {}):
+                    # --retry unparks a pattern-parked issue; manifest holds
+                    # below still win over it.
+                    status["skipped"].pop(key, None)
+                    write_json(status_path, status)
                 reason = skip_reason(issue)
                 if reason:
                     status.setdefault("skipped", {})[key] = reason
@@ -2122,6 +2165,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                         "exit_code": summary["exit_code"],
                     }
                 )
+                parked = None
                 if summary["exit_code"]:
                     blocker = {
                         key: summary["result"].get(key) for key in ("status", "detail")
@@ -2132,6 +2176,20 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                         else 1
                     )
                     status["blocker"] = blocker
+                    fclass = failure_class(summary["result"].get("detail"))
+                    parked = None
+                    if fclass is not None:
+                        classes = status.setdefault("failure_classes", {}).setdefault(
+                            key, {}
+                        )
+                        classes[fclass] = classes.get(fclass, 0) + 1
+                        if classes[fclass] >= failure_limit:
+                            parked = (
+                                f"parked: {fclass} x{classes[fclass]} "
+                                f"(latest: {str(summary['result'].get('detail', ''))[:120]})"
+                            )
+                            status.setdefault("skipped", {})[key] = parked
+                            status.update(consecutive_failures=0, blocker=None)
                 else:
                     status.update(consecutive_failures=0, blocker=None)
                 write_json(status_path, status)
@@ -2150,6 +2208,10 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                     )
                     write_json(status_path, status)
                     return 2
+                if parked is not None:
+                    print(f"PARK {key} {parked} --retry to unpark", flush=True)
+                    write_json(status_path, status)
+                    continue
                 if only is None:
                     time.sleep(config.get("inter_issue_delay_seconds", 60))
             if not is_standing:
