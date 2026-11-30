@@ -1,9 +1,12 @@
 # Audited local and hosted agents on S5
 
-TwT is installed in `/home/ari/twt/venv` from a pinned BoomTick commit
-on `devin/1795061083-scope-allowed-precedence`; the installed package's
-`direct_url.json` records the exact revision. The existing
-`/home/ari/repos/boomtick` is not used.
+Install TwT into the host venv from the same BoomTick revision as the
+Compose build. The installed package's `direct_url.json` records the
+revision; the existing `/home/ari/repos/boomtick` checkout is not used.
+
+```sh
+/home/ari/twt/venv/bin/python -m pip install --force-reinstall --no-deps 'git+https://github.com/arii/boomtick.git@39b35ff068cc7f3fc056d94c28d5cf6ee7b228c5#subdirectory=tokens-with-taste'
+```
 
 The `twt.service` user unit runs a deployed copy of
 `deep-agent/twt_service.py`, listening on host `127.0.0.1:8000` and a

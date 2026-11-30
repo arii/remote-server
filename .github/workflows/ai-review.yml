@@ -1,8 +1,6 @@
 # Action pins (issue #529): third-party actions are SHA-pinned (immutable refs).
 # Bumps arrive as reviewed PRs via Dependabot (github-actions ecosystem, weekly;
-# see .github/dependabot.yml). First-party arii/boomtick floats on main: it is
-# owned in-house and CI-gated upstream, so quota fixes like #1521 land without
-# another pin-bump PR.
+# see .github/dependabot.yml).
 #
 # Verdict gate: fail-on-verdict makes a FAIL verdict fail this check after the
 # review is posted, listing blocking findings. A warn verdict stays green. The
@@ -39,13 +37,13 @@ jobs:
           python-version: '3.11'
 
       - name: install boomtick td CLI
-        run: pip install "git+https://github.com/arii/boomtick.git@a0c62ee55460de42037ed37fb5d2289b692e3043#subdirectory=cli"
+        run: pip install "git+https://github.com/arii/boomtick.git@39b35ff068cc7f3fc056d94c28d5cf6ee7b228c5#subdirectory=cli"
 
       - name: Verify review dependency
         run: command -v td
 
       - name: Automated AI Code Review
-        uses: arii/boomtick@main # first-party: always latest, CI-gated upstream
+        uses: arii/boomtick@39b35ff068cc7f3fc056d94c28d5cf6ee7b228c5
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         with:

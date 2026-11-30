@@ -29,8 +29,7 @@ fi
 # The backend shells out to td; use the same revision as the Dockerfiles.
 if ! command -v td >/dev/null 2>&1; then
   echo "==> installing pinned boomtick td CLI" >&2
-  # v0.20.2 + unreleased workflows/MCP changes; no compatible release yet.
-  pip install "git+https://github.com/arii/boomtick.git@a0c62ee55460de42037ed37fb5d2289b692e3043#subdirectory=cli"
+  pip install "git+https://github.com/arii/boomtick.git@39b35ff068cc7f3fc056d94c28d5cf6ee7b228c5#subdirectory=cli"
 fi
 
 echo "==> ensuring chromium" >&2
