@@ -1998,6 +1998,17 @@ class StalledVerificationFailed(RuntimeError):
         self.failures = failures
 
 
+def _deleted_in_worktree(worktree, path):
+    """True when a written path no longer exists (deleted file or dir).
+
+    Paths escaping the checkout fail loud (False: still uncovered).
+    """
+    try:
+        return not Path(active_checkout_path(worktree, str(path))).exists()
+    except ValueError:
+        return False
+
+
 def verify_stalled_edits(worktree, written_files, repo, recorder, deadline, brief=None):
     if brief is None:
         brief = getattr(written_files, "brief", None) or ""
@@ -2011,6 +2022,11 @@ def verify_stalled_edits(worktree, written_files, repo, recorder, deadline, brie
             targets = targeted_checks(worktree, [path], repo, brief=brief)
             if not targets and spec_commands:
                 targets = list(spec_commands)
+            if not targets and _deleted_in_worktree(worktree, path):
+                # Deleted files/dirs have no per-file command to run: a
+                # test command for a deleted file cannot execute. They
+                # stay covered by the suite-level checks CI runs.
+                continue
             if not targets:
                 uncovered.append(path)
             commands.update(targets)
