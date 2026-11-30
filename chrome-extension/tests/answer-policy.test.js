@@ -142,3 +142,19 @@ describe("cloud consent and route text", () => {
     expect(backendLabel(null)).toBe("backend unknown");
   });
 });
+
+describe("answer drawn from page and vault together", () => {
+  const page = pageFactLines({ rawTextExcerpt: "The Mozilla Foundation is a nonprofit that supports and leads the open source Mozilla project. We believe the internet should be open and accessible to all people." });
+  const both = "As an engineer building computer vision tools in Python, I want to support the open source Mozilla project.";
+  it("one vault line plus one page line support a single sentence, and both are shown", () => {
+    const lines = [FACTS[2], FACTS[0], FACTS[1], ...page]; // the bio line is not next to a page line
+    expect(supportedSentences(both, lines).kept).toEqual([]);
+    const r = supportedSentences(both, lines, { pageLines: page });
+    expect(r.kept).toEqual([both]);
+    expect(r.support.map((x) => x.fact).sort()).toEqual(["Bio: Builds computer vision tools in Python", page[0]].sort());
+  });
+  it("a fabricated claim is still dropped when pairing is on", () => {
+    const r = supportedSentences("I won a Nobel Prize for my work on warehouse robots at Acme Robotics.", [...FACTS, ...page], { pageLines: page });
+    expect(r.kept).toEqual([]);
+  });
+});
