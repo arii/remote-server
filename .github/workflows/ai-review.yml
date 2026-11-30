@@ -1,11 +1,13 @@
 # Action pins (issue #529): third-party actions are SHA-pinned (immutable refs).
 # Bumps arrive as reviewed PRs via Dependabot (github-actions ecosystem, weekly;
-# see .github/dependabot.yml) — verify the boomtick diff before merging.
+# see .github/dependabot.yml). First-party arii/boomtick floats on main: it is
+# owned in-house and CI-gated upstream, so quota fixes like #1521 land without
+# another pin-bump PR.
 #
 # Verdict gate: fail-on-verdict makes a FAIL verdict fail this check after the
 # review is posted, listing blocking findings. A warn verdict stays green. The
 # own-PR COMMENT fallback (reviewer cannot approve its own PR) never fails by
-# itself. Hard errors fail as before.
+# itself. Quota exhaustion warns instead of failing. Other hard errors fail.
 name: AI Code Review & Impact Analysis
 
 on:
@@ -43,7 +45,7 @@ jobs:
         run: command -v td
 
       - name: Automated AI Code Review
-        uses: arii/boomtick@aab29dc2c3339b3420af9cfd1c46b63a3182da41 # reviewed main, 2026-11-25 (#1605)
+        uses: arii/boomtick@main # first-party: always latest, CI-gated upstream
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         with:
