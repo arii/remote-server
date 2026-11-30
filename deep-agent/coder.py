@@ -1519,6 +1519,7 @@ class WriteTracker(set):
     def __init__(self, brief=None):
         super().__init__()
         self.brief = brief
+        self.planned_files = set()
         self.mutations = 0
         self.check_generation = 0
         self.checks = {}
@@ -1552,15 +1553,28 @@ class WriteTracker(set):
             or not all(self.checks.values())
         ):
             return False
-        return all(
-            any(
-                tuple(command.split()) in self.checks
-                for command in targeted_checks(
-                    worktree, [path], repo, brief=getattr(self, "brief", None)
-                )
+        pending = self.planned_files - self
+        if pending and pending - existing_implementation_files(worktree, pending):
+            return False
+        targets, uncovered = self.verification_targets(worktree, repo)
+        return (
+            not uncovered
+            and bool(targets)
+            and all(
+                self.checks.get(tuple(parse_check_command(command, repo)))
+                for command in targets
             )
-            for path in sorted(self)
         )
+
+    def verification_targets(self, worktree, repo):
+        commands = set(_brief_verification_commands(worktree, self.brief or "", repo))
+        uncovered = []
+        for path in sorted(self | self.planned_files):
+            targets = targeted_checks(worktree, [path], repo, brief=self.brief)
+            if not targets and not _deleted_in_worktree(worktree, path):
+                uncovered.append(path)
+            commands.update(targets)
+        return commands, uncovered
 
 
 def worktree_file_middleware(worktree, written_files, read_cache=None, *, repo=None):
@@ -2016,21 +2030,7 @@ def verify_stalled_edits(worktree, written_files, repo, recorder, deadline, brie
         written_files.brief = brief
     run_check = build_check_tool(worktree, written_files, repo, deadline=deadline)
     with written_files.verification_lock:
-        commands, uncovered = set(), []
-        spec_commands = _brief_verification_commands(worktree, brief, repo)
-        for path in sorted(written_files):
-            targets = targeted_checks(worktree, [path], repo, brief=brief)
-            if not targets and spec_commands:
-                targets = list(spec_commands)
-            if not targets and _deleted_in_worktree(worktree, path):
-                # Deleted files/dirs have no per-file command to run: a
-                # test command for a deleted file cannot execute. They
-                # stay covered by the suite-level checks CI runs.
-                continue
-            if not targets:
-                uncovered.append(path)
-            commands.update(targets)
-        commands.update(spec_commands)
+        commands, uncovered = written_files.verification_targets(worktree, repo)
         if uncovered:
             raise StalledVerificationFailed(
                 "BLOCKED: no targeted verification for edited files: "
@@ -2622,48 +2622,12 @@ def _timeout():
 def verify_rounds():
     """Verify re-prompt bound from CODER_VERIFY_ROUNDS.
 
-    Default 2; 0 disables the gate (legacy single-invoke behavior).
+    Default 2; 0 disables re-prompts, not the completion gate.
     """
     try:
         return max(0, int(os.environ.get("CODER_VERIFY_ROUNDS", DEFAULT_VERIFY_ROUNDS)))
     except ValueError:
         return DEFAULT_VERIFY_ROUNDS
-
-
-def trace_has_passing_check(trace_path):
-    """True when the trace records a passing run_check verdict.
-
-    run_check returns exit=<n> TEXT and never raises, so a failing
-    suite still records ok=True: call presence proves nothing and the
-    gate matches the exit=0 prefix in result_preview instead. Never
-    raises: unreadable traces read as unverified (fail closed into a
-    verify re-prompt).
-    """
-    verified = False
-    try:
-        with open(trace_path, encoding="utf-8") as fh:
-            for line in fh:
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(event, dict):
-                    continue
-                if event.get("type") != "tool_call":
-                    continue
-                if event.get("name") in MUTATING_TOOLS:
-                    verified = False
-                    continue
-                if event.get("name") != "run_check":
-                    continue
-                preview = event.get("result_preview", "")
-                if isinstance(preview, str) and (
-                    preview == "exit=0" or preview.startswith("exit=0\n")
-                ):
-                    verified = True
-    except (OSError, TypeError):
-        return False
-    return verified
 
 
 def trace_verification_evidence(trace_path, repo=None, *, earlier=()):
@@ -2910,13 +2874,6 @@ def extract_reply(result):
     except Exception:  # noqa: BLE001 - summary best effort
         pass
     return ""
-
-
-def mark_unverified(summary):
-    """Prefix a summary that exhausted the verify bound without a pass."""
-    if summary:
-        return "[unverified]\n" + summary
-    return "[unverified]"
 
 
 def tier_model(model_tier, brief="", catalog=None):
@@ -3300,11 +3257,9 @@ def _run_coder_attempt(
     """Invoke the coder with a verify gate.
 
     Returns (summary, usage, calls, started, label, trace, verified,
-    verify_rounds). Unless CODER_VERIFY_ROUNDS=0, a turn with no
-    passing run_check in the trace re-invokes (same thread) with the
-    verify nudge and latest failed check, up to the round bound; an exhausted
-    bound prefixes the summary with [unverified]. Ask once for an omitted
-    terminal line before applying the existing verdict rules. Venv-only.
+    verify_rounds). Re-prompt for incomplete verification up to the
+    configured bound. Ask for a missing status line only after verification
+    passes. Venv-only.
     """
     import observe  # noqa: E402
     from langchain_core.messages import HumanMessage  # noqa: E402
@@ -3329,6 +3284,7 @@ def _run_coder_attempt(
     )
     if getattr(written_files, "brief", None) is None:
         written_files.brief = brief
+    written_files.planned_files.update(first_edit or ())
     written_files.update(prior_files)
 
     def verified_completion(reason):
@@ -3510,7 +3466,6 @@ def _run_coder_attempt(
             return invoke_bounded(prompt)
 
         max_rounds = verify_rounds()
-        auto_completed = False
         stall_reason = ""
         reply = ""
         try:
@@ -3524,17 +3479,18 @@ def _run_coder_attempt(
                 result, rounds, verified = run_with_verify(
                     lambda: invoke_bounded(brief),
                     retry_verification,
-                    lambda: declared_blocked or trace_has_passing_check(recorder.path),
+                    lambda: declared_blocked or written_files.verified(worktree, repo),
                     max_rounds,
                     dithered=lambda: trace_has_dither(recorder.path),
                     check_stagnant=is_stagnant,
                 )
                 reply = extract_reply(result)
-                if terminal_contract(reply) is None:
+                verified = verified and not declared_blocked
+                if terminal_contract(reply) is None and verified:
                     reply = extract_reply(invoke_bounded(TERMINAL_NUDGE))
-                    verified = trace_has_passing_check(recorder.path)
-                    if terminal_contract(reply) is None:
-                        stall_reason = "missing_terminal_line"
+                    verified = written_files.verified(worktree, repo)
+                if not verified and not declared_blocked and verify_stalls:
+                    stall_reason = "incomplete_targeted_verification"
         except Exception as error:
             if is_call_cap(error):
                 stall_reason = "model_call_budget_exhausted"
@@ -3551,7 +3507,7 @@ def _run_coder_attempt(
             if not completion and not (verify_stalls and written_files):
                 raise
             if completion:
-                reply, verified, auto_completed = completion, True, True
+                reply, verified = completion, True
                 stall_reason = ""
         if stall_reason:
             completion = "" if correction else verified_completion(stall_reason)
@@ -3565,20 +3521,18 @@ def _run_coder_attempt(
                         "BLOCKED: targeted checks did not verify the current edits"
                     )
             if completion:
-                reply, verified, auto_completed = completion, True, True
+                reply, verified = completion, True
         # Keep the checkpointer connection alive until the run returns.
         _ = holder
         if verified and repair_files:
             written_files.update(existing_implementation_files(worktree, repair_files))
-        reason = implementation_failure(reply, written_files, auto_completed)
+        reason = implementation_failure(reply, written_files, verified)
         if reason:
             recorder.event("coder_verdict", ok=False, reason=reason)
             recorder.termination(
                 "loop_detected" if trace_has_dither(recorder.path) else "gave_up"
             )
             raise RuntimeError(reason)
-        if not verified and max_rounds > 0:
-            reply = mark_unverified(reply)
         recorder.run_end(True)
         recorder.close()
         usage, calls = recorder.totals()
@@ -3631,8 +3585,7 @@ def implementation_failure(reply, written_files, verified=False):
     """Why the coder's reply fails its contract, or "" when it holds.
 
     A reply missing the terminal DONE/BLOCKED line still counts as done
-    when the run wrote files and passed run_check; the pipeline's
-    verification gate and reviewer stage still judge the diff.
+    when the run wrote files and passed the completion gate.
     """
     contract = terminal_contract(reply)
     reasons = []
@@ -3641,6 +3594,8 @@ def implementation_failure(reply, written_files, verified=False):
             reasons.append("missing terminal DONE #<issue> or BLOCKED #<issue> line")
     elif contract.group(1) == "BLOCKED":
         reasons.append("coder reported " + contract.group(0))
+    if not verified:
+        reasons.append("planned edits or targeted verification incomplete")
     if not written_files:
         reasons.append(NO_WRITES)
     return "; ".join(reasons)
