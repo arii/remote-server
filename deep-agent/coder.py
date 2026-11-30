@@ -2053,6 +2053,17 @@ def verify_stalled_edits(worktree, written_files, repo, recorder, deadline, brie
             )
 
 
+CORRECTION_CONTEXT_LIMIT = 12000
+CORRECTION_FILES_LIMIT = 8
+CORRECTION_OUTPUT_LIMIT = 4000
+
+
+def _omit_tail(text, limit, unit="chars"):
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n... ({len(text) - limit} further {unit} omitted)"
+
+
 def correction_context(worktree, edited_files, failures):
     def source(path):
         try:
@@ -2073,7 +2084,14 @@ def correction_context(worktree, edited_files, failures):
         return module.replace(".", "/") + ".py"
 
     sections = []
+    omitted_files = 0
     for path in sorted(edited_files):
+        if (
+            len([s for s in sections if s.startswith("Current edited region:")])
+            >= CORRECTION_FILES_LIMIT
+        ):
+            omitted_files += 1
+            continue
         current = source(path)
         if current is None:
             continue
@@ -2101,7 +2119,13 @@ def correction_context(worktree, edited_files, failures):
                     removed
                 )
             sections.append(section)
+    if omitted_files:
+        sections.append(
+            f"[{omitted_files} further edited file(s) omitted from context; "
+            f"showing first {CORRECTION_FILES_LIMIT}]"
+        )
     for argv, output in failures:
+        output = _omit_tail(output, CORRECTION_OUTPUT_LIMIT)
         sections.append(f"Failing verification: {shlex.join(argv)}\n{output}")
         if argv[:3] == UNITTEST_PREFIX:
             paths = [test_module_path(module) for module in argv[3:]]
@@ -2118,7 +2142,7 @@ def correction_context(worktree, edited_files, failures):
             (worktree_file_key(worktree, path), int(line))
             for path, line in re.findall(r'File "([^"]+)", line (\d+)', output)
         }
-        for path in paths:
+        for path in list(paths)[:CORRECTION_FILES_LIMIT]:
             test = source(path)
             if test is None:
                 continue
@@ -2163,7 +2187,7 @@ def correction_context(worktree, edited_files, failures):
                 if end < len(lines):
                     section += f"\n... ({len(lines) - end} further lines omitted)"
                 sections.append(section)
-    return "\n\n".join(sections)
+    return _omit_tail("\n\n".join(sections), CORRECTION_CONTEXT_LIMIT)
 
 
 def issuing_message(request):
@@ -3441,8 +3465,15 @@ def _run_coder_attempt(
                 return False
             failed = latest_failed_check()
             progress = (
-                cur_diff,
-                (failed["command"], failed["output"]) if failed else None,
+                hashlib.sha1(cur_diff.encode("utf-8", "replace")).hexdigest(),
+                (
+                    failed["command"],
+                    hashlib.sha1(
+                        failed["output"].encode("utf-8", "replace")
+                    ).hexdigest(),
+                )
+                if failed
+                else None,
             )
             stagnant = progress == last_progress
             last_progress = progress
@@ -3458,7 +3489,7 @@ def _run_coder_attempt(
             if failed:
                 prompt += (
                     f"\n\nLatest failed run_check: {failed['command']}\n"
-                    f"{failed['output']}"
+                    f"{_omit_tail(failed['output'], CORRECTION_OUTPUT_LIMIT)}"
                 )
             return invoke_bounded(prompt)
 
