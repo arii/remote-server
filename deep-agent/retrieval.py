@@ -284,7 +284,11 @@ def query_td_repo(query, repo_path, top_k=8, timeout=120):
         )
     if not isinstance(payload, dict) or not isinstance(payload.get("hits"), list):
         raise RuntimeError(f"td rag query returned unexpected payload: {out[:200]}")
-    return payload["hits"]
+    return [
+        hit
+        for hit in payload["hits"]
+        if not os.path.normpath(hit.get("filepath", "")).startswith("docs/archive/")
+    ]
 
 
 def search_td(query, repo_path, top_k=8):
