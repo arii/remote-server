@@ -11,7 +11,7 @@ How to run: open the dev build in paired Chrome, walk every view live (not mock)
 - [ ] A5. Approved jobs dispatch + live progress tail works.
 - [ ] A6. Repair worker: issue input + dispatch + status/progress works.
 - [ ] A7. Agent commands + known audits runnable (single + multi-repo) with output.
-- [ ] A8. Stack: per-container status + redeploy / recreate / merge-approved, all confirmed.
+- [ ] A8. Stack: per-container status + redeploy / recreate, all confirmed.
 - [ ] A9. Chat: session list + prompt + live token stream + abort works.
 - [ ] A10. History: jobs + ledger unified, plain language, incident collapse, recovery links only on failures, real timestamps.
 - [ ] A11. Observability: stack health + auto-run traces visible.

@@ -78,7 +78,7 @@ class TestHelpers(unittest.TestCase):
             ledger.record("pipeline.py", "", thread, [], 0)
             ledger.record("coder.py", "", f"{thread}-edit", [], 0)
             ledger.record(
-                "slop_review.py",
+                "auditor.py",
                 "",
                 "slop-1576",
                 [],

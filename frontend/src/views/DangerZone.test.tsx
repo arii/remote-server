@@ -5,7 +5,6 @@ import DangerZone from './DangerZone';
 function render(runCount: number, finishedCount: number): string {
   return renderToStaticMarkup(
     <DangerZone
-      mergeReady={null}
       finishedCount={finishedCount}
       runCount={runCount}
       onDangerAction={() => {}}

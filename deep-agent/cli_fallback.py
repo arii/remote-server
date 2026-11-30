@@ -55,7 +55,7 @@ TwT and CLI attempts (bounded probes included, process-group
 cancellation, no timeout reset) and preserves prior paid spend,
 reservations, receipts, and per-issue cap accounting. The approved
 plan, worktree isolation, deterministic verification/scope checks,
-semantic audit, done-when, and hostile-slop gates are unchanged: a
+semantic audit and done-when gates are unchanged: a
 CLI success alone cannot report APPROVED or submit/merge past them.
 The adapter returns a coder-attempt-shaped result and the normal
 pipeline gates run on it unchanged.
@@ -779,7 +779,7 @@ def run_cli_fallback(
     Returns a coder-attempt-shaped tuple (summary, usage, calls,
     started, label, trace, verified, verify_rounds) on success, so
     the normal pipeline gates (deterministic verification, semantic
-    audit, done-when, hostile-slop, submit) run on it unchanged.
+    audit, done-when, submit) run on it unchanged.
     Raises Blocked when the fallback must not run, or returns the
     CLI failure as a RuntimeError carrying the precise reason (the
     caller re-raises the original TwT error instead).

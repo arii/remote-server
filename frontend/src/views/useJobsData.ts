@@ -1,33 +1,7 @@
 import { useEffect, useState } from 'react';
-import { fetchPrDetails, fetchPrs } from '../apiClient';
-import { mergeBlockReason } from '../reviewTypes';
+import { fetchPrDetails } from '../apiClient';
 import { useMock } from './mockViews';
 import type { PrRefState } from './jobsUtils';
-
-// Approved-and-green PR count for the merge row. null = unknown
-// (fail closed: the merge button stays disabled until the list loads).
-export function useMergeReady(repo: string): number | null {
-  const [mergeReady, setMergeReady] = useState<number | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    setMergeReady(null);
-    if (useMock()) return;
-    (async () => {
-      try {
-        const live = await fetchPrs(repo);
-        if (!cancelled) {
-          setMergeReady(live.prs.filter((p) => mergeBlockReason(p) === null).length);
-        }
-      } catch {
-        if (!cancelled) setMergeReady(null);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [repo]);
-  return mergeReady;
-}
 
 // Debounced PR reference state behind the td relevance gates.
 export function usePrRefState(pr: string, repo: string): PrRefState | null {

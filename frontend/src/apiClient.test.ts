@@ -662,7 +662,7 @@ describe('view cache (briefing/jobs/attention)', () => {
     const fetchMock = queueJson(jobsBody, { id: 'abc123' }, jobsBody);
     vi.stubGlobal('fetch', fetchMock);
     await fetchJobs();
-    await startJobRun('merge-approved', 'demo', true);
+    await startJobRun('recreate-code', 'demo', true);
     await fetchJobs();
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });

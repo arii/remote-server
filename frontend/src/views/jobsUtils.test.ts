@@ -14,7 +14,6 @@ import {
   isConflictError,
   isNotFoundError,
   isTabVisible,
-  mergeNoteFor,
   onTabVisible,
   prFieldSeed,
   repairFailureMessage,
@@ -59,22 +58,6 @@ describe('td block reasons', () => {
   });
 });
 
-describe('mergeNoteFor', () => {
-  it('returns null for other actions', () => {
-    expect(mergeNoteFor('recreate-code', 3)).toBeNull();
-    expect(mergeNoteFor('recreate-code', null)).toBeNull();
-  });
-
-  it('fails closed on unknown readiness (issue #513)', () => {
-    expect(mergeNoteFor('merge-approved', null)).toBe("Couldn't load PRs — merge set unknown.");
-  });
-
-  it('reports the ready count', () => {
-    expect(mergeNoteFor('merge-approved', 0)).toBe('No approved, green PRs right now.');
-    expect(mergeNoteFor('merge-approved', 2)).toBe('2 ready to merge.');
-  });
-});
-
 describe('repairFailureMessage', () => {
   it('returns null unless the run failed', () => {
     expect(repairFailureMessage('done', 7, 0)).toBeNull();
@@ -92,23 +75,23 @@ describe('completionOutcome', () => {
     expect(
       completionOutcome({
         runId: 'abc123',
-        action: 'merge-approved',
-        output: '$ td merge\nmerged 2 PRs',
+        action: 'deploy-buttons',
+        output: '$ redeploy\nrestarted console',
         exitCode: 1,
-        label: 'Merge approved PR',
+        label: 'Redeploy this console',
         repo: 'r',
       }),
-    ).toEqual({ notice: 'Run abc123 failed (exit 1): merged 2 PRs', planCard: null });
+    ).toEqual({ notice: 'Run abc123 failed (exit 1): restarted console', planCard: null });
   });
 
   it('ends the failure notice with a stop when nothing surfaced', () => {
     expect(
       completionOutcome({
         runId: 'abc123',
-        action: 'merge-approved',
+        action: 'deploy-buttons',
         output: '',
         exitCode: 1,
-        label: 'Merge approved PR',
+        label: 'Redeploy this console',
         repo: 'r',
       }),
     ).toEqual({ notice: 'Run abc123 failed (exit 1).', planCard: null });
@@ -118,20 +101,20 @@ describe('completionOutcome', () => {
     expect(
       completionOutcome({
         runId: 'abc123',
-        action: 'merge-approved',
-        output: 'merged 2 PRs',
+        action: 'deploy-buttons',
+        output: 'restarted console',
         exitCode: 0,
-        label: 'Merge approved PR',
+        label: 'Redeploy this console',
         repo: 'r',
       }),
-    ).toEqual({ notice: 'Finished Merge approved PR: merged 2 PRs', planCard: null });
+    ).toEqual({ notice: 'Finished Redeploy this console: restarted console', planCard: null });
   });
 
   it('falls back to a bare label and Run name', () => {
     expect(
       completionOutcome({
         runId: 'abc123',
-        action: 'merge-approved',
+        action: 'deploy-buttons',
         output: '',
         exitCode: null,
         label: '',
@@ -152,10 +135,10 @@ describe('completionOutcome', () => {
     expect(plan.planCard).toEqual({ repo: 'r', name: '2026-11-03.md' });
     const other = completionOutcome({
       runId: 'abc123',
-      action: 'merge-approved',
+      action: 'deploy-buttons',
       output: 'wrote .agents/plans/2026-11-03.md',
       exitCode: 0,
-      label: 'Merge approved PR',
+      label: 'Redeploy this console',
       repo: 'r',
     });
     expect(other.planCard).toBeNull();
@@ -232,7 +215,7 @@ describe('clear resets pane', () => {
     expect(shouldResetPaneOnClear(1, null)).toBe(true);
   });
   it('keeps a live polling view and no-op clears', () => {
-    expect(shouldResetPaneOnClear(1, 'Merge approved PR')).toBe(false);
+    expect(shouldResetPaneOnClear(1, 'Redeploy this console')).toBe(false);
     expect(shouldResetPaneOnClear(0, null)).toBe(false);
   });
 });

@@ -1,16 +1,6 @@
-"""Single-sourced PR merge gating (stdlib-only).
-
-Both the manual merge path (backend/api/routers/pulls.py::_pr_action)
-and the scheduled gated-merge action (backend/merge_gated.py)
-evaluate through here, so the gate semantics can never drift (the
-#477 lesson: never a copy). Stdlib-only: the scheduled step runs
-under system python3 without backend deps.
-"""
+"""Read-only PR facts for Console PR actions."""
 
 from backend.gh import run_gh, run_gh_json
-
-# Max merges per scheduled fire (oldest first).
-MERGE_CAP = 5
 
 FAILING_CONCLUSIONS = {"FAILURE", "CANCELLED", "TIMED_OUT",
                          "ACTION_REQUIRED"}

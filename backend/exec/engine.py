@@ -111,8 +111,6 @@ ALLOWED_ACTIONS = (
     "create-plan",
     "run-td",
     "run-plan",
-    "merge-approved",
-    "merge-approved-gated",
     "triage-fanout",
     "check-notifications",
     "autofile-scan",
@@ -128,7 +126,6 @@ DESTRUCTIVE_ACTIONS = (
     "deploy-buttons",
     "recreate-code",
     "create-plan",
-    "merge-approved",
 )
 
 # Actions scoped to the picked repo (original REPO_SCOPED_ACTIONS
@@ -139,8 +136,6 @@ REPO_SCOPED_ACTIONS = (
     "warm-context",
     "preflight",
     "create-plan",
-    "merge-approved",
-    "merge-approved-gated",
     "run-td",
     "triage-fanout",
     "check-notifications",
@@ -445,7 +440,7 @@ def action_steps(action, repo, gh, td_cwd, td_argv=None):
     """argv steps for an action. Returns (steps, error).
 
     Port of buttons/server.py::ACTIONS steps plus the run_action
-    step building (repo prefix substitution, run-td/merge-approved
+    step building (repo prefix substitution, run-td
     dynamic steps). df paths use the stack dir + / instead of the
     container-only /home/ari so health works on the host too.
     """
@@ -543,23 +538,6 @@ def action_steps(action, repo, gh, td_cwd, td_argv=None):
         # PLAN_TIMEOUT, plus single-flight, history, cancel, and
         # ledgering through the standard run path (#452).
         return [list(td_argv)], None
-    if action == "merge-approved":
-        return [
-            exec_argv(prefix + f"td --json agent merge-approved -r {gh} --execute"),
-        ], None
-    if action == "merge-approved-gated":
-        # Scheduled-safe by construction (#867): every gate is
-        # re-checked at fire time and only approved-green PRs to the
-        # repo's default branch merge, capped per fire. Deliberately
-        # NOT in DESTRUCTIVE_ACTIONS (schedulable); the gates stand in
-        # for the human confirm. Manual merge-approved keeps confirm.
-        # Local -m exec (check-notifications precedent): step_env /
-        # step_cwd resolve the module from this backend's tree.
-        if not gh:
-            return None, "merge-approved-gated needs a repo"
-        return [
-            [sys.executable, "-m", "backend.merge_gated", "--repo", repo, "--gh", gh]
-        ], None
     if action == "triage-fanout":
         # One-repo sweep for the run's repo (#670). --prefer is
         # omitted so the script's auto ladder applies (Nebius when
@@ -628,8 +606,7 @@ def action_steps(action, repo, gh, td_cwd, td_argv=None):
         # 0, ledgered), capture errors fail the run (job_fail push).
         return [[sys.executable, "-m", "backend.impact_pass"]], None
     if action == "review-pr":
-        # Local-model PR review (#886): local -m exec (the
-        # merge-approved-gated shape) of backend.review. Read-only
+        # Local-model PR review (#886): local -m exec of backend.review. Read-only
         # by default: the bare argv maps to --dry-run (plan only,
         # prints, never posts); --post rides only when the attached
         # argv explicitly carries it. review.py rejects --dry-run +

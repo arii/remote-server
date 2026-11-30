@@ -1,5 +1,4 @@
 import TapToFire from '../components/TapToFire';
-import { mergeNoteFor } from './jobsUtils';
 
 interface DangerAction {
   action: string;
@@ -15,13 +14,6 @@ interface DangerAction {
 }
 
 const DANGER: DangerAction[] = [
-  {
-    action: 'merge-approved',
-    title: 'Merge approved PR',
-    label: 'Merge',
-    consequence: 'Merges every approved, green PR.',
-    confirm: 'This cannot be undone.',
-  },
   {
     action: 'create-plan',
     title: 'Write briefing plan',
@@ -54,7 +46,7 @@ const DANGER: DangerAction[] = [
 // restart) and lives under Agent Workflows & Diagnostics instead —
 // it stays in DANGER above so `dangerEntryFor` still resolves its
 // re-run confirm metadata and schedule gating.
-const SYSTEM_ACTIONS = new Set(['merge-approved', 'deploy-buttons', 'recreate-code']);
+const SYSTEM_ACTIONS = new Set(['deploy-buttons', 'recreate-code']);
 
 // Confirm metadata for destructive re-runs: the same challenge
 // text fresh launches show, so a repeated tap replays identically.
@@ -65,14 +57,12 @@ export function dangerEntryFor(action: string): { confirm?: string } | null {
 }
 
 export default function DangerZone({
-  mergeReady,
   finishedCount,
   runCount,
   onDangerAction,
   onClear,
   onTakeover,
 }: {
-  mergeReady: number | null;
   finishedCount: number;
   runCount: number;
   onDangerAction: (action: string, label: string) => void;
@@ -86,34 +76,20 @@ export default function DangerZone({
         Disruptive — restarts services or disconnects viewers. Each action asks for confirmation first.
       </p>
       <ul className="session-list">
-        {DANGER.filter((d) => SYSTEM_ACTIONS.has(d.action)).map((d) => {
-          const mergeNote = mergeNoteFor(d.action, mergeReady);
-          return (
-            <li key={d.action} className="danger-row" data-testid={`danger-${d.action}`}>
-              <div>
-                <span className="row-title">{d.title}</span>
-                <p className="row-meta">
-                  {mergeNote === null ? (
-                    d.consequence
-                  ) : mergeReady === 0 ? (
-                    mergeNote
-                  ) : (
-                    <>
-                      {d.consequence} ({mergeNote})
-                    </>
-                  )}
-                </p>
-              </div>
-              <TapToFire
-                label={d.label}
-                name={d.title}
-                confirm={d.confirm}
-                disabled={d.action === 'merge-approved' && (mergeReady === null || mergeReady === 0)}
-                onFire={() => onDangerAction(d.action, d.label)}
-              />
-            </li>
-          );
-        })}
+        {DANGER.filter((d) => SYSTEM_ACTIONS.has(d.action)).map((d) => (
+          <li key={d.action} className="danger-row" data-testid={`danger-${d.action}`}>
+            <div>
+              <span className="row-title">{d.title}</span>
+              <p className="row-meta">{d.consequence}</p>
+            </div>
+            <TapToFire
+              label={d.label}
+              name={d.title}
+              confirm={d.confirm}
+              onFire={() => onDangerAction(d.action, d.label)}
+            />
+          </li>
+        ))}
         <li className="danger-row" data-testid="danger-clear-finished">
           <div>
             <span className="row-title">Clear finished runs</span>
