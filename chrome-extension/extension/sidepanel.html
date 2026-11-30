@@ -40,6 +40,15 @@
     <div id="ux-stream-preview" style="font-size:12px; line-height:1.5; color:#cbd5e1; margin-top:6px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:160px; overflow-y:auto;"></div>
   </div>
 
+  <!-- Shared cloud consent. Outside every tab pane so it is visible from whichever tab started the run. -->
+  <div id="improve-cloud-consent" class="card-desc" style="display:none; margin:8px 12px; padding:10px; border:1px solid #3b82f6; border-radius:8px">
+        <div id="improve-cloud-consent-text"></div>
+        <div class="btn-row">
+          <button id="btn-improve-consent-yes" class="btn btn-secondary">Send and improve</button>
+          <button id="btn-improve-consent-no" class="btn btn-subtle">Cancel</button>
+        </div>
+      </div>
+
   <!-- NAVIGATION TABS -->
   <nav class="nav">
     <button data-tab="tab-fill" class="active">
@@ -163,13 +172,6 @@
         <button id="btn-eval-save" class="btn btn-secondary">Save as sample</button>
         <button id="btn-eval-run" class="btn btn-secondary">Run samples</button>
         <button id="btn-eval-improve" class="btn btn-secondary">Improve automatically</button>
-      </div>
-      <div id="improve-cloud-consent" class="card-desc" style="display:none">
-        <div id="improve-cloud-consent-text"></div>
-        <div class="btn-row">
-          <button id="btn-improve-consent-yes" class="btn btn-secondary">Send and improve</button>
-          <button id="btn-improve-consent-no" class="btn btn-subtle">Cancel</button>
-        </div>
       </div>
       <div id="sandbox-eval-samples"></div>
       <div id="sandbox-eval-results" class="card-desc"></div>
