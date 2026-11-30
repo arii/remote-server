@@ -1671,7 +1671,7 @@ document.getElementById("btn-autofill-now").addEventListener("click", async () =
             const factLines = vaultFacts.filter((v) => v.value).map((v) => `${v.key}: ${v.value}`);
             const groundingLines = [...factLines, ...pageLines];
             const gv = checkGrounding(synthesized.trim(), groundingLines.join("\n"), { banned: ["LocalForm AI", "LocalForm"] });
-            const sup = supportedSentences(synthesized.trim(), groundingLines);
+            const sup = supportedSentences(synthesized.trim(), groundingLines, { pageLines });
             const pageSet = new Set(pageLines);
             sup.support = sup.support.map((x) => ({ ...x, origin: pageSet.has(x.fact) ? "page" : "vault" }));
             const usedPage = sup.support.some((x) => x.origin === "page");
