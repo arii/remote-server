@@ -1767,17 +1767,19 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                     fclass = failure_class(summary["result"].get("detail"))
                     parked = None
                     if fclass is not None:
+                        # Deterministic failures repeat identically, so one
+                        # strike parks the issue instead of burning two more
+                        # full runs first. --retry still unparks.
                         classes = status.setdefault("failure_classes", {}).setdefault(
                             key, {}
                         )
                         classes[fclass] = classes.get(fclass, 0) + 1
-                        if classes[fclass] >= failure_limit:
-                            parked = (
-                                f"parked: {fclass} x{classes[fclass]} "
-                                f"(latest: {str(summary['result'].get('detail', ''))[:120]})"
-                            )
-                            status.setdefault("skipped", {})[key] = parked
-                            status.update(consecutive_failures=0, blocker=None)
+                        parked = (
+                            f"parked: {fclass} x{classes[fclass]} "
+                            f"(latest: {str(summary['result'].get('detail', ''))[:120]})"
+                        )
+                        status.setdefault("skipped", {})[key] = parked
+                        status.update(consecutive_failures=0, blocker=None)
                 else:
                     status.update(consecutive_failures=0, blocker=None)
                 write_json(status_path, status)
