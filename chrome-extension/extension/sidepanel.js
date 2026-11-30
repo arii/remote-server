@@ -21,7 +21,7 @@ import { improvementSummary } from "./lib/improvement-summary.js";
 import { errorInfo as syncErrorInfo, formatSyncFailure } from "./lib/drive-sync.js";
 import { INTERNALS_URL, MODEL_APIS, collapseRepeatedErrors, describeModelError, describeTaskFailure, formatModelError, makeDownloadMonitor, modelProgressState, redactSecrets } from "./lib/model-download.js";
 import { buildTraceEntry } from "./lib/trace.js";
-import { autofillButtonLabel, modelPanelView, observeView, webHostname, improveCloudNotice, autofillCloudNotice, backendLabel } from "./lib/panel-state.js";
+import { autofillButtonLabel, modelPanelView, observeView, webHostname, improveCloudNotice, autofillCloudNotice, promptRunCloudNotice, backendLabel } from "./lib/panel-state.js";
 import { getPrompt, guidanceChanged, fencePageText, PROMPT_IDS } from "./lib/prompts.js";
 import {
   SUGGESTION_SCHEMA,
@@ -901,6 +901,12 @@ document.getElementById("btn-run-sandbox").addEventListener("click", async () =>
   if (!input) return;
 
   box.style.display = "block";
+  await cloudConfigCheck;
+  const notice = promptRunCloudNotice(lastModelReport, { cloudConfigured });
+  if (notice && !(await openConsent(notice, "Send and run"))) {
+    box.textContent = "Cancelled. Nothing was sent.";
+    return;
+  }
   box.textContent = "Running the prompt with the available model...";
 
   const startTime = performance.now();
@@ -984,7 +990,7 @@ document.getElementById("btn-eval-save").addEventListener("click", async () => {
 // when cloud can be used. They share one consent box. While it is open the
 // competing actions are disabled, so a second click cannot replace what the
 // pending "Send" would do. openConsent resolves true on Send, false on Cancel.
-const CONSENT_BLOCKED_BUTTONS = ["btn-eval-run", "btn-eval-improve", "btn-autofill-now"];
+const CONSENT_BLOCKED_BUTTONS = ["btn-eval-run", "btn-eval-improve", "btn-autofill-now", "btn-run-sandbox"];
 let consentResolve = null;
 let consentDisabledBefore = null;
 function openConsent(notice, yesLabel) {
