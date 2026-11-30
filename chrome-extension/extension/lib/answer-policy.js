@@ -71,9 +71,12 @@ export function supportedSentences(text, factLines, { pageLines = [] } = {}) {
     const ws = words(sent);
     let best = null;
     let bestScore = 0;
-    // A claim about "I" must rest on the person's own vault text. A page that says "we won X" is a claim
-    // about the organization, so overlap with page text alone never makes "I won X" supported.
-    const aboutMe = pageSet.size > 0 && FIRST_PERSON_RE.test(sent);
+    // Sentences about the applicant fail closed: every substantive word must appear in the person's own
+    // vault lines. A page that says "we won X" is a claim about the organization, and a model may also
+    // invent words found nowhere, so partial overlap is never enough for an "I did X" claim. Organization
+    // sentences are supported by page text at the 0.6 overlap.
+    const aboutMe = FIRST_PERSON_RE.test(sent);
+    const need = aboutMe ? 1 : 0.6;
     for (const f of lines) {
       // For these sentences only the person's own lines count toward support; page-only words do not.
       const hit = ws.filter((w) => (aboutMe ? f.vault : f.w).has(w)).length;
@@ -81,7 +84,7 @@ export function supportedSentences(text, factLines, { pageLines = [] } = {}) {
       // On a tie the smaller set of lines wins, so an unneeded line is never shown as support.
       if (score > bestScore || (score > 0 && score === bestScore && f.parts.length < best.length)) { bestScore = score; best = f.parts; }
     }
-    if (ws.length === 0 || bestScore >= 0.6) {
+    if (ws.length === 0 || bestScore >= need) {
       kept.push(sent);
       for (const fact of best || []) support.push({ sentence: sent, fact });
     } else dropped.push(sent);
