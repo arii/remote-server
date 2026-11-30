@@ -69,9 +69,7 @@ class TestRouteStartTier(unittest.TestCase):
             mock.patch.dict(sys.modules, {"backend.shared": None}),
             self.assertRaises(ImportError),
         ):
-            qr.route_start_tier(
-                fresh, "default", "default", "o/r#1", "default"
-            )
+            qr.route_start_tier(fresh, "default", "default", "o/r#1", "default")
 
 
 if __name__ == "__main__":
