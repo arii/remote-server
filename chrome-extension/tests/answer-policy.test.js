@@ -179,4 +179,11 @@ describe("who a claim is about", () => {
       expect(supportedSentences(s, lines, { pageLines: awardPage }).kept).toEqual([]);
     }
   });
+  it("first-person claims fail closed on short verbs, negations and content-free sentences", () => {
+    const vault = ["Role: Software engineer working on robot perception code"];
+    for (const s of ["I lost robot perception code.", "I did not work on robot perception code.", "I quit.", "I hate it."]) {
+      expect(supportedSentences(s, vault).kept).toEqual([]);
+    }
+    expect(supportedSentences("I am a robot perception engineer.", vault).kept.length).toBe(1);
+  });
 });
