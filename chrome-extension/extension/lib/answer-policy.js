@@ -45,6 +45,11 @@ export function isUserConfirmed(entry, query) {
 const STOP = new Set(["about", "which", "their", "there", "would", "could", "should", "these", "those", "where", "while", "being", "other", "using", "through"]);
 // Light stemming so "sets"/"setting" and "controls"/"controlling" count as the same word.
 const stem = (w) => (w.length > 6 ? w.replace(/(ing|ed|es|s)$/, "") : w.replace(/s$/, "")).replace(/([^aeiou])\1$/, "$1");
+// Function words that carry no claim by themselves. Everything else in a first-person sentence, including
+// short verbs and negations ("lost", "quit", "not", "never"), must appear in the person's own lines.
+const FIRST_PERSON_FUNCTION_WORDS = new Set(["i", "am", "a", "an", "the", "and", "of", "in", "on", "at", "to", "for", "with", "my", "me", "as", "is", "are", "was", "were", "have", "has", "had", "by", "from", "that", "this", "it", "its", "also", "about", "ve", "m", "d", "ll", "s"]);
+const FUNCTION_STEMS = new Set([...FIRST_PERSON_FUNCTION_WORDS].map((w) => stem(w)));
+const tokens = (s) => (norm(s).match(/[a-z]+/g) || []).map(stem);
 const words = (s) => (norm(s).match(/[a-z]{5,}/g) || []).filter((w) => !STOP.has(w)).map(stem);
 
 // Keep only sentences whose content words are mostly present in one fact line.
@@ -61,7 +66,8 @@ export function supportedSentences(text, factLines, { pageLines = [] } = {}) {
     parts,
     w: new Set(words(parts.join(" "))),
     // words that come from the person's own (non-page) lines
-    vault: new Set(words(parts.filter((x) => !pageSet.has(x)).join(" ")))
+    vault: new Set(words(parts.filter((x) => !pageSet.has(x)).join(" "))),
+    vaultTokens: new Set(tokens(parts.filter((x) => !pageSet.has(x)).join(" ")))
   });
   const lines = raw.flatMap((l, i) => [mk([l]), ...(i + 1 < raw.length && raw[i + 1] ? [mk([l, raw[i + 1]])] : [])]);
   const kept = [];
@@ -84,7 +90,10 @@ export function supportedSentences(text, factLines, { pageLines = [] } = {}) {
       // On a tie the smaller set of lines wins, so an unneeded line is never shown as support.
       if (score > bestScore || (score > 0 && score === bestScore && f.parts.length < best.length)) { bestScore = score; best = f.parts; }
     }
-    if (ws.length === 0 || bestScore >= need) {
+    // First-person: also every short word (verbs, negations) must be in one supporting vault line, and a
+    // sentence with no content words at all is dropped, not kept.
+    const shortOk = !aboutMe || (ws.length > 0 && lines.some((f) => tokens(sent).every((t) => FUNCTION_STEMS.has(t) || f.vaultTokens.has(t))));
+    if (aboutMe ? shortOk && bestScore >= need : ws.length === 0 || bestScore >= need) {
       kept.push(sent);
       for (const fact of best || []) support.push({ sentence: sent, fact });
     } else dropped.push(sent);
