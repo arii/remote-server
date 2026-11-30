@@ -685,6 +685,7 @@ class QueueWorkerGateEnv(unittest.TestCase):
             runner.write_json(
                 directory / "job.json",
                 {
+                    "attempt_id": "attempt-7",
                     "issue": {
                         "repo": "owner/repo",
                         "number": 7,
@@ -701,11 +702,14 @@ class QueueWorkerGateEnv(unittest.TestCase):
             cli = mock.Mock()
             original = os.getcwd()
 
-            def capture(argv):
+            def capture(argv, *, task_id, attempt_id, prior_trace_ids):
                 seen.update(
                     {
                         "claim": os.environ.get("PIPELINE_REQUIRE_CLAIM"),
                         "receipts": os.environ.get("PIPELINE_REQUIRE_RECEIPTS"),
+                        "task_id": task_id,
+                        "attempt_id": attempt_id,
+                        "prior_trace_ids": prior_trace_ids,
                     }
                 )
                 return 0
@@ -716,7 +720,9 @@ class QueueWorkerGateEnv(unittest.TestCase):
                 mock.patch.object(runner, "install_budget_guard"),
                 mock.patch.object(runner, "refresh_spend", return_value=0.0),
                 mock.patch.object(
-                    runner, "coverage", return_value={"reconciled": True}
+                    runner,
+                    "coverage",
+                    return_value={"reconciled": True, "trace_ids": []},
                 ),
                 mock.patch.dict(sys.modules, {"pipeline": mock.MagicMock()}),
                 mock.patch.object(
@@ -740,7 +746,15 @@ class QueueWorkerGateEnv(unittest.TestCase):
                 finally:
                     os.chdir(original)
         self.assertEqual(
-            seen, {"claim": "1", "receipts": "1"}, f"worker env gates missing: {seen}"
+            seen,
+            {
+                "claim": "1",
+                "receipts": "1",
+                "task_id": "owner/repo#7",
+                "attempt_id": "attempt-7",
+                "prior_trace_ids": [],
+            },
+            f"worker env gates missing: {seen}",
         )
 
 
