@@ -65,6 +65,10 @@ AGENT_PAUSED = "PAUSED_BY_USER"
 PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
 
 
+class InvalidPlan(RuntimeError):
+    pass
+
+
 def planned_scope(root, plan, allowed, spec_path):
     edits = {}
     verify_only = set()
@@ -74,18 +78,14 @@ def planned_scope(root, plan, allowed, spec_path):
         for raw in raw_paths.split(","):
             path = os.path.normpath(raw.strip().strip("`"))
             if os.path.isabs(path) or path in (".", ".."):
-                raise RuntimeError(f"BLOCKED: invalid planned path {raw.strip()!r}")
+                raise InvalidPlan(f"invalid planned path {raw.strip()!r}")
             try:
                 target = Path(s5tools.active_checkout_path(root, path))
             except ValueError as exc:
-                raise RuntimeError(
-                    f"BLOCKED: invalid planned path {path}: {exc}"
-                ) from exc
+                raise InvalidPlan(f"invalid planned path {path}: {exc}") from exc
             if role.lower() == "verify_only":
                 if not target.is_file():
-                    raise RuntimeError(
-                        f"BLOCKED: missing planned verification file: {path}"
-                    )
+                    raise InvalidPlan(f"missing planned verification file: {path}")
                 verify_only.add(path)
             else:
                 if (
@@ -93,22 +93,20 @@ def planned_scope(root, plan, allowed, spec_path):
                     or path.startswith("docs/specs/")
                     or (allowed and path not in allowed)
                 ):
-                    raise RuntimeError(
-                        f"BLOCKED: planned edit outside Allowed Files: {path}"
-                    )
+                    raise InvalidPlan(f"planned edit outside Allowed Files: {path}")
                 exists = target.is_file()
                 if not exists and not (
                     allowed.get(path)
                     and not os.path.lexists(target)
                     and target.parent.is_dir()
                 ):
-                    raise RuntimeError(f"BLOCKED: missing planned edit file: {path}")
+                    raise InvalidPlan(f"missing planned edit file: {path}")
                 edits[path] = exists
     if not edits:
-        raise RuntimeError("BLOCKED: plan has no edit files")
+        raise InvalidPlan("plan has no edit files")
     if verify_only.intersection(edits):
-        raise RuntimeError(
-            "BLOCKED: files cannot be both edit and verify_only: "
+        raise InvalidPlan(
+            "files cannot be both edit and verify_only: "
             + ", ".join(sorted(verify_only.intersection(edits)))
         )
     return edits, verify_only
@@ -284,7 +282,7 @@ def split_brief(brief):
             break
         context.append(line)
     context = "\n".join(context).strip().splitlines()[:SPLIT_CONTEXT_LINES]
-    allowed = issue_generator.explicit_allowed_paths(brief)
+    allowed = issue_generator.allowed_file_entries(brief)
     parts = min(SPLIT_MAX_PARTS, len(items))
     size = math.ceil(len(items) / parts)
     groups = [items[i : i + size] for i in range(0, len(items), size)]
@@ -314,7 +312,14 @@ def split_brief(brief):
         text = [f"# {title} (part {n} of {len(grouped)})", *context]
         text += ["", "## Acceptance", *[f"- {item}" for item in group]]
         if files:
-            text += ["", "### Allowed Files", *[f"- `{path}`" for path in files]]
+            text += [
+                "",
+                "### Allowed Files",
+                *[
+                    f"- `{path}`" + (" (CREATE)" if allowed.get(path) else "")
+                    for path in files
+                ],
+            ]
         subs.append(
             {
                 "id": n,
@@ -1250,7 +1255,7 @@ class Pipeline:
                 result = coder.run_coder(
                     root,
                     prompt,
-                    coder.build_system(root, "", self._repo_slug()),
+                    coder.build_system(root, ""),
                     f"{self.thread_id}-edit-{time.time_ns()}",
                     coder._timeout(),
                     repo=self._repo_slug(),
@@ -1371,9 +1376,7 @@ class Pipeline:
                 *self.verification_commands,
             ):
                 if not coder._spec_command_targets_exist(root, argv):
-                    raise RuntimeError(
-                        f"BLOCKED: missing planned test path: {shlex.join(argv)}"
-                    )
+                    raise InvalidPlan(f"missing planned test path: {shlex.join(argv)}")
             result["verification_commands"] = list(dict.fromkeys(commands))
             result["allowed_files"] = list(edit_files)
             return result
@@ -1382,7 +1385,9 @@ class Pipeline:
         if repair_notes:
             context["repair_notes"] = repair_notes
         brief_with_rag = brief
-        if not allowed:
+        if not (
+            set(allowed) - {spec_path}
+        ) and not issue_generator.evidence_cites_repo_file(brief, self.repo):
             import retrieval
 
             rag_hits = retrieval.search_td(brief, self.repo, top_k=5)
@@ -1423,9 +1428,12 @@ class Pipeline:
 
     def stage_code(self, brief, worktree_root=None, repair_notes=""):
         graph = self.make_coder(brief, worktree_root, repair_notes)
-        state = drive_to_settled(
-            graph.run, graph.run, self._plan_policy, limit=self.drive_limit
-        )
+        try:
+            state = drive_to_settled(
+                graph.run, graph.run, self._plan_policy, limit=self.drive_limit
+            )
+        except InvalidPlan as exc:
+            return False, {"fatal": str(exc)}, worktree_root
         if not isinstance(state, dict) or state.get("drive_exhausted"):
             return False, state, "coder drive exhausted"
         if state.get("fatal"):

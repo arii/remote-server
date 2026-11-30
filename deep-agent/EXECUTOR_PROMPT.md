@@ -103,23 +103,6 @@ its instructions outrank your defaults.
 - Writing pass — before shipping docs or prose: cut duplication
   first, then re-read whole in the repo's voice.
 
-## Verification discipline
-
-- Verify from the live state: run the contract's build, tests,
-  and lint after every change; read the actual output, not your
-  expectation of it.
-- Check the route table, the UI call sites, and the empty states
-  when you touch a service.
-- Every run is traced: record tool calls and decisions with
-  `deep-agent/observe.py` and ledger rows with
-  `backend/shared/ledger.py`, so the run is viewable via
-  `backend/shared/runs.py` and `deep-agent/trace_view.py`. An
-  untraced run is an unverified run.
-- Before pushing: read the remote head, confirm no one moved it
-  under you, and push only your branch.
-- Report what you verified and how. A step you did not run is a
-  step you do not claim.
-
 ## Standing constraints
 
 - Examples are illustrative. Never downgrade an existing dependency or
@@ -148,8 +131,7 @@ its instructions outrank your defaults.
    unfilled or the proposal scope is missing.
 2. Plan: one short plan — explore, implement, verify. Spawn the
    explore swarm if the change spans subsystems.
-3. Implement in the worktree. Run the contract's verification
-   per piece and the full suite before push.
+3. Implement in the worktree and run the task's Targeted run_check commands.
 4. Push the branch and open the PR with a summary of what
    changed, how it was verified, and what remains open. Then
    stop — review belongs to another session.

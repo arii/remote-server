@@ -205,19 +205,14 @@ TERMINAL_NUDGE = (
     "from the task. Do not make additional changes in this reply."
 )
 
-CODER_RULES = (
-    """You are implementing the task below in the checkout at {worktree}. Rules:
+CODER_RULES = """You are implementing the task below in the checkout at {worktree}. Rules:
 - File paths are repo-relative like frontend/src/views/NowView.tsx; never use absolute paths or a leading /.
 - Start with the planned file reads when provided; otherwise start discovery with ls(path="."). Never list the parent checkout.
 - Only change files the task needs; when a scope list is given, stay inside it.
 - Read before editing; keep diffs minimal and match surrounding style.
 - Invoke tools through the function-calling interface. Never print JSON commands or pretend a prose command executed.
-- Verify with run_check (the touched area's tests/lint) before finishing.
 - Do NOT commit, push, or open PRs; leave changes in the working tree.
 - End with a short summary: files changed + verification run, then a final DONE #<issue> or BLOCKED #<issue> line."""
-    + "\n\n"
-    + verification_guidance()
-)
 
 # Plan-then-implement (#654): deterministic multi-file bar, no LLM
 # judge. CODER_PLAN=always forces planning, =never skips it.
@@ -236,19 +231,15 @@ FILE_TOKEN_RE = re.compile(
 URL_RE = re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE)
 PROSE_ABBREVS = frozenset({"e.g", "i.e"})
 
-PLAN_PROMPT = (
-    """Before writing any code, produce an implementation plan for the task below. Call the propose_plan tool exactly once with your plan, then stop. Do not call any other tool. Do not write or edit any file.
+PLAN_PROMPT = """Before writing any code, produce an implementation plan for the task below. Call the propose_plan tool exactly once with your plan, then stop. Do not call any other tool. Do not write or edit any file.
 
-Plan shape — numbered steps; each step names its files and its checks:
+Plan shape — numbered steps naming edit files:
 PLAN:
-1. <step> [files: <paths>] [checks: <commands>]
+1. <step> [files: <paths>]
 2. ...
 
 Task:
 {brief}"""
-    + "\n\n"
-    + verification_guidance()
-)
 
 # Replan/runbook skill for the plan + validated_replanner loop. The
 # registry tolerates a missing skills dir (worktrees), yielding PLAN_PROMPT
@@ -403,7 +394,7 @@ def parse_args(argv):
     return args
 
 
-def build_system(worktree, context, repo=None):
+def build_system(worktree, context):
     """Coder rules plus spawner context, static head first.
 
     The rules block is identical every turn; per-task context varies,
@@ -411,10 +402,6 @@ def build_system(worktree, context, repo=None):
     separator. Any provider-side prefix cache then survives new tasks.
     """
     rules = CODER_RULES.format(worktree=worktree)
-    if repo is not None:
-        # Swap the default verification policy for the repo's profile
-        # (identical text for unprofiled/unknown repos).
-        rules = rules.replace(verification_guidance(), verification_guidance(repo))
     if context and context.strip():
         return rules + "\n\n---\n\n" + context.strip()
     return rules
@@ -605,6 +592,8 @@ def _spec_command_targets_exist(worktree, argv):
     inspect, pnpm, vitest, bare `pytest`) pass through unfiltered.
     """
     tupled = tuple(argv)
+    if tupled[:1] == ("PYTHONPATH=./deep-agent",):
+        tupled = tupled[1:]
 
     def exists_file(name):
         try:
@@ -626,8 +615,13 @@ def _spec_command_targets_exist(worktree, argv):
         return True
     if tupled[:3] == ("python3", "-m", "pytest") or tupled[:1] == ("pytest",):
         rest = tupled[3:] if tupled[:1] == ("python3",) else tupled[1:]
-        targets = [arg.split("::")[0] for arg in rest if not arg.startswith("-")]
-        return all(exists_file(target) for target in targets)
+        args = iter(rest)
+        for arg in args:
+            if arg in ("-k", "-m", "-p"):
+                next(args, None)
+            elif not arg.startswith("-") and not exists_file(arg.split("::")[0]):
+                return False
+        return True
     if tupled[: len(FRONTEND_VITEST_PREFIX)] == FRONTEND_VITEST_PREFIX:
         return all(
             exists_file(f"frontend/{path}")
@@ -857,7 +851,7 @@ def targeted_checks(worktree, files, repo, brief=None):
         cmd = shlex.join((*prefix, path.as_posix()))
         if check_allowed(shlex.split(cmd), repo) and cmd not in commands:
             commands.append(cmd)
-    return commands[:8]
+    return commands
 
 
 def check_hints(worktree, files, repo, brief=None):
@@ -3237,6 +3231,8 @@ def run_coder(
     except CoderBudgetExceeded:
         raise
     except Exception:
+        if first_edit is not None:
+            raise
         result = _try_cli_fallback(
             twt_errors,
             config=cli_fallback,
