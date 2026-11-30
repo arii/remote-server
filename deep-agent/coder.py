@@ -1493,7 +1493,10 @@ def build_filesystem_backend(worktree):
             from deepagents.backends.protocol import EditResult
             from deepagents.backends.utils import perform_string_replacement
 
-            if os.path.splitext(file_path)[1].lower() not in SYNTAX_CHECKED_SUFFIXES:
+            check_syntax = (
+                os.path.splitext(file_path)[1].lower() in SYNTAX_CHECKED_SUFFIXES
+            )
+            if not check_syntax and (replace_all or not old_string):
                 return super().edit(file_path, old_string, new_string, replace_all)
             source = edit_source(self, file_path)
             if source is None:
@@ -1503,14 +1506,17 @@ def build_filesystem_backend(worktree):
             source, old_string, new_string = (
                 normalize_newlines(part) for part in (source, old_string, new_string)
             )
-            if not replace_all and old_string.strip() and source.count(old_string) > 1:
-                return EditResult(
-                    error=f"Error: old_string matches {source.count(old_string)} "
-                    f"regions in '{file_path}', not one — it would duplicate or "
-                    f"scatter the edit. Pass a longer old_string that matches "
-                    f"exactly once, or set replace_all=true to replace every "
-                    f"occurrence deliberately."
+            if not replace_all and old_string and source.count(old_string) > 1:
+                lines = ", ".join(
+                    str(source.count("\n", 0, match.start()) + 1)
+                    for match in re.finditer(re.escape(old_string), source)
                 )
+                return EditResult(
+                    error=f"Error: old_string is not unique in '{file_path}'; "
+                    f"matching line numbers: {lines}. Use more context or replace_lines."
+                )
+            if not check_syntax:
+                return super().edit(file_path, old_string, new_string, replace_all)
             proposal = perform_string_replacement(
                 source, old_string, new_string, replace_all
             )
@@ -1756,6 +1762,9 @@ def worktree_file_middleware(worktree, written_files, read_cache=None, *, repo=N
                         name=call["name"],
                         status="success",
                     )
+
+        if call["name"] == "edit_file" and getattr(result, "status", None) == "error":
+            return result
 
         # Enforce deterministic head/tail output truncation across tools
         if call["name"] != "read_file" and isinstance(
