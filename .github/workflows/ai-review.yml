@@ -39,7 +39,7 @@ jobs:
           python-version: '3.11'
 
       - name: install boomtick td CLI
-        run: pip install "git+https://github.com/arii/boomtick.git@a0c62ee55460de42037ed37fb5d2289b692e3043#subdirectory=cli"
+        run: pip install "git+https://github.com/arii/boomtick.git@8a480fb90e5807fe796bb3eadc032098e3d30330#subdirectory=cli"
 
       - name: Verify review dependency
         run: command -v td
