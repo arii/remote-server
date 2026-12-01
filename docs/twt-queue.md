@@ -634,15 +634,6 @@ own freshness window. Optional overrides: `LEDGER_STAMP_DIR`,
 `LEDGER_STAMP_STAMPS`, `LEDGER_STAMP_HEARTBEAT`, `LEDGER_STAMP_LOG`. Log lines
 start with `STAMP` in `~/twt/queue/kiro-gate.log`.
 
-On S5, the terminal has a read-only mount of the host's
-`${HOST_HOME:-/home/ari}/twt/run` at `/run/twt`, but it cannot see the default
-heartbeat under the host's `~/twt/queue`. In the **host** user's service
-environment file set `LEDGER_STAMP_HEARTBEAT=/home/ari/twt/run/ledger-stamp.heartbeat`
-(adjust for `HOST_HOME` if overridden), leaving the stamps and logs in their
-existing locations. Then run `systemctl --user restart twt-ledger-stamp.service`
-as the host service owner. After a successful stamp pass, the queue status
-inside the terminal reads the heartbeat from `/run/twt/ledger-stamp.heartbeat`.
-
 ## Checks
 
 With the existing deep-agent verification environment active:
