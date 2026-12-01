@@ -62,20 +62,18 @@ attempts bill per token instead of serving as a zero-cost fallback, and
 when TWT_DAILY_BUDGET_USD is set they pass through the same daily budget
 gate as Nebius. Nebius remains the paid fallback.
 
-### Strong coder tier
+### Pipeline model routing
 
-The `strong` model tier always sends `route:strong`: the gateway resolves
-the model from its synced catalog (or `TWT_OLLAMA_STRONG_MODEL` for the
-local exception). The client sends no `provider_models` on this route
-and never carries the fast selection. There is no environment override
-path: a set `CODER_STRONG_MODEL` is ignored (issue #1798), and the old
-client-side `TWT_STRONG_MODELS` copy is dead (the gateway never read it).
+All TwT pipeline stages (spec, planner, coder and audit) send
+`route:strong`. The gateway resolves the model from its synced catalog
+(or `TWT_OLLAMA_STRONG_MODEL` for the local exception). Pipeline requests
+send no per-provider model pins. Only the pipeline planner sets
+`reasoning_effort=low`.
 
 With `TWT_PREFLIGHT_REQUIRED=1`, preflight checks `/v1/models` before any
 `/v1/chat/completions` request. A concrete id missing from the catalog
-raises `TwTPreflightError` naming `CODER_STRONG_MODEL` and the available
-ids. For `route:strong` (absent from the catalog) no model map is
-checked. The default route still preflights its stage `provider_models`.
+raises `TwTPreflightError`. For `route:strong` (absent from the catalog)
+no model map is checked.
 
 Local and hosted traces share the same private database
 and appear together in `twt inspect` and `twt report`.
@@ -116,20 +114,3 @@ is removed from the tool registry, not merely hidden from the model.
 
 The service adapter tests require installing the pinned TwT package in
 the test environment in addition to the deep-agent dependencies.
-
-Coder, spec and audit models keep the default TwT waterfall but send
-`provider_models: {"nvidia": "z-ai/glm-5.3-flash", "nebius": "zai-org/GLM-5.3-Flash"}`.
-NVIDIA serves the free GLM tier before Nebius; local and other free routes remain intact.
-Each stage sends `provider_reasoning_effort: {"nvidia": "low", "nebius": "low"}`.
-TwT translates this into `reasoning_effort=low` and GLM chat-template
-`reasoning_effort=low, clear_thinking=true` only at those providers.
-GLM thinking cannot be disabled; omitted effort defaults to `max`.
-See [NVIDIA's model guide](https://docs.nvidia.com/nim/large-language-models/latest/get-started/advanced/get-started-glm-5.3-flash.html)
-and [Nebius's API](https://docs.tokenfactory.nebius.com/api-reference/inference/create-chat-completion).
-The policy lives in `model_router.STAGE_NVIDIA_MODELS` and `STAGE_NEBIUS_MODELS`; optional
-`TWT_CODER_NEBIUS_MODEL`, `TWT_SPEC_NEBIUS_MODEL` and `TWT_AUDIT_NEBIUS_MODEL`
-override individual stages, with corresponding `TWT_<STAGE>_NVIDIA_MODEL` overrides.
-Local-only models never carry hosted selections or reasoning controls.
-TwT validates provider selections, preserves them in traces and strips this
-gateway-only field before upstream dispatch. An unavailable selected model
-fails closed rather than silently substituting a cheaper model at that step.

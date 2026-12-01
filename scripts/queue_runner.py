@@ -1091,8 +1091,6 @@ def worker(job_dir):
     tier = job.get("model_tier", "default")
     if tier == "strong":
         os.environ["S5_START_MODEL_TIER"] = "strong"
-    else:
-        os.environ["CODER_MODEL"] = "default"
     os.chdir(repo)
     result = {}
     stages = []

@@ -409,6 +409,41 @@ class TestRouting(AgentControlTestCase):
 
 @unittest.skipUnless(HAS_AGENT_DEPS, "needs deep-agent venv (langgraph)")
 class TestEvals(AgentControlTestCase):
+    def test_pipeline_twt_requests_use_the_strong_catalog_route(self):
+        from backend.shared import model_router
+        from backend.shared import twt_provenance
+
+        spec = {
+            "provider": "twt",
+            "model": "default",
+            "base_url": "http://localhost:8000/v1",
+            "provider_models": {"google": "old-model-pin"},
+        }
+        with (
+            mock.patch.dict(os.environ, {"TWT_CODER_GOOGLE_MODEL": "old-model-pin"}),
+            mock.patch.object(twt_provenance, "verify_gateway_capabilities") as verify,
+        ):
+            for stage in ("spec", "coder", "audit", None):
+                with self.subTest(stage=stage):
+                    model, resolved = model_router.build_chat_model(
+                        spec, stage=stage, preflight=True
+                    )
+                    payload = model._get_request_payload(
+                        "plan" if stage == "coder" else "task",
+                        **({"reasoning_effort": "low"} if stage == "coder" else {}),
+                    )
+                    route = "route:strong" if stage else "default"
+                    self.assertEqual(
+                        (resolved["model"], payload["model"]), (route, route)
+                    )
+                    self.assertNotIn("provider_models", payload)
+                    self.assertEqual(
+                        payload.get("reasoning_effort"),
+                        "low" if stage == "coder" else None,
+                    )
+                    if stage:
+                        self.assertIsNone(verify.call_args.kwargs["provider_models"])
+
     def test_large_file_edit_requires_grep_and_local_read(self):
         import coder
         from langchain_core.messages import ToolMessage

@@ -603,11 +603,18 @@ PROFILE_PROVIDERS = {
 PIPELINE_STAGES = frozenset(("coder", "spec", "audit"))
 
 
-def preflight_gateway(spec=None, expected_sha=None, stage=None):
-    """Preflight check for TwT gateway capabilities and provenance before paid inference."""
+def _pipeline_model_spec(spec, stage):
     spec = dict(spec) if spec else resolve_llm()
     if stage is not None and stage not in PIPELINE_STAGES:
         raise ValueError(f"unknown pipeline model stage: {stage}")
+    if stage is not None and spec.get("provider") == "twt":
+        spec["model"] = TWT_STRONG_ROUTE
+    return spec
+
+
+def preflight_gateway(spec=None, expected_sha=None, stage=None):
+    """Preflight check for TwT gateway capabilities and provenance before paid inference."""
+    spec = _pipeline_model_spec(spec, stage)
     if spec.get("provider") != "twt":
         return
     from backend.shared import twt_provenance
@@ -619,19 +626,6 @@ def preflight_gateway(spec=None, expected_sha=None, stage=None):
     provider_models = (
         dict(spec.get("provider_models") or {}) if is_default_route else {}
     )
-    if stage is not None and not provider_models and is_default_route:
-        for provider_name in (
-            "nvidia",
-            "nebius",
-            "google",
-            "groq",
-            "openrouter",
-            "sambanova",
-            "cloudflare",
-        ):
-            override = _env(f"TWT_{stage.upper()}_{provider_name.upper()}_MODEL")
-            if override:
-                provider_models[provider_name] = override
     extra = {}
     if model == TWT_STRONG_ROUTE:
         # route:strong resolves gateway-side and is absent from
@@ -662,44 +656,14 @@ def build_chat_model(
     Ollama base_url. Returns (model, spec). max_tokens is an optional
     per-caller output budget, clamped to PIPELINE_MAX_TOKENS.
     """
-    spec = dict(spec) if spec else resolve_llm()
-    if stage is not None and stage not in PIPELINE_STAGES:
-        raise ValueError(f"unknown pipeline model stage: {stage}")
-    is_twt_default = (
-        spec.get("provider") == "twt" and spec.get("model") in TWT_DEFAULT_ROUTES
-    )
-    if is_twt_default and stage is not None:
-        provider_models = {}
-        for provider_name in (
-            "nvidia",
-            "nebius",
-            "google",
-            "groq",
-            "openrouter",
-            "sambanova",
-            "cloudflare",
-        ):
-            override = _env(f"TWT_{stage.upper()}_{provider_name.upper()}_MODEL")
-            if override:
-                provider_models[provider_name] = override
-        if provider_models:
-            spec["provider_models"] = provider_models
-        else:
-            spec.pop("provider_models", None)
-        spec.pop("provider_reasoning_effort", None)
-    elif spec.get("provider") == "twt":
+    spec = _pipeline_model_spec(spec, stage)
+    if spec.get("provider") == "twt":
         spec.pop("provider_models", None)
         spec.pop("provider_reasoning_effort", None)
     kwargs = chat_kwargs(spec)
     if max_tokens is not None:
         budget_key = "num_predict" if spec.get("provider") == "ollama" else "max_tokens"
         kwargs[budget_key] = min(max_tokens, PIPELINE_MAX_TOKENS)
-    if is_twt_default and spec.get("provider_models"):
-        kwargs["extra_body"] = {"provider_models": spec["provider_models"]}
-        if spec.get("provider_reasoning_effort"):
-            kwargs["extra_body"]["provider_reasoning_effort"] = spec[
-                "provider_reasoning_effort"
-            ]
     if preflight or _env("TWT_PREFLIGHT_REQUIRED") == "1":
         preflight_gateway(spec=spec, stage=stage)
     from backend.shared import twt_receipts

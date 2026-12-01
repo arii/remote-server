@@ -469,17 +469,12 @@ only on the GitHub `ready` label; no intake status maps to that label, so a
 
 ## Strong-tier routing
 
-The worker always runs with `NEBIUS_ONLY=1` and no `CODER_MODEL`, so an ordinary
-attempt uses TwT model `default`, which TwT routes local-first and can burn its
-whole timeout on a hard issue. A **strong** attempt instead sends
-`route:strong` to TwT from the first coder call (no environment override
-path; issue #1798). TwT resolves the strong model from the live catalog,
-trying the local strong model before eligible free providers and Nebius
-last. The coder's ordinary `default` route is not used,
-so the bounded fallback above (it fires only for `default`) cannot
-double-escalate a strong attempt. That
-fallback stays as the in-attempt safety net for ordinary attempts. The tier chosen
-here is only the starting tier; once strong, pipeline repair cycles stay strong.
+Every pipeline TwT request uses `route:strong` from the first call,
+including spec generation, planning, coding and audit. The gateway chooses
+from its synced catalog; the worker does not pin a provider model. The
+queue's start-tier decision still controls the minimum-headroom check for
+attempts marked strong; it no longer selects the price-first model route
+for ordinary attempts.
 
 Starting tier is decided per attempt by the supervisor:
 
@@ -518,12 +513,8 @@ It emits a decision into `job.json["routing"]`:
   the strongest model the budget supports across the whole catalog, not one
   env-pinned endpoint.
 
-The worker applies the picks after clearing inherited `CODER_*` env vars:
-`picks.fast.model` → `CODER_MODEL`, `picks.strong.model` →
-`CODER_STRONG_MODEL`, so both tiers resolve to a `provider/id` pin TwT serves
-directly instead of the `default`/`route:strong` waterfalls. When the router
-cannot pick (catalog unreachable, no eligible model) `routing` carries an
-`error` and the run keeps the configured environment unchanged.
+The picks are recorded for diagnostics only; the worker clears inherited
+coder model settings and leaves model selection to TwT.
 
 Every decision is logged to the run ledger as a `routing-decision` event row
 (features, rules, candidate counts, picks, estimated call cost) via
@@ -552,8 +543,7 @@ Where to read the tier: the supervisor prints
 `coder via twt:<model> (tier=strong)`; `job.json` has `model_tier` and
 `tier_reason`; `summary.json` has `tier`, `tier_reason`, `strong_model`; and
 `status.json` `attempts["owner/repo#N"]` lists tier, reason, status and exit code
-per attempt. Known gaps: the plan and resume coder paths still call
-`build_model(CODER_MODEL)` without a tier, and ledger rows carry no tier tag.
+per attempt. Ledger rows carry no tier tag.
 
 ## Coder call budget, splitting and resume
 
@@ -625,13 +615,6 @@ returns `{"issue", "title", "problem"}`), posted to the Agent Ledger.
 
 ### Strong routing profile prerequisite
 
-The example above uses `CODER_STRONG_MODEL=route:strong`. It requires a TwT
-gateway version with the strong profile (Boomtick PR1407). Configure stronger
-provider model IDs using the gateway's `TWT_STRONG_MODELS` JSON map and an
-installed local model using `TWT_OLLAMA_STRONG_MODEL`, then sync its catalog.
-The profile tries local Ollama first, eligible free providers next and Nebius
-last, with the existing daily budget and receipts. Keep the gateway's
-`TWT_DAILY_BUDGET_USD=5` cap; this example does not change the cap or authorize
-extra provider calls. Do not use this value against an older gateway that
-only accepts default routes and exact model IDs. This is documentation, not
-a change to a running coder or host configuration.
+Pipeline requests require a TwT gateway that supports `route:strong`.
+Keep its catalog synced and its existing daily budget and receipt controls
+enabled.
