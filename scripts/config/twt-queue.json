@@ -18,6 +18,8 @@
   ],
   "runtime_command": [],
   "worker_python": "/opt/venvs/td/bin/python",
+  "worker_container": "remote-terminal-1",
+  "twt_container": "remote-twt-1",
   "cap_usd": 5.0,
   "max_common_failures": 3,
   "strong_after_failures": 2,

@@ -63,6 +63,12 @@ Check with `<runtime_command> env PYTHONPATH=<checkout>/deep-agent:<checkout>
 observe; print(model_router.__file__, observe.__file__)"`. Receipt reconciliation
 remains fail-closed and completed-issue state is preserved.
 
+For Docker deployments set `worker_container` and `twt_container` to the actual
+container names; the supervisor needs access to their Docker daemon. Retry
+checks record the container image IDs and TwT's image revision label (older
+unlabeled TwT builds are identified by image ID), plus the installed `td` pin
+and `rg` version in the configured worker runtime.
+
 For a container, `runtime_command` can be
 `["docker", "exec", "-i", "CONTAINER"]`, with `worker_python` set to the
 interpreter path inside that container. This is an argv prefix, **not** the old
@@ -217,9 +223,11 @@ the supervisor lock, requires exactly one eligible manifest entry and a failed
 summary without a saved worker halt, and reconciles receipts before prioritizing
 the issue ahead of the normal manifest order. A terminal failure parks immediately
 unless it is a timeout, connection error, HTTP 429 or 5xx. These transient failures
-allow one retry per issue body and issue-branch HEAD. For other failures, change
-the issue body or commit a fix before running `--retry`; it reports the saved cause
-when it refuses. An explicit operator stop or pause may be resumed without
+allow one retry per issue body, issue-branch HEAD and environment. For other
+failures, fix the environment, update the issue body or commit a fix before
+running `--retry`; it reports the saved cause when it refuses. Failures saved
+before environment tracking have no baseline: an environment change alone
+cannot unpark them. An explicit operator stop or pause may be resumed without
 counting it as a transient retry. Both redispatch and `--retry` keep
 the issue's job directory, logs, receipt journals, branch and worktree in place.
 The stable task key is `owner/repo#N`; each attempt has its own receipt ID.
