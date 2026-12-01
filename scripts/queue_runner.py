@@ -616,6 +616,11 @@ class QueueLedger:
                     for label in issue_view(config, key, "labels")["labels"]
                 ):
                     continue
+                if any(
+                    label["name"] == "hold"
+                    for label in pr_head(config, repo, url)["labels"]
+                ):
+                    continue
                 checked_command(
                     self.gh
                     + [
@@ -1693,7 +1698,7 @@ def pr_head(config, repo, url):
                     repo,
                     "--json",
                     "url,state,headRefOid,isCrossRepository,statusCheckRollup,"
-                    "headRefName,isDraft,mergeStateStatus,mergeCommit,body,baseRefOid",
+                    "headRefName,isDraft,mergeStateStatus,mergeCommit,body,baseRefOid,labels",
                 ],
                 text=True,
                 timeout=30,
@@ -1711,6 +1716,11 @@ def pr_head(config, repo, url):
         or not re.fullmatch(r"[a-f0-9]{40}", str(pr.get("baseRefOid")))
         or not isinstance(pr.get("statusCheckRollup"), list)
         or not all(isinstance(check, dict) for check in pr["statusCheckRollup"])
+        or not isinstance(pr.get("labels"), list)
+        or not all(
+            isinstance(label, dict) and isinstance(label.get("name"), str)
+            for label in pr["labels"]
+        )
         or not isinstance(pr.get("headRefName"), str)
         or type(pr.get("isDraft")) is not bool
         or not isinstance(pr.get("mergeStateStatus"), str)
