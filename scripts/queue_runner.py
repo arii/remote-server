@@ -1260,10 +1260,10 @@ def worker_command(config, mode, directory):
 
 
 def review_worker(directory):
-    from backend.shared import done_review, queue_audit, twt_receipts
-
     request = read_json(directory / "review-request.json")
     state = configure_worker(directory, request)
+    from backend.shared import done_review, queue_audit, twt_receipts
+
     audit = queue_audit.QueueAudit(
         directory,
         request["attempt_id"],
