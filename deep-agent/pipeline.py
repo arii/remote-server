@@ -16,6 +16,10 @@ BLOCKED = "BLOCKED"
 NO_CHANGES_NEEDED = "NO_CHANGES_NEEDED"
 MAX_CODER_BRIEF_CHARS = 24_000
 MAX_INLINE_DIFF_CHARS = 8_000
+DECISION_NUDGE = (
+    "You have enough context. Your next turn must be an edit, run_check, or DONE: "
+    '`DONE`, `already_resolved {...}`, or `needs_clarification {"question": "..."}`.'
+)
 
 
 def run_td(argv, cwd=None, timeout=300):
@@ -169,6 +173,7 @@ class Pipeline:
         self.submit_url = ""
         self.stall_reason = None
         self.already_resolved = None
+        self.needs_clarification = None
         self.conflicted_diff = ""
 
     def _default_branch(self):
@@ -533,19 +538,59 @@ class Pipeline:
             )
         if not (verified := audit.resolution_evidence(calls)):
             return "Evidence did not match executed calls. Copy the exact tool names and arguments."
-        subprocess.run(
-            ["git", "-C", self.worktree, "fetch", "origin", self.base_branch],
-            capture_output=True,
-            check=True,
-            timeout=60,
-        )
-        if self._changed_files(f"origin/{self.base_branch}"):
+        if self._diff_against_default():
             return (
                 "already_resolved requires no worktree diff against the default branch."
             )
         self.already_resolved = {
             "summary": audit.redact(summary.strip()),
             "calls": verified,
+        }
+        return ""
+
+    def _diff_against_default(self):
+        subprocess.run(
+            ["git", "-C", self.worktree, "fetch", "origin", self.base_branch],
+            capture_output=True,
+            check=True,
+            timeout=60,
+        )
+        return self._changed_files(f"origin/{self.base_branch}")
+
+    def _clarification(self, claim, audit):
+        if audit is None:
+            return "needs_clarification requires a queue audit."
+        try:
+            value = json.loads(claim.removeprefix("needs_clarification ").strip())
+        except ValueError:
+            value = None
+        question = value.get("question") if isinstance(value, dict) else None
+        question = " ".join(question.split()) if isinstance(question, str) else ""
+        if (
+            not 0 < len(question) <= 800
+            or len(question.split()) < 3
+            or not question.endswith("?")
+        ):
+            return "Provide one concrete question about what is missing or ambiguous."
+        if self._diff_against_default():
+            return "needs_clarification requires no worktree diff against the default branch."
+        evidence = []
+        if audit.log.exists():
+            with audit.log.open() as handle:
+                for line in handle:
+                    row = json.loads(line)
+                    if (
+                        row["type"] == "tool"
+                        and row.get("name") in {"grep", "read_file", "ls"}
+                        and row.get("status") in {"success", "not_found"}
+                    ):
+                        target = row.get("path") or "."
+                        evidence.append(
+                            f"{row['name']} {target[:160]} ({row['status']})"
+                        )
+        self.needs_clarification = {
+            "question": audit.redact(question),
+            "evidence": list(dict.fromkeys(evidence))[-3:],
         }
         return ""
 
@@ -576,6 +621,8 @@ class Pipeline:
         )
         from deepagents.middleware.filesystem import FilesystemMiddleware
         from langchain.agents import create_agent
+        from langchain.agents.middleware import before_model
+        from langchain_core.messages import HumanMessage
         from observe import TraceRecorder, default_trace_path, trace_middleware
 
         ok, detail = self.stage_init()
@@ -594,16 +641,26 @@ class Pipeline:
         recorder.run_start(
             "pipeline.py", self.thread_id, f"{spec['provider']}:{spec['model']}"
         )
+        nudged = False
+
+        @before_model
+        def decision_nudge(state, runtime):
+            nonlocal nudged
+            if audit and audit.no_progress_turns == 5 and not nudged:
+                nudged = True
+                return {"messages": [HumanMessage(content=DECISION_NUDGE)]}
+
         agent = create_agent(
             model=model,
-            system_prompt=build_system(
-                self.worktree, s5tools.verification_guidance(repo)
-            )
-            + (
-                '\n- If the default branch already satisfies the issue, make no edits and put `already_resolved {"summary":"why it is satisfied","calls":[{"name":"grep","args":{"query":"...","path":"..."}}]}` on the line before DONE, citing exact grep, read_file, or ls calls you actually ran.'
+            system_prompt=(
+                "Choose one DONE ending; always finish with DONE #<issue> on its own line:\n"
+                "- DONE: implement the change and run the checks.\n"
+                '- Already satisfied on the default branch: no edits; put `already_resolved {"summary":"why it is satisfied","calls":[{"name":"grep","args":{"query":"...","path":"..."}}]}` immediately before DONE, citing exact grep, read_file, or ls calls you ran.\n'
+                '- Missing information: no edits; put `needs_clarification {"question":"one concrete question?"}` immediately before DONE.\n\n'
                 if audit
                 else ""
-            ),
+            )
+            + build_system(self.worktree, s5tools.verification_guidance(repo)),
             tools=[
                 build_grep_tool(self.worktree),
                 build_edit_tool(backend),
@@ -611,6 +668,7 @@ class Pipeline:
                 check,
             ],
             middleware=[
+                decision_nudge,
                 *trace_middleware(recorder),
                 FilesystemMiddleware(
                     backend=backend,
@@ -633,6 +691,10 @@ class Pipeline:
                 detail = self._resolution(claim, audit)
                 if not detail:
                     return NO_CHANGES_NEEDED, self.already_resolved["summary"]
+            elif claim.startswith("needs_clarification"):
+                detail = self._clarification(claim, audit)
+                if not detail:
+                    return NO_CHANGES_NEEDED, self.needs_clarification["question"]
             elif audit and not self._changed_files(f"origin/{self.base_branch}"):
                 detail = "No changes found. If the issue is already satisfied, use the already_resolved DONE format with evidence; otherwise implement the missing change."
             else:
@@ -679,6 +741,11 @@ class Pipeline:
             **(
                 {"already_resolved": self.already_resolved}
                 if self.already_resolved
+                else {}
+            ),
+            **(
+                {"needs_clarification": self.needs_clarification}
+                if self.needs_clarification
                 else {}
             ),
             "cleaned": cleaned,

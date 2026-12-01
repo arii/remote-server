@@ -664,10 +664,15 @@ class QueueLedger:
 
         result = summary["result"]
         evidence = result.get("already_resolved")
-        if result.get("status") != "NO_CHANGES_NEEDED" or not evidence:
+        clarification = result.get("needs_clarification")
+        if result.get("status") != "NO_CHANGES_NEEDED" or not (
+            evidence or clarification
+        ):
             return self.track_pr(key, summary)
         if not self.session_base_url:
-            raise SafetyStop("already_resolved requires a configured session_base_url")
+            raise SafetyStop(
+                "no-change completion requires a configured session_base_url"
+            )
         ledger = os.environ.get(
             "CANONICAL_LEDGER_PATH", "/var/lib/buttons/deep-agent/ledger.jsonl"
         )
@@ -680,29 +685,38 @@ class QueueLedger:
             None,
         )
         if not session:
-            raise SafetyStop(f"no canonical run for already resolved issue {key}")
+            raise SafetyStop(f"no canonical run for no-change completion of {key}")
         session_url = f"{self.session_base_url.rstrip('/')}/api/agents/runs/{session}"
-        bullets = [
-            f"- {call['name']} {json.dumps(call['args'], sort_keys=True)} ({call['status']})"
-            for call in evidence["calls"]
-        ]
-        body = "\n".join(
-            [
+        if clarification:
+            lines = [
+                "Clarification needed before work can continue:",
+                "",
+                clarification["question"],
+                "",
+                "Evidence from this attempt: "
+                + (
+                    "; ".join(clarification["evidence"])
+                    or "no repository reads recorded."
+                ),
+            ]
+        else:
+            lines = [
                 "Already satisfied on the default branch; no changes required.",
                 "",
                 evidence["summary"],
                 "",
                 "Evidence (executed in this attempt):",
-                *bullets,
-                "",
-                f"[Session]({session_url})",
+                *(
+                    f"- {call['name']} {json.dumps(call['args'], sort_keys=True)} ({call['status']})"
+                    for call in evidence["calls"]
+                ),
             ]
-        )
+        body = "\n".join([*lines, "", f"[Session]({session_url})"])
         url = self.url(key)
         view = json.loads(
             checked_command(
                 self.gh
-                + ["issue", "view", url, "--json", "state,stateReason,comments"],
+                + ["issue", "view", url, "--json", "state,stateReason,comments,labels"],
                 f"inspect resolution for {key}",
             )
         )
@@ -713,6 +727,52 @@ class QueueLedger:
                     self.gh + ["issue", "comment", url, "--body", body],
                     f"comment evidence for {key}",
                 )
+        if clarification:
+            if view["state"] != "OPEN":
+                raise SafetyStop(f"{key} closed before clarification")
+            labels = {label["name"] for label in view["labels"]}
+            if "needs-info" not in labels:
+                repo = key.rsplit("#", 1)[0]
+                available = json.loads(
+                    checked_command(
+                        self.gh
+                        + [
+                            "label",
+                            "list",
+                            "--repo",
+                            repo,
+                            "--search",
+                            "needs-info",
+                            "--json",
+                            "name",
+                        ],
+                        f"find needs-info label for {key}",
+                    )
+                )
+                if not any(label["name"] == "needs-info" for label in available):
+                    checked_command(
+                        self.gh
+                        + [
+                            "label",
+                            "create",
+                            "needs-info",
+                            "--repo",
+                            repo,
+                            "--color",
+                            "d4c5f9",
+                        ],
+                        f"create needs-info label for {key}",
+                    )
+            edits = (
+                ["--add-label", "needs-info"] if "needs-info" not in labels else []
+            ) + (["--remove-label", "ready"] if "ready" in labels else [])
+            if edits:
+                checked_command(
+                    self.gh + ["issue", "edit", url, *edits],
+                    f"relabel clarification for {key}",
+                )
+            return
+        if view["state"] == "OPEN":
             checked_command(
                 self.gh + ["issue", "close", url, "--reason", "not planned"],
                 f"close already resolved issue {key}",
@@ -732,6 +792,8 @@ class QueueLedger:
         recon = summary.get("reconciliation") or {}
         if summary["exit_code"] == 0 and result.get("already_resolved"):
             return self.post(f"Already satisfied, {run}", "Done", link)
+        if summary["exit_code"] == 0 and result.get("needs_clarification"):
+            return self.post(f"Needs information, {run}", "Later", link)
         if pr := self.track_pr(key, summary):
             cost = recon.get("cost_usd")
             spend = f"${cost:.4f}" if type(cost) in (int, float) else "unknown"
@@ -1263,6 +1325,14 @@ def drop_closed_issue(config, root, status, key):
                 git + ["push", "origin", "--delete", branch],
                 f"delete remote branch for {key}",
             )
+    drop_issue_job(config, root, status, key)
+    if key not in status["completed"]:
+        status["completed"].append(key)
+    print(f"CLOSED {key}: skipped", flush=True)
+
+
+def drop_issue_job(config, root, status, key):
+    repo, number = key.rsplit("#", 1)
     name = repo.replace("/", "_") + "-" + number
     for state_dir in {root, Path(config["runtime_state_dir"])}:
         (state_dir / name / "job.json").unlink(missing_ok=True)
@@ -1272,9 +1342,27 @@ def drop_closed_issue(config, root, status, key):
         status["resume"].remove(key)
     if status.get("retry") == key:
         status.pop("retry")
-    if key not in status["completed"]:
-        status["completed"].append(key)
-    print(f"CLOSED {key}: skipped", flush=True)
+
+
+def finish_clarification(config, root, status, key, summary):
+    result = summary["result"]
+    worktree = Path(result["worktree"])
+    if worktree.exists():
+        repo = key.rsplit("#", 1)[0]
+        checked_command(
+            [
+                "git",
+                "-C",
+                config["repo_paths"][repo],
+                "worktree",
+                "remove",
+                str(worktree),
+            ],
+            f"remove clarification worktree for {key}",
+        )
+    drop_issue_job(config, root, status, key)
+    status["completed"].remove(key)
+    print(f"CLARIFY {key}: {result['needs_clarification']['question']}", flush=True)
 
 
 def reconcile_completed(config, root, status):
@@ -1306,9 +1394,13 @@ def reconcile_completed(config, root, status):
                 drop_closed_issue(config, root, status, key)
             continue
         try:
-            ok = read_json(root / name / "summary.json").get("exit_code") == 0
+            summary = read_json(root / name / "summary.json")
         except (OSError, ValueError):
-            ok = False
+            summary = {}
+        ok = summary.get("exit_code") == 0
+        if ok and summary.get("result", {}).get("needs_clarification"):
+            finish_clarification(config, root, status, key, summary)
+            continue
         if not ok:
             status["completed"] = [i for i in status["completed"] if i != key]
             status.get("skipped", {}).pop(key, None)
@@ -1835,6 +1927,11 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 ):
                     status["last"] = summary
                 write_json(status_path, status)
+                if summary.get("exit_code") == 0 and summary["result"].get(
+                    "needs_clarification"
+                ):
+                    finish_clarification(config, root, status, current, summary)
+                    write_json(status_path, status)
             except Exception as error:
                 halt_queue(
                     root, status_path, status, f"startup reconciliation: {error}"
@@ -2178,6 +2275,11 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 if not was_deferred:
                     deferred.pop(key, None)
                 write_json(status_path, status)
+                if summary["exit_code"] == 0 and summary["result"].get(
+                    "needs_clarification"
+                ):
+                    finish_clarification(config, root, status, key, summary)
+                    write_json(status_path, status)
                 if was_held and key in status.get("skipped", {}):
                     print(f"HOLD {key}: {status['skipped'][key]}", flush=True)
                 elif was_deferred:

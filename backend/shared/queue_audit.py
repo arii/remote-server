@@ -303,6 +303,8 @@ class QueueAudit:
                 return signature, (
                     "You already ran this exact call. It was not dispatched again. "
                     "Act on the earlier result instead of repeating the call.\n\n"
+                    "If no edit or check is needed, use a DONE ending: DONE, "
+                    "already_resolved with evidence, or needs_clarification with a concrete question.\n\n"
                     f"Earlier result:\n{earlier}"
                 )
         elif name in MUTATIONS and not self.in_scope(path):
