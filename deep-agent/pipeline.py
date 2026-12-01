@@ -1292,6 +1292,7 @@ class Pipeline:
         allowed = {
             os.path.normpath(path): create
             for path, create in issue_generator.allowed_file_entries(brief).items()
+            if not os.path.normpath(path).startswith("docs/specs/")
         }
         scopes = {}
         baseline = None
@@ -1386,6 +1387,7 @@ class Pipeline:
                 **context,
                 "first_edit_plan": not repair_notes,
                 "allowed_files": allowed,
+                "generated_spec_path": spec_path,
                 "model_tier": getattr(self, "current_model_tier", "fast"),
             }
             if repair_notes:
@@ -1423,9 +1425,9 @@ class Pipeline:
         if repair_notes:
             context["repair_notes"] = repair_notes
         brief_with_rag = brief
-        if not (
-            set(allowed) - {spec_path}
-        ) and not issue_generator.evidence_cites_repo_file(brief, self.repo):
+        if not allowed and not issue_generator.evidence_cites_repo_file(
+            brief, self.repo
+        ):
             import retrieval
 
             rag_hits = retrieval.search_td(brief, self.repo, top_k=5)

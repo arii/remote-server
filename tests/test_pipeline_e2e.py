@@ -680,6 +680,30 @@ class TestRouting(AgentControlTestCase):
 
 @unittest.skipUnless(HAS_AGENT_DEPS, "needs deep-agent venv (langgraph)")
 class TestEvals(AgentControlTestCase):
+    def test_planner_reads_the_generated_spec_without_offering_it_as_an_edit(self):
+        import coder
+
+        with tempfile.TemporaryDirectory() as root:
+            pipe = pipeline_mod.Pipeline(repo=root, intent="update target", issue_id=1)
+            Path(root, "target.py").touch()
+            brief = f"## Allowed Files\n- `{pipe.spec_path}` (CREATE)\n- target.py\n"
+            model = mock.Mock()
+            model.invoke.return_value.content = "1. Update target [files: target.py]"
+            with (
+                mock.patch.object(coder, "build_model", return_value=(model, {})),
+                mock.patch.object(
+                    coder, "plan_path_hints", return_value="target.py"
+                ) as hints,
+            ):
+                graph = pipe.make_coder(brief, root)
+                plan = graph.plan_fn(graph.brief, root, {})
+            self.assertEqual(plan["allowed_files"], ["target.py"])
+            self.assertEqual(hints.call_args.kwargs["scope"], {"target.py": False})
+            prompt = model.invoke.call_args.args[0]
+            self.assertIn(f"The pipeline already writes {pipe.spec_path}", prompt)
+            self.assertIn("Editable Allowed Files: target.py\n", prompt)
+            self.assertIn(brief, prompt)
+
     def test_pipeline_twt_requests_use_the_strong_catalog_route(self):
         from backend.shared import model_router
         from backend.shared import twt_provenance

@@ -542,12 +542,26 @@ def _default_plan_fn(brief, worktree_root, context):
     request = {"reasoning_effort": "low"} if spec.get("provider") == "twt" else {}
     skills = (context.get("skills") or "").strip()
     skills_block = "\n\n---\n\nSkills:\n" + skills if skills else ""
+    generated_spec = context.get("generated_spec_path")
+    editable = context.get("allowed_files")
+    scope_block = (
+        f"\n\nThe pipeline already writes {generated_spec} from the brief below. "
+        "It is read-only; do not include any docs/specs/ file in [files: ...]."
+        + (
+            "\nEditable Allowed Files: " + ", ".join(sorted(editable))
+            if editable
+            else ""
+        )
+        if generated_spec
+        else ""
+    )
     path_hints = (
         plan_path_hints(
             worktree_root,
             brief,
-            scope=context.get("allowed_files")
-            or files_named(brief.split("### Grounded Code Context (RAG):", 1)[0]),
+            scope=editable
+            if editable is not None
+            else files_named(brief.split("### Grounded Code Context (RAG):", 1)[0]),
         )
         if context.get("first_edit_plan")
         else ""
@@ -575,6 +589,7 @@ def _default_plan_fn(brief, worktree_root, context):
         "constraint, reply BLOCKED: followed by the conflict instead of a plan. "
         "Keep it to the brief; no questions."
         f"{skills_block}"
+        f"{scope_block}"
         f"{paths_block}"
         f"\n\nBrief:\n{brief}\n\nErrors so far:\n{context.get('errors', [])}"
         f"\n\nRepair notes:\n{context.get('repair_notes', '')}"
