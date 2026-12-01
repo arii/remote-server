@@ -276,6 +276,13 @@ def brief_size(brief, exclude=None):
 
 
 def over_budget(brief, exclude=None):
+    from issue_generator import allowed_file_entries
+
+    allowed = {os.path.normpath(path) for path in allowed_file_entries(brief)}
+    if exclude:
+        allowed.discard(os.path.normpath(exclude))
+    if allowed and len(allowed) <= 3:
+        return False
     lines, files = brief_size(brief, exclude)
     return lines > BRIEF_LINE_BUDGET or files > BRIEF_FILE_BUDGET
 
@@ -934,6 +941,12 @@ def merge_worktree_base(worktree_root, base_ref):
         return PrepareResult(
             False, "cannot update worktree: a merge is already in progress"
         )
+    remote, branch = base_ref.split("/", 1)
+    fetch = git("fetch", remote, branch)
+    if fetch.returncode:
+        return PrepareResult(
+            False, f"git fetch {base_ref} failed: {fetch.stderr.strip()}"
+        )
     merge = git("merge", "--no-edit", "--no-autostash", base_ref)
     if merge.returncode == 0:
         return PrepareResult(True)
@@ -967,16 +980,6 @@ def prepare_worktree_for_submit(
         if log_fn:
             log_fn(msg)
 
-    fetch = subprocess.run(
-        ["git", "-C", worktree_root, "fetch", "origin", "main"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if fetch.returncode:
-        return PrepareResult(
-            False, f"git fetch origin main failed: {fetch.stderr.strip()}"
-        )
     merged = merge_worktree_base(worktree_root, base_ref)
     if not merged:
         return merged
@@ -1124,13 +1127,12 @@ class Pipeline:
         """owner/name for the checkout, '' when unknown (default verify policy)."""
         return s5tools.repo_for_checkout(self.repo)
 
-    def _checkpoint_inputs(self, stage):
-        def git(root, *args):
-            return subprocess.check_output(["git", "-C", root, *args])
-
+    def _issue_worktree(self):
         branch = f"branch refs/heads/agent/issue-{self.issue_id}".encode()
-        listing = git(self.repo, "worktree", "list", "--porcelain", "-z")
-        worktree = next(
+        listing = subprocess.check_output(
+            ["git", "-C", self.repo, "worktree", "list", "--porcelain", "-z"]
+        )
+        return next(
             (
                 os.fsdecode(record.split(b"\0", 1)[0].removeprefix(b"worktree "))
                 for record in listing.split(b"\0\0")
@@ -1138,6 +1140,12 @@ class Pipeline:
             ),
             "",
         )
+
+    def _checkpoint_inputs(self, stage):
+        def git(root, *args):
+            return subprocess.check_output(["git", "-C", root, *args])
+
+        worktree = self._issue_worktree()
         root = worktree or self.repo
         changes = hashlib.sha256()
         if worktree:
@@ -1327,7 +1335,6 @@ class Pipeline:
                     stage="code",
                     cli_verify_fn=self.pre_audit_check,
                     verify_stalls=True,
-                    allow_already_satisfied=parent_files is not None,
                     **kwargs,
                 )
             except Exception as exc:
@@ -1340,14 +1347,6 @@ class Pipeline:
                         "coder model-call budget exhausted after "
                         f"{meter.get('calls', 0)} calls in this turn "
                         f"({meter.get('continuations', 0)} continuations)"
-                    ) from exc
-                if not isinstance(exc, RuntimeError):
-                    raise
-                if kwargs.get("repair") and errors and coder.NO_WRITES in str(exc):
-                    # Still fail closed, but keep the deterministic gate
-                    # failure that triggered the repair visible (#1372).
-                    raise RuntimeError(
-                        f"{exc}; unresolved gate errors: {'; '.join(map(str, errors))}"
                     ) from exc
                 raise
             finally:
@@ -1386,8 +1385,6 @@ class Pipeline:
                 **self.answers,
                 **context,
                 "first_edit_plan": not repair_notes,
-                "allow_already_satisfied": parent_files is not None
-                and not repair_notes,
                 "allowed_files": allowed,
                 "model_tier": getattr(self, "current_model_tier", "fast"),
             }
@@ -1945,14 +1942,22 @@ class Pipeline:
         if not self.checkpoint.get("spec"):
             self._save_checkpoint(stage="spec", spec=spec)
 
-        worktree = self.checkpoint.get("inputs", {}).get("worktree", "")
+        worktree = self._issue_worktree() if self.task_id else ""
         completed = self.checkpoint.get("stage")
-        if worktree and completed in ("init", "spec"):
+        if worktree and completed != "submit":
             merged = merge_worktree_base(worktree, "origin/main")
             if not merged:
                 self.log("code", f"BLOCKED: {merged.detail}")
                 return self._result(BLOCKED, worktree, merged.detail, 0, started)
-            self._save_checkpoint()
+            if (
+                completed == "audit"
+                and self.checkpoint["inputs"]["head"]
+                != subprocess.check_output(
+                    ["git", "-C", worktree, "rev-parse", "HEAD"], text=True
+                ).strip()
+            ):
+                completed = "code"
+            self._save_checkpoint(stage=completed)
         audit_cycles = 0
         repair_cycles = 0
         detail = self.checkpoint.get("repair_notes", "")
@@ -1985,6 +1990,17 @@ class Pipeline:
                 }
             ]
         self.budget = self.checkpoint.get("budget") or new_budget(subs)
+        if (
+            len(subs) == 1
+            and len(self.budget["sub_briefs"]) > 1
+            and completed != "submit"
+        ):
+            parent = {**self.budget["parent"], "verified": False}
+            self.budget = new_budget(subs)
+            self.budget["parent"].update(parent)
+            completed = "spec"
+            detail = ""
+            self._save_checkpoint(stage=completed, repair_notes="")
         self._save_budget()
         split = len(subs) > 1
         approved = completed in ("audit", "submit")

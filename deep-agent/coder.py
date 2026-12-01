@@ -111,12 +111,25 @@ DEFAULT_TOOL_OUTPUT_LIMIT = 4000
 READ_FILE_LINES = 200
 FULL_READ_LINES = 400
 EDIT_CONTEXT_LINES = 30
+FILE_NOT_FOUND = "File not found."
+
+
+def missing_file_message(worktree, path):
+    if path.endswith(".py"):
+        package = path[:-3] + "/__init__.py"
+        try:
+            if os.path.isfile(active_checkout_path(worktree, package)):
+                return f"{FILE_NOT_FOUND} Package exists at: {package}"
+        except ValueError:
+            pass
+    return f"{FILE_NOT_FOUND} {path}"
 
 
 def grep_lines(worktree, path, query):
     target = active_checkout_path(worktree, path)
-    if not os.path.isfile(target):
-        raise ValueError(f"Not a file: {path}")
+    directory = os.path.isdir(target)
+    if not directory and not os.path.isfile(target):
+        raise ValueError(missing_file_message(worktree, path))
     proc = subprocess.run(
         [
             "rg",
@@ -124,13 +137,15 @@ def grep_lines(worktree, path, query):
             "-n",
             "--fixed-strings",
             "--color=never",
+            *(["--with-filename"] if directory else []),
             "-m",
             "20",
             "-e",
             query,
             "--",
-            str(target),
+            os.path.relpath(target, os.path.realpath(worktree)),
         ],
+        cwd=worktree,
         capture_output=True,
         text=True,
         timeout=5,
@@ -138,7 +153,7 @@ def grep_lines(worktree, path, query):
     )
     if proc.returncode not in (0, 1):
         raise ValueError(proc.stderr.strip() or "rg failed")
-    return proc.stdout.splitlines()
+    return proc.stdout.splitlines()[:20]
 
 
 def symbol_hints(worktree, brief, targets):
@@ -163,7 +178,7 @@ def build_grep_tool(worktree):
 
     @tool
     def grep(query: str, path: str) -> str:
-        """Find a literal symbol in a worktree-relative file; return up to 20 line-numbered hits."""
+        """Find a literal symbol in a worktree-relative file or directory; return up to 20 line-numbered hits."""
         if not query or "\n" in query or "\r" in query:
             raise ToolException("Provide one nonempty literal search term.")
         try:
@@ -545,20 +560,14 @@ def _default_plan_fn(brief, worktree_root, context):
         if path_hints
         else ""
     )
-    existing_check = (
-        "First confirm whether the existing code meets the acceptance criteria, "
-        "including behavior delegated to another module. List candidate edit "
-        "targets in [files: ...], but change them only if needed. "
-        if context.get("allow_already_satisfied")
-        else ""
-    )
     prompt = (
         "Propose an implementation plan for this brief. "
         "Reply with a numbered step list, one step per line, each "
         "naming edit targets like [files: path1, path2]. "
         "Put files used only for verification in [verify_only: path1, path2], "
         "not in [files: ...]. Stay within Allowed Files for edits. "
-        f"{existing_check}"
+        "Check whether existing code, including delegated behavior, meets the "
+        "criteria; list candidate targets but only edit them if needed. "
         "Use existing verification coverage; do not plan new unit tests. "
         "Preserve the behaviors protected by the brief's constraints, even in "
         "files you may edit. If an acceptance criterion conflicts with a "
@@ -1643,7 +1652,7 @@ class WriteTracker(set):
     already-tracked file still count, so the run_check dither guard
     resets after every actual edit, not just new files (#1374)."""
 
-    def __init__(self, brief=None, *, allow_already_satisfied=False):
+    def __init__(self, brief=None):
         super().__init__()
         self.brief = brief
         self.planned_files = set()
@@ -1653,7 +1662,6 @@ class WriteTracker(set):
         self.checks = {}
         self.failed_checks = {}
         self.check_timeouts = set()
-        self.allow_already_satisfied = allow_already_satisfied
         self.inspected_source = False
         self.verification_lock = threading.Lock()
 
@@ -1792,6 +1800,17 @@ def worktree_file_middleware(
             if path and name in EXISTING_FILE_EDITS | {"read_file", "grep"}:
                 version = file_version(path)
                 if name == "read_file":
+                    if not os.path.isfile(target):
+                        return ToolMessage(
+                            content=(
+                                f"Not a file: {path}"
+                                if version is not None
+                                else missing_file_message(worktree, path)
+                            ),
+                            tool_call_id=call["id"],
+                            name=name,
+                            status="error",
+                        )
                     limit = args.get("limit")
                     if limit is None or (
                         type(limit) is int and limit > READ_FILE_LINES
@@ -2160,7 +2179,6 @@ def implementation_tool_middleware(written_files=None, first_edit=None):
     from langchain_core.messages import ToolMessage
 
     lock = threading.Lock()
-    allow_already_satisfied = getattr(written_files, "allow_already_satisfied", False)
 
     def first_edit_tools():
         return {"read_file", "grep"} | {
@@ -2182,10 +2200,7 @@ def implementation_tool_middleware(written_files=None, first_edit=None):
                     tool_choice="auto"
                     if any(
                         message.type == "tool"
-                        and (
-                            message.name == "grep"
-                            or (allow_already_satisfied and message.name == "read_file")
-                        )
+                        and message.name in {"grep", "read_file"}
                         and message.status == "success"
                         for message in request.messages
                     )
@@ -2213,9 +2228,7 @@ def implementation_tool_middleware(written_files=None, first_edit=None):
                 path = os.path.normpath(path)
             with lock:
                 if first_edit is not None and not written_files:
-                    permitted = (
-                        allow_already_satisfied and name in {"read_file", "grep"}
-                    ) or (
+                    permitted = name in {"read_file", "grep"} or (
                         path in first_edit
                         and (
                             name in EXISTING_FILE_EDITS | {"read_file", "grep"}
@@ -2435,13 +2448,18 @@ def coder_tool_middleware(
             generation = edit_generation
             if inspection and key in earlier:
                 previous = earlier[key]
+                nudge = (
+                    "Do not retry this exact path; check for a package __init__.py or different filename."
+                    if previous.status == "error"
+                    and previous.content.startswith((FILE_NOT_FOUND, "Not a file:"))
+                    else "make the planned edit or report DONE/BLOCKED."
+                )
                 return previous.model_copy(
                     update={
                         "id": None,
                         "tool_call_id": call["id"],
                         "content": (
-                            "Already called with these args. Cached result below; "
-                            "make the planned edit or report DONE/BLOCKED.\n"
+                            f"Already called with these args. Cached result below; {nudge}\n"
                             + previous.content
                         ),
                     }
@@ -2592,22 +2610,27 @@ def build_agent(
             worktree, written_files, repo=repo, edit_scope=first_edit
         )
     ]
-    middleware.insert(
-        0,
-        FilesystemMiddleware(
-            backend=backend,
-            tools=["read_file"]
-            if correction
-            else [
-                "ls",
-                "read_file",
-                "write_file",
-                *(["edit_file"] if planning else []),
-                "delete",
-                "glob",
-            ],
-        ),
+    filesystem = FilesystemMiddleware(
+        backend=backend,
+        tools=["read_file"]
+        if correction
+        else [
+            "ls",
+            "read_file",
+            "write_file",
+            *(["edit_file"] if planning else []),
+            "delete",
+            "glob",
+        ],
     )
+    for file_tool in filesystem.tools:
+        if file_tool.name == "read_file":
+            file_tool.description = (
+                f"Reads up to {READ_FILE_LINES} lines of a worktree-relative file. "
+                "Use offset and limit to page through large files. The @@ status "
+                "header precedes the file content and is not part of the file."
+            )
+    middleware.insert(0, filesystem)
     if written_files is not None and not correction:
         middleware.append(
             implementation_tool_middleware(
@@ -3060,7 +3083,6 @@ def run_coder(
     cli_verify_fn=None,
     verify_stalls=False,
     prior_files=(),
-    allow_already_satisfied=False,
 ):
     """Run one coding turn and surface terminal failures without another model turn."""
     from backend.shared import model_router
@@ -3078,7 +3100,6 @@ def run_coder(
         first_edit=first_edit,
         verify_only=verify_only,
         prior_files=prior_files,
-        allow_already_satisfied=allow_already_satisfied,
     )
     issue_ref = re.search(r"#\d+\b", issue or brief)
     if issue_ref:
@@ -3205,7 +3226,6 @@ def _run_coder_attempt(
     issue_ref="",
     verify_stalls=False,
     correction=False,
-    allow_already_satisfied=False,
 ):
     """Invoke the coder with a verify gate.
 
@@ -3234,9 +3254,7 @@ def _run_coder_attempt(
     recorder.run_start("coder.py", thread, label + marker)
     invocation_started = False
     written_files = (
-        WriteTracker(brief=brief, allow_already_satisfied=allow_already_satisfied)
-        if prior_tracker is None
-        else prior_tracker
+        WriteTracker(brief=brief) if prior_tracker is None else prior_tracker
     )
     if getattr(written_files, "brief", None) is None:
         written_files.brief = brief
@@ -3347,12 +3365,12 @@ def _run_coder_attempt(
             hints = symbol_hints(worktree, brief, first_edit)
             if hints:
                 brief += "\n\nSymbol locations (use grep to confirm):\n" + hints
-        if allow_already_satisfied and not (repair or correction):
+        if not correction:
             brief = (
                 "First check whether the current worktree already satisfies all acceptance "
                 "criteria. Follow relevant imports to confirm delegated behavior. "
                 "If the criteria are met, do not edit anything. Use grep or read_file to gather "
-                "evidence, reply 'Already satisfied: <specific paths and findings>', and "
+                "evidence, report specific paths and findings, and "
                 f"end with DONE {issue_ref or '#<issue>'}. Targeted verification and audit "
                 "will still run. If the criteria are not already met, implement them.\n\n"
                 + brief
@@ -3399,11 +3417,9 @@ def _run_coder_attempt(
             contract = terminal_contract(reply)
             declared_blocked = contract is not None and contract.group(1) == "BLOCKED"
             already_satisfied = (
-                allow_already_satisfied
-                and not (repair or correction or written_files.mutations)
+                not (correction or written_files.mutations)
                 and contract is not None
                 and contract.group(1) == "DONE"
-                and re.search(r"(?im)^already satisfied:[ \t]*\S", reply) is not None
             )
             return result
 
@@ -3529,9 +3545,7 @@ def _run_coder_attempt(
         _ = holder
         if verified and repair_files:
             written_files.update(existing_implementation_files(worktree, repair_files))
-        reason = implementation_failure(
-            reply, written_files, verified, already_satisfied=already_satisfied
-        )
+        reason = implementation_failure(reply, written_files, verified)
         if reason:
             recorder.event("coder_verdict", ok=False, reason=reason)
             recorder.termination(
@@ -3583,17 +3597,12 @@ def existing_implementation_files(worktree, allowed_files, *, committed=False):
     return changed & allowed
 
 
-NO_WRITES = "no written files for implementation"
-
-
 def terminal_contract(reply):
     lines = reply.strip().splitlines()
     return re.fullmatch(r"(DONE|BLOCKED) #\d+", lines[-1].strip()) if lines else None
 
 
-def implementation_failure(
-    reply, written_files, verified=False, *, already_satisfied=False
-):
+def implementation_failure(reply, written_files, verified=False):
     """Why the coder's reply fails its contract, or "" when it holds.
 
     A reply missing the terminal DONE/BLOCKED line still counts as done
@@ -3608,8 +3617,6 @@ def implementation_failure(
         return "coder reported " + reply.strip()
     if not verified:
         reasons.append("planned edits or targeted verification incomplete")
-    if not written_files and not already_satisfied:
-        reasons.append(NO_WRITES)
     return "; ".join(reasons)
 
 

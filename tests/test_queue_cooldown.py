@@ -73,12 +73,11 @@ class DefaultQueueModel(model_router._BoundedHistory, DefaultGatewayModel):
 
 
 class QueueRetryPolicyTest(unittest.TestCase):
-    def test_supervisor_applies_retry_guard_to_records_without_attempt_id(self):
+    def test_operator_retry_bypasses_automatic_retry_guard(self):
         issue = {"repo": "owner/repo", "number": 7}
         key = "owner/repo#7"
         job = {"issue": issue}
         summary = {"exit_code": 1, "result": {"status": "BLOCKED_DETERMINISTIC"}}
-        inputs = {"body_hash": "current", "head": "abc", "environment": {}}
         with tempfile.TemporaryDirectory() as path:
             root = Path(path)
             directory = root / "owner_repo-7"
@@ -86,13 +85,14 @@ class QueueRetryPolicyTest(unittest.TestCase):
             config_path = root / "config.json"
             for file, payload in (
                 (directory / "job.json", job),
-                (directory / "summary.json", summary),
+                (directory / "summary.json", {**summary, "halt_queue": False}),
                 (root / "issues.json", [issue]),
-                (root / "status.json", {"completed": [], "retry": key}),
+                (root / "status.json", {"completed": [], "skipped": {key: "parked"}}),
                 (
                     config_path,
                     {
                         "state_dir": path,
+                        "cap_usd": 5,
                         "runtime_state_dir": path,
                         "pipeline_checkout": path,
                         "issues_file": str(root / "issues.json"),
@@ -110,7 +110,9 @@ class QueueRetryPolicyTest(unittest.TestCase):
                     "check_output",
                     return_value=json.dumps({"state": "open", "labels": ["ready"]}),
                 ),
-                mock.patch.object(queue_runner, "retry_input", return_value=inputs),
+                mock.patch.object(
+                    queue_runner, "reconcile_job", return_value={"cost_usd": 0}
+                ),
                 mock.patch.object(
                     queue_runner,
                     "queue_retry_count",
@@ -120,128 +122,31 @@ class QueueRetryPolicyTest(unittest.TestCase):
                 queue_ledger.return_value.claimed_elsewhere.return_value = (
                     "held elsewhere"
                 )
+                self.assertEqual(queue_runner.retry_issue(config_path, key), 0)
                 self.assertEqual(queue_runner.supervise(config_path, only_issue=key), 0)
-                guard.assert_called_once_with(job, summary, inputs)
+                guard.assert_not_called()
                 queue_ledger.return_value.claimed_elsewhere.assert_called_once_with(key)
 
-    def test_retry_environment_probes_worker_pipeline_and_running_images(self):
-        config = {
-            "runtime_command": ["docker", "exec", "-i", "worker"],
-            "worker_python": "/venv/bin/python",
-            "pipeline_checkout": "/srv/remote-server",
-            "worker_container": "worker",
-            "twt_container": "gateway",
+    def test_deterministic_failure_stays_parked_for_unattended_runs(self):
+        summary = {
+            "result": {"status": "BLOCKED_DETERMINISTIC", "detail": "coder failed"}
         }
-        with mock.patch.object(
-            queue_runner.subprocess,
-            "check_output",
-            side_effect=[
-                '{"td_pin":"td-sha","rg_version":"ripgrep 13.0.0"}',
-                "pipeline-sha\n",
-                '["sha256:worker", ""]',
-                '["sha256:gateway", "twt-sha"]',
-            ],
-        ) as command:
-            self.assertEqual(
-                queue_runner.retry_environment(config),
-                {
-                    "td_pin": "td-sha",
-                    "rg_version": "ripgrep 13.0.0",
-                    "pipeline_revision": "pipeline-sha",
-                    "worker_image": "sha256:worker",
-                    "twt_image": "sha256:gateway",
-                    "twt_revision": "twt-sha",
-                },
-            )
-        worker, pipeline, image, gateway = [
-            call.args[0] for call in command.call_args_list
-        ]
-        self.assertEqual(worker[:5], [*config["runtime_command"], "/venv/bin/python"])
-        self.assertEqual(
-            pipeline,
-            [
-                *config["runtime_command"],
-                "git",
-                "-C",
-                "/srv/remote-server",
-                "rev-parse",
-                "HEAD",
-            ],
-        )
-        self.assertEqual((image[-1], gateway[-1]), ("worker", "gateway"))
-
-    def test_environment_change_allows_one_fresh_attempt(self):
-        environment = {
-            "worker_image": "old-worker",
-            "td_pin": "old-td",
-            "twt_image": "old-gateway",
-            "twt_revision": "old-twt",
-            "rg_version": None,
-            "pipeline_revision": "old-pipeline",
-        }
-        inputs = {"body_hash": "original", "head": "abc", "environment": environment}
-        job = {"retry_input": inputs}
-        cause = "No such file or directory: 'rg'"
-        summary = {"result": {"status": "BLOCKED_DETERMINISTIC", "detail": cause}}
-        for key in environment:
-            with self.subTest(key=key):
-                changed = {
-                    **inputs,
-                    "environment": {**environment, key: "new"},
-                }
-                self.assertEqual(
-                    queue_runner.queue_retry_count(job, summary, changed), 0
-                )
-                with self.assertRaisesRegex(queue_runner.SafetyStop, cause):
-                    queue_runner.queue_retry_count(
-                        {"retry_input": changed}, summary, changed
-                    )
-
-    def test_missing_environment_allows_one_fresh_attempt(self):
-        previous = {"body_hash": "original", "head": "abc"}
-        inputs = {**previous, "environment": {"rg_version": "ripgrep 13.0.0"}}
-        cause = "No such file or directory: 'rg'"
-        summary = {"result": {"status": "BLOCKED_DETERMINISTIC", "detail": cause}}
-        for job in ({}, {"retry_input": previous}):
-            with self.subTest(job=job):
-                self.assertEqual(
-                    queue_runner.queue_retry_count(job, summary, inputs), 0
-                )
-        with self.assertRaisesRegex(queue_runner.SafetyStop, cause):
-            queue_runner.queue_retry_count({"retry_input": inputs}, summary, inputs)
-
-    def test_unchanged_terminal_failure_is_parked(self):
-        inputs = {"body_hash": "original", "head": "abc", "environment": {}}
-        job = {"retry_input": inputs}
-        for detail in (
-            "missing planned verification file: tests/test_old.py",
-            "coder model-call budget exhausted after 40 calls",
-            "gateway tier exhausted: upstream HTTP 403 payment required",
+        with self.assertRaisesRegex(
+            queue_runner.SafetyStop, "automatic retry refused: coder failed"
         ):
-            with self.subTest(detail=detail):
-                summary = {"result": {"status": "LIMITED", "detail": detail}}
-                with self.assertRaisesRegex(queue_runner.SafetyStop, detail):
-                    queue_runner.queue_retry_count(job, summary, inputs)
-                self.assertEqual(
-                    queue_runner.queue_retry_count(
-                        job, summary, {**inputs, "head": "def"}
-                    ),
-                    0,
-                )
+            queue_runner.queue_retry_count({}, summary)
 
     def test_transient_failure_can_be_retried_exactly_once(self):
-        inputs = {"body_hash": "original", "head": "abc", "environment": {}}
-        job = {"retry_input": inputs}
         summary = {"result": {"status": "LIMITED", "detail": "upstream HTTP 429"}}
-        count = queue_runner.queue_retry_count(job, summary, inputs)
+        count = queue_runner.queue_retry_count({}, summary)
         self.assertEqual(count, 1)
-        job["transient_retries"] = count
+        job = {"transient_retries": count}
         with self.assertRaisesRegex(queue_runner.SafetyStop, "HTTP 429"):
-            queue_runner.queue_retry_count(job, summary, inputs)
+            queue_runner.queue_retry_count(job, summary)
         summary["result"]["detail"] = (
             "pipeline error: queue stop requested before dispatch"
         )
-        self.assertEqual(queue_runner.queue_retry_count(job, summary, inputs), 1)
+        self.assertEqual(queue_runner.queue_retry_count(job, summary), 1)
 
 
 class QueueGuardTest(unittest.TestCase):

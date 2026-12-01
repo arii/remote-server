@@ -13,7 +13,6 @@ import datetime
 from decimal import Decimal, ROUND_FLOOR
 import fcntl
 import functools
-import hashlib
 import importlib
 import json
 import math
@@ -29,7 +28,6 @@ import uuid
 import zoneinfo
 
 
-ISSUE_CAP_USD = 1.0
 MAX_ISSUE_CAP_USD = 5.0
 
 
@@ -524,100 +522,10 @@ def skip_reason(issue):
     return issue.get("skip_reason")
 
 
-def retry_environment(config):
-    probe = """
-import importlib.metadata as metadata
-import json
-import shutil
-import subprocess
-
-try:
-    td = metadata.distribution("boomtick-cli")
-except metadata.PackageNotFoundError:
-    pin = None
-else:
-    origin = json.loads(td.read_text("direct_url.json") or "{}")
-    pin = origin.get("vcs_info", {}).get("commit_id") or td.version
-rg = shutil.which("rg")
-print(json.dumps({
-    "td_pin": pin,
-    "rg_version": subprocess.check_output([rg, "--version"], text=True).splitlines()[0]
-    if rg else None,
-}))
-"""
-    fingerprint = json.loads(
-        subprocess.check_output(
-            config.get("runtime_command", [])
-            + [config["worker_python"], "-P", "-c", probe],
-            text=True,
-            timeout=30,
-        )
-    )
-    fingerprint["pipeline_revision"] = subprocess.check_output(
-        config.get("runtime_command", [])
-        + ["git", "-C", config["pipeline_checkout"], "rev-parse", "HEAD"],
-        text=True,
-        timeout=30,
-    ).strip()
-    for key, name in (
-        ("worker_image", config.get("worker_container")),
-        ("twt_image", config.get("twt_container")),
-    ):
-        if name:
-            image, revision = json.loads(
-                subprocess.check_output(
-                    [
-                        "docker",
-                        "inspect",
-                        "--type",
-                        "container",
-                        "--format",
-                        '[{{json .Image}},{{json (index .Config.Labels "org.opencontainers.image.revision")}}]',
-                        name,
-                    ],
-                    text=True,
-                    timeout=30,
-                )
-            )
-            fingerprint[key] = image
-            if key == "twt_image":
-                fingerprint["twt_revision"] = revision or None
-    return fingerprint
-
-
-def retry_input(config, issue, *, environment=None):
-    checkout = config["repo_paths"][issue["repo"]]
-    git = ["git", "-C", checkout]
-    branch = f"refs/heads/agent/issue-{issue['number']}"
-    head = subprocess.check_output(
-        git + ["for-each-ref", "--format=%(objectname)", branch], text=True, timeout=30
-    ).strip()
-    if not head:
-        head = subprocess.check_output(
-            git + ["rev-parse", "HEAD"], text=True, timeout=30
-        ).strip()
-    return {
-        "body_hash": issue_body_hash(issue),
-        "head": head,
-        "environment": retry_environment(config)
-        if environment is None
-        else environment,
-    }
-
-
-def issue_body_hash(issue):
-    return hashlib.sha256((issue.get("body") or "").encode()).hexdigest()
-
-
-def queue_retry_count(job, summary, inputs):
+def queue_retry_count(job, summary):
     """Return the next retry count or raise with the saved terminal cause."""
     result = summary["result"]
     reason = str(result.get("detail") or result.get("status") or "unknown failure")
-    previous = job.get("retry_input") or {}
-    if any(
-        previous.get(key) != inputs[key] for key in ("body_hash", "head", "environment")
-    ):
-        return 0
     attempts = job.get("transient_retries", 0)
     if result.get("status") == "PAUSED_BY_USER" or reason == (
         "pipeline error: queue stop requested before dispatch"
@@ -625,9 +533,7 @@ def queue_retry_count(job, summary, inputs):
         return attempts
     if transient_queue_failure(result) and attempts < 1:
         return attempts + 1
-    raise SafetyStop(
-        f"retry refused on unchanged issue body, HEAD and environment: {reason}"
-    )
+    raise SafetyStop(f"automatic retry refused: {reason}")
 
 
 def transient_queue_failure(result):
@@ -1363,7 +1269,7 @@ def retry_issue(config_path, key):
     issue = {"repo": repo, "number": int(number)}
     ordered_issues([issue])
     config = read_json(config_path)
-    cap = checked_cap(config.get("cap_usd", ISSUE_CAP_USD))
+    cap = checked_cap(config["cap_usd"])
     issues = read_json(config["issues_file"])
     matches = [i for i in issues if (i["repo"], i["number"]) == (repo, issue["number"])]
     if len(matches) != 1 or skip_reason(matches[0]):
@@ -1391,19 +1297,6 @@ def retry_issue(config_path, key):
             raise SafetyStop(
                 "retry requires a finished failed run without a saved halt"
             )
-        fresh = json.loads(
-            subprocess.check_output(
-                config.get("gh_command", ["gh"])
-                + ["api", f"repos/{repo}/issues/{number}"],
-                text=True,
-                timeout=30,
-            )
-        )
-        queue_retry_count(
-            job,
-            summary,
-            retry_input(config, {**issue, "body": fresh.get("body")}),
-        )
         runtime = Path(config["runtime_state_dir"])
         if not runtime.is_absolute():
             raise ValueError("runtime_state_dir must be absolute")
@@ -1475,7 +1368,7 @@ def supervise(config_path, *, clear_halt=False, only_issue=None):
 def _supervise(config_path, *, clear_halt=False, only=None, held=None):
     held = [] if held is None else held
     config = read_json(config_path)
-    cap = checked_cap(config.get("cap_usd", ISSUE_CAP_USD))
+    cap = checked_cap(config["cap_usd"])
     failure_limit = config.get("max_common_failures", 3)
     if type(failure_limit) is not int or failure_limit < 1:
         raise ValueError("max_common_failures must be a positive integer")
@@ -1708,7 +1601,6 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                     continue
                 name = issue["repo"].replace("/", "_") + "-" + str(issue["number"])
                 directory = root / name
-                inputs = retry_input(config, {**issue, "body": fresh.get("body")})
                 retry_count = 0
                 if directory.exists():
                     previous_job = read_json(directory / "job.json")
@@ -1719,16 +1611,14 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                     ):
                         raise SafetyStop("issue differs from saved job")
                     previous_summary = directory / "summary.json"
-                    if previous_summary.exists():
+                    if previous_summary.exists() and status.get("retry") != key:
                         last = read_json(previous_summary)
                         if (
                             last.get("attempt_id") == previous_job.get("attempt_id")
                             and last["exit_code"]
                         ):
                             try:
-                                retry_count = queue_retry_count(
-                                    previous_job, last, inputs
-                                )
+                                retry_count = queue_retry_count(previous_job, last)
                             except SafetyStop as error:
                                 status.setdefault("skipped", {})[key] = str(error)
                                 if status.get("retry") == key:
@@ -1761,7 +1651,6 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                 )
                 job = {
                     "attempt_id": uuid.uuid4().hex,
-                    "retry_input": inputs,
                     "transient_retries": retry_count,
                     "issue": {
                         "repo": issue["repo"],
@@ -1849,10 +1738,6 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                 )
                 parked = None
                 if summary["exit_code"]:
-                    job["retry_input"] = retry_input(
-                        config, job["issue"], environment=inputs["environment"]
-                    )
-                    write_json(directory / "job.json", job)
                     blocker = {
                         key: summary["result"].get(key) for key in ("status", "detail")
                     }
@@ -1863,7 +1748,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                     )
                     status["blocker"] = blocker
                     try:
-                        queue_retry_count(job, summary, job["retry_input"])
+                        queue_retry_count(job, summary)
                     except SafetyStop as error:
                         parked = str(error)
                         status.setdefault("skipped", {})[key] = parked
@@ -2081,7 +1966,7 @@ def print_queue_proof(config, issue_key=None, reader=None, provenance=None):
     job_path = issue_dir / "job.json"
     job = read_json(job_path) if job_path.exists() else {}
 
-    cap_usd = checked_cap(job.get("cap_usd", config.get("cap_usd", ISSUE_CAP_USD)))
+    cap_usd = checked_cap(job.get("cap_usd", config["cap_usd"]))
     recon = summary.get("reconciliation") or {}
     cost_usd = recon.get("cost_usd")
     if (

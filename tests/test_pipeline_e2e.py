@@ -104,6 +104,17 @@ class TestHelpers(unittest.TestCase):
             self.assertIn("`ledger.py`", brief)
             self.assertNotIn("Unrelated investigation", brief)
 
+    def test_long_brief_with_three_implementation_files_stays_whole(self):
+        spec_path = "docs/specs/issue-1.md"
+        brief = (
+            "# Task\n## Non-goals\n- Preserve console history.\n"
+            "## Context\n"
+            + "Extra context.\n" * 70
+            + f"## Allowed Files\n- `{spec_path}`\n- a.py\n- b.py\n- tests/test_a.py\n"
+        )
+        self.assertFalse(pipeline_mod.over_budget(brief, spec_path))
+        self.assertTrue(pipeline_mod.over_budget(brief + "- d.py\n", spec_path))
+
     def test_count_run_rows_matches_stage_threads_and_receipt_ids(self):
         thread = 'run-"例'
         trace = "receipt-1"
@@ -284,7 +295,7 @@ class TestRouting(AgentControlTestCase):
                         return {
                             "messages": [
                                 AIMessage(
-                                    content="Already satisfied: dependency.py defines READY.\nDONE #1"
+                                    content="The dependency.py module defines READY.\nDONE #1"
                                 )
                             ]
                         }
@@ -311,7 +322,6 @@ class TestRouting(AgentControlTestCase):
                         "repo": "arii/remote-server",
                         "first_edit": {"target.py": True},
                         "issue": "arii/remote-server#1",
-                        "allow_already_satisfied": True,
                     }
                     if outcome == "pass":
                         self.assertTrue(coder.run_coder(*args, **kwargs)[6])
@@ -357,6 +367,8 @@ class TestRouting(AgentControlTestCase):
 
             repo.mkdir()
             git(repo, "init")
+            git(repo, "branch", "-M", "main")
+            git(repo, "remote", "add", "origin", str(repo))
             (repo / "target.py").write_text("OLD = True\n")
             git(repo, "add", "target.py")
             git(
@@ -751,6 +763,64 @@ class TestEvals(AgentControlTestCase):
             self.assertIn(
                 "No matches", grep.invoke({"query": "EVAL_LEDGER", "path": path.name})
             )
+
+    def test_coder_resolves_package_import_without_retrying_missing_file(self):
+        import coder
+        from langgraph.prebuilt.tool_node import ToolCallRequest
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "backend/ledger"
+            package.mkdir(parents=True)
+            (package / "__init__.py").write_text("RECEIPT = True\n")
+            files = coder.worktree_file_middleware(directory, set())
+            budget = coder.coder_tool_middleware()
+            grep = coder.build_grep_tool(directory)
+            never_read = mock.Mock()
+
+            def read(path, call_id):
+                request = ToolCallRequest(
+                    tool_call={
+                        "id": call_id,
+                        "name": "read_file",
+                        "args": {"file_path": path},
+                    },
+                    tool=None,
+                    state={},
+                    runtime=None,
+                )
+                return budget.wrap_tool_call(
+                    request, lambda request: files.wrap_tool_call(request, never_read)
+                )
+
+            miss = read("backend/ledger.py", "first")
+            self.assertEqual(miss.status, "error")
+            self.assertEqual(
+                miss.content,
+                "File not found. Package exists at: backend/ledger/__init__.py",
+            )
+            retry = read("backend/ledger.py", "second")
+            self.assertEqual(retry.status, "error")
+            self.assertIn("Do not retry this exact path", retry.content)
+            self.assertNotIn("make the planned edit", retry.content)
+            self.assertEqual(
+                read("backend/other.py", "third").content,
+                "File not found. backend/other.py",
+            )
+            never_read.assert_not_called()
+            self.assertEqual(
+                grep.invoke({"query": "RECEIPT", "path": "backend"}),
+                "backend/ledger/__init__.py:1:RECEIPT = True",
+            )
+            with mock.patch("deepagents.create_deep_agent") as create:
+                coder.build_agent(directory, "", model=mock.Mock())
+            read_tool = next(
+                tool
+                for middleware in create.call_args.kwargs["middleware"]
+                for tool in getattr(middleware, "tools", ())
+                if tool.name == "read_file"
+            )
+            self.assertIn("up to 200 lines", read_tool.description)
 
     def test_pipeline_history_preserves_current_read_contents(self):
         from backend.shared import model_router
