@@ -1326,7 +1326,7 @@ def require_failed_pr_head(config, job, url):
         raise SafetyStop(f"no failed CI on current PR head {pr['headRefOid']}: {url}")
 
 
-def require_retryable(config, summary, job):
+def require_retryable(config, summary, job, *, automatic=False):
     if (
         type(summary.get("exit_code")) is not int
         or summary.get("halt_queue") is not False
@@ -1335,6 +1335,15 @@ def require_retryable(config, summary, job):
         raise SafetyStop(
             "retry requires a failed or interrupted run without a saved halt"
         )
+    if automatic:
+        result = summary.get("result") or {}
+        if not summary["exit_code"] or not (
+            result.get("status") in ("INTERRUPTED", "DEFERRED_PROVIDER", "RUNNER_ERROR")
+            or result.get("detail")
+            == "BudgetStop: queue stop requested before dispatch"
+            or summary.get("acknowledged_halt_reasons")
+        ):
+            raise SafetyStop("saved attempt requires an explicit retry")
     if summary["exit_code"] == 0:
         result = summary.get("result")
         url = result.get("submit_url") if isinstance(result, dict) else None
@@ -1657,28 +1666,11 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     or key in deferred
                 ):
                     pending.append(issue)
-            if not pending:
-                if only is not None:
-                    key = next(iter(only))
-                    if key in status.get("skipped", {}):
-                        print(f"HOLD {key}: {status['skipped'][key]}", flush=True)
-                if not is_standing:
-                    status.update(done=True, current=None)
-                    write_json(status_path, status)
-                    return 0
-                print(
-                    f"IDLE: no ready issues discovered; sleeping {idle_delay}s...",
-                    flush=True,
-                )
-                ticks = int(idle_delay) if idle_delay >= 1 else 1
-                for _ in range(ticks):
-                    if stopping or (root / "STOP").exists():
-                        status.update(stopped=True, current=None)
-                        write_json(status_path, status)
-                        return 0
-                    time.sleep(1 if idle_delay >= 1 else idle_delay)
-                continue
-
+            if not pending and only is not None:
+                key = next(iter(only))
+                if key in status.get("skipped", {}):
+                    print(f"HOLD {key}: {status['skipped'][key]}", flush=True)
+            dispatched = False
             for issue in pending:
                 if stopping or (root / "STOP").exists():
                     status.update(stopped=True, current=None)
@@ -1765,13 +1757,45 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         issue["number"],
                     ):
                         raise SafetyStop("issue differs from saved job")
-                    if resume:
-                        require_retryable(
-                            config, read_json(directory / "summary.json"), previous_job
+                    if status.get("retry") != key:
+                        summary_path = directory / "summary.json"
+                        summary = (
+                            read_json(summary_path) if summary_path.exists() else {}
                         )
+                        try:
+                            require_retryable(
+                                config, summary, previous_job, automatic=not resume
+                            )
+                        except SafetyStop as error:
+                            if resume:
+                                raise
+                            result = summary.get("result") or {}
+                            reason = (
+                                result.get("hold_reason")
+                                or result.get("detail")
+                                or "; ".join(summary.get("halt_reasons") or [])
+                                or str(error)
+                            )
+                            status.setdefault("skipped", {})[key] = reason
+                            write_json(status_path, status)
+                            print(f"HOLD {key}: {reason}", flush=True)
+                            continue
+                        if not resume and record_provider_deferral(
+                            status, key, summary
+                        ):
+                            if deferred[key] > time.time():
+                                write_json(status_path, status)
+                                print(
+                                    f"DEFERRED {key} retry_at={deferred[key]}",
+                                    flush=True,
+                                )
+                                continue
                         reconcile_job(config, source, directory, runtime_root / name)
-                    elif status.get("retry") != key:
-                        continue
+                        resume = True
+                        print(
+                            f"RESUME {key}: saved attempt {previous_job['attempt_id']}",
+                            flush=True,
+                        )
                 if stopping or (root / "STOP").exists():
                     status.update(stopped=True, current=None)
                     write_json(status_path, status)
@@ -1808,6 +1832,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     status.get("skipped", {}).pop(key, None)
                 write_json(status_path, status)
                 ledger.claim(key)
+                dispatched = True
                 print(f"START {key} tier={tier} reason={tier_reason}", flush=True)
                 with (directory / "run.log").open("a") as log:
                     process = subprocess.Popen(
@@ -1917,6 +1942,15 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 status.update(done=True, current=None)
                 write_json(status_path, status)
                 return 0
+            if not dispatched:
+                print(
+                    f"IDLE: nothing dispatched; sleeping {idle_delay}s...", flush=True
+                )
+                wake_at = time.monotonic() + idle_delay
+                while (remaining := wake_at - time.monotonic()) > 0:
+                    if stopping or (root / "STOP").exists():
+                        break
+                    time.sleep(min(1, remaining))
     return 0
 
 

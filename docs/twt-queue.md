@@ -203,7 +203,8 @@ worker halt, and reconciles receipts before prioritizing the issue ahead of the
 normal discovery order. A nonzero worker exit qualifies for retry. After a
 successful submission, retry requires failed CI on the current head of that open
 PR, as reported by GitHub at retry time. Passing, pending-only, or unavailable
-CI evidence does not qualify. Only explicit `--retry` runs a failed issue again.
+CI evidence does not qualify. Discovery resumes saved interruptions, provider\ndeferrals after their cooldown, and retryable infrastructure failures in place.\nOther saved failures are held with their reason until an explicit `--retry`.
+A discovery pass that dispatches nothing sleeps before it scans again.
 Retry only after a relevant code, model, or input change. It keeps the job
 directory, receipt journals, branch and worktree in place and reuses the open PR.
 The stable task key is `owner/repo#N`; each attempt has its own receipt ID.
