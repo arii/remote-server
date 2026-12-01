@@ -308,9 +308,17 @@ def trace_middleware(recorder):
             result = handler(request)
         except Exception as exc:
             recorder.tool_call(name, args, time.time() - t0, False, error=exc)
-            if audit is not None:
-                audit.after_tool(name, args, exc, "error", signature=signature)
-            raise
+            if audit is None:
+                raise
+            audit.after_tool(name, args, exc, "error", signature=signature)
+            return ToolMessage(
+                content=queue_audit.SECRETS.sub(
+                    "[REDACTED SECRET]", f"{type(exc).__name__}: {exc}"
+                ),
+                name=name,
+                tool_call_id=call["id"],
+                status="error",
+            )
         content = getattr(result, "content", result)
         recorder.tool_call(
             name,

@@ -26,7 +26,6 @@ example absolute paths with persistent paths in your deployment:
   "runtime_command": [],
   "worker_python": "/opt/venvs/td/bin/python",
   "cap_usd": 1.0,
-  "max_common_failures": 3,
   "inter_issue_delay_seconds": 60,
   "environment": {
     "TWT_BASE_URL": "http://127.0.0.1:8000/v1"
@@ -92,17 +91,16 @@ the same `owner/repo` spelling. An unmatched key is logged as `ONLY ... nothing 
 The pass dispatches only that issue, which still goes through the `ready`, ledger and
 budget checks. The pass then ends with no inter-issue delay. A malformed value fails at
 startup, before the lock or any GitHub call. If another issue is claimed
-(`status.current`), the pass halts instead of reconciling it. The stop is terminal: once the pass holds the queue lock, however it ends (done, halt or
-error), it writes the `STOP` sentinel in `state_dir`, so a later start dispatches nothing.
-A second start that loses the lock race writes nothing. SIGKILL or power loss skip the
-sentinel; touch `STOP` by hand after an unclean exit. To run again, remove the key and delete `STOP` (or use `--clear-halt`).
+(`status.current`), the pass halts instead of reconciling it. A completed or
+held single-issue pass exits without creating a global `STOP` marker. After an
+unclean exit, inspect and reconcile the saved attempt before restarting.
 
 ### Non-interactive runner controls
 
 The supervisor supports non-interactive execution, inspection, and shutdown without the web terminal:
 - **Status check**: `python3 scripts/queue_runner.py --config scripts/config/twt-queue.json --status`
 - **Stop runner**: `python3 scripts/queue_runner.py --config scripts/config/twt-queue.json --stop` (places `STOP` marker in `state_dir`)
-- **Single-issue run**: `python3 scripts/queue_runner.py --config scripts/config/twt-queue.json --only-issue owner/repo#N` (unlinks existing `STOP` marker, executes the bounded run, and drops a terminal `STOP` marker when complete)
+- **Single-issue run**: `python3 scripts/queue_runner.py --config scripts/config/twt-queue.json --only-issue owner/repo#N` (unlinks the existing `STOP` marker and executes the bounded run)
 - **Proof check**: `python3 scripts/queue_runner.py --config scripts/config/twt-queue.json --proof [owner/repo#N]` (verifies gateway ceiling feature, spend cap, receipts, and prints Sheet claim/result rows)
 
 ## Dispatch gate
@@ -137,8 +135,9 @@ Closed issues are marked completed without dispatch.
 - Shutdown requires automatic settlement, exactly one owner per receipt, and
   matching ledger/receipt totals. A worker killed with SIGTERM is recorded as
   interrupted after reconciliation; other exit/summary mismatches halt.
-- Known-cost ordinary failures continue to the next issue; three consecutive
-  failures with identical status/detail stop by default (`max_common_failures`).
+- Known-cost ordinary failures continue to the next issue. Deterministic tool
+  stops hold only that issue and save its reason in `status.json`. Gateway,
+  receipt, cost, budget, and unexpected queue faults stop the queue.
 
 `status.json` persists completed/skipped issues, the current issue and halt reason.
 A global file lock prevents concurrent supervisors. Restarting skips completed
@@ -334,7 +333,7 @@ folded row for the issue stays the latest state.
 | --- | --- | --- |
 | Before dispatch | `Act` | `claimed by queue run <run-id>` |
 | PR opened | `Act` | PR URL, TwT cost total with its `cost_basis`, `tests pass` |
-| Failed, blocked, slop review failed | `Later` | the pipeline status code, or `max_common_failures` |
+| Failed, blocked, slop review failed | `Later` | the pipeline status code |
 | Queue halted on the issue | `Later` | `queue_halted` |
 | Spend cap reached | `Needs Okay` | `spend cap reached` |
 | PR seen merged at a later run | `Done` | `merged <sha> <PR URL>` |

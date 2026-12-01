@@ -12,7 +12,6 @@
   "runtime_command": [],
   "worker_python": "/opt/venvs/td/bin/python",
   "cap_usd": 5.0,
-  "max_common_failures": 3,
   "inter_issue_delay_seconds": 60,
   "standing": true,
   "idle_poll_seconds": 60,

@@ -639,7 +639,7 @@ class QueueLedger:
             write_json(self.status_path, self.status)
         return pr
 
-    def result(self, key, summary, limit_hit=False):
+    def result(self, key, summary):
         link = self.url(key)
         run = f"queue run {self.run_id}"
         if summary is None:
@@ -664,8 +664,7 @@ class QueueLedger:
             )
         if code in ("BUDGET_EXHAUSTED", "BUDGET_UNSPLITTABLE"):
             return self.post(f"Needs Okay: {code}, {run}", "Needs Okay", link)
-        reason = "max_common_failures" if limit_hit else code
-        self.post(f"Later: {reason}, {run}", "Later", link)
+        self.post(f"Later: {code}, {run}", "Later", link)
 
 
 def coverage(state):
@@ -866,6 +865,7 @@ def worker(job_dir):
     fatal = []
     stops = []
     deferred_until = None
+    audit = None
     started = time.time()
 
     def save(name, value):
@@ -874,6 +874,7 @@ def worker(job_dir):
     try:
         from backend.shared import cli
         import pipeline
+        from openai import APIConnectionError
         from backend.shared import queue_audit, runs, s5tools
 
         s5tools.INTEGRATION_COMMANDS.set(
@@ -913,6 +914,8 @@ def worker(job_dir):
                         entry["error"] = f"{type(error).__name__}: {error}"
                         if stage == "code":
                             deferred_until = provider_defer_until(error)
+                        if isinstance(error, APIConnectionError):
+                            fatal.append(f"TwT gateway unreachable: {error}")
                         raise
                     finally:
                         entry["elapsed_s"] = round(time.time() - mark, 3)
@@ -954,14 +957,29 @@ def worker(job_dir):
         )
     except BaseException as error:
         code = 1
-        result.update(status="RUNNER_ERROR", detail=f"{type(error).__name__}: {error}")
+        fatal.append(f"{type(error).__name__}: {error}")
+        result.update(status="RUNNER_ERROR", detail=fatal[-1])
     try:
         reconciliation = coverage(state)
     except BaseException as error:
         fatal.append(f"{type(error).__name__}: {error}")
         reconciliation = {"reconciled": False, "error": fatal[-1]}
-    if deferred_until is not None and not fatal and not stops:
-        result.update(status="DEFERRED_PROVIDER", retry_at=deferred_until)
+    if audit is not None and audit.halt_reason:
+        fatal.append(audit.halt_reason)
+    if (
+        "cap" in stops
+        or is_spend_cap(result)
+        or reconciliation.get("cost_usd", 0) >= cap
+    ):
+        fatal.append(
+            f"issue budget cap reached ({cap:.2f} USD): {result.get('detail', '')}"
+        )
+    if not fatal and not stops:
+        if audit is not None and audit.hold_reason:
+            result.update(status="HELD_ISSUE", hold_reason=audit.hold_reason)
+        elif deferred_until is not None:
+            result.update(status="DEFERRED_PROVIDER", retry_at=deferred_until)
+    code = 2 if fatal else code
     summary = {
         "attempt_id": job["attempt_id"],
         "issue": job["issue"]["number"],
@@ -980,7 +998,7 @@ def worker(job_dir):
     save("summary.json", summary)
     sync_to_canonical_ledger(directory, summary)
     print(json.dumps(summary, default=str), flush=True)
-    return 2 if fatal else code
+    return code
 
 
 def recover(job_dir):
@@ -1327,6 +1345,22 @@ def require_retryable(config, summary, job):
         require_failed_pr_head(config, job, url)
 
 
+def record_issue_hold(status, key, summary):
+    result = summary.get("result", {})
+    if result.get("status") != "HELD_ISSUE":
+        return False
+    reason = result["hold_reason"]
+    if (
+        not summary["exit_code"]
+        or not summary["reconciliation"]["reconciled"]
+        or not reason
+    ):
+        raise SafetyStop(f"invalid issue hold: {key}")
+    status.setdefault("skipped", {})[key] = reason
+    status.get("deferred", {}).pop(key, None)
+    return True
+
+
 def record_provider_deferral(status, key, summary):
     result = summary.get("result", {})
     if result.get("status") != "DEFERRED_PROVIDER":
@@ -1377,8 +1411,7 @@ def record_interruption(directory, job, recovery):
 
 
 def supervise(config_path, *, clear_halt=False, only_issue=None, retry=False):
-    """One queue pass. `only_issues` (exactly one "owner/repo#N") is validated here,
-    before the lock or any GitHub call, and makes the stop terminal (see _supervise)."""
+    """Run standing discovery, or a bounded pass for one issue."""
     config = read_json(config_path)
     if only_issue is not None:
         only = only_issue_keys([only_issue])
@@ -1386,29 +1419,31 @@ def supervise(config_path, *, clear_halt=False, only_issue=None, retry=False):
         only = (
             only_issue_keys(config["only_issues"]) if "only_issues" in config else None
         )
-    held = []
-    try:
-        return _supervise(
-            config_path, clear_halt=clear_halt, only=only, held=held, retry=retry
-        )
-    finally:
-        if only is not None and held:
-            root = Path(config["state_dir"]).resolve()
-            status = read_json(root / "status.json")
-            if not only <= status.get("deferred", {}).keys() or status.get("halted"):
-                (root / "STOP").touch(mode=0o600)
-                print(
-                    "STOP only_issues pass ended; remove STOP to run again", flush=True
-                )
+    return _supervise(config_path, clear_halt=clear_halt, only=only, retry=retry)
 
 
-def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=False):
-    held = [] if held is None else held
+@contextmanager
+def supervisor_lock(root, status_path):
+    with (root / "queue.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            yield
+        except Exception as error:
+            halt_queue(root, status_path, None, f"{type(error).__name__}: {error}")
+            raise
+
+
+def halt_queue(root, status_path, status, reason):
+    (root / "STOP").touch(mode=0o600)
+    if status is None:
+        status = read_json(status_path) if status_path.exists() else {}
+    status.update(halted=True, reason=reason)
+    write_json(status_path, status)
+
+
+def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
     config = read_json(config_path)
     cap = checked_cap(config["cap_usd"])
-    failure_limit = config.get("max_common_failures", 3)
-    if type(failure_limit) is not int or failure_limit < 1:
-        raise ValueError("max_common_failures must be a positive integer")
     root = Path(config["state_dir"]).resolve()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     runtime_root = Path(config["runtime_state_dir"])
@@ -1419,9 +1454,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
         raise ValueError("pipeline_checkout must be absolute")
     source = Path(__file__).read_text()
     status_path = root / "status.json"
-    with (root / "queue.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        held.append(True)  # the lock is ours: an only_issues pass now ends with STOP
+    with supervisor_lock(root, status_path):
         # queue_status reads this to tell a live supervisor from a --retry
         # holding the same lock while the service is stopped.
         (root / "supervisor.pid").write_text(str(os.getpid()))
@@ -1483,12 +1516,13 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                     summary = record_interruption(directory, job, recovery)
                 if summary.get("halt_queue") is True:
                     if not clear_halt:
-                        status.update(
-                            halted=True,
-                            reason=summary.get("halt_reasons")
+                        halt_queue(
+                            root,
+                            status_path,
+                            status,
+                            summary.get("halt_reasons")
                             or "saved worker halt requires operator clearance",
                         )
-                        write_json(status_path, status)
                         return 2
                     summary.update(
                         halt_queue=False,
@@ -1508,14 +1542,16 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                     require_retryable(config, summary, job)
                 status.update(current=None, last_recovery=recovery)
                 if (
-                    record_provider_deferral(status, current, summary)
+                    record_issue_hold(status, current, summary)
+                    or record_provider_deferral(status, current, summary)
                     or summary.get("result", {}).get("status") == "INTERRUPTED"
                 ):
                     status["last"] = summary
                 write_json(status_path, status)
             except Exception as error:
-                status.update(halted=True, reason=f"startup reconciliation: {error}")
-                write_json(status_path, status)
+                halt_queue(
+                    root, status_path, status, f"startup reconciliation: {error}"
+                )
                 return 2
         if status.get("halted") and not clear_halt:
             raise SafetyStop(
@@ -1612,7 +1648,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                 if only is not None:
                     key = next(iter(only))
                     if key in status.get("skipped", {}):
-                        raise SafetyStop(status["skipped"][key])
+                        print(f"HOLD {key}: {status['skipped'][key]}", flush=True)
                 if not is_standing:
                     status.update(done=True, current=None)
                     write_json(status_path, status)
@@ -1782,33 +1818,38 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                     return 0
                 summary_path = directory / "summary.json"
                 if not summary_path.exists():
-                    status.update(
-                        halted=True,
-                        reason="worker exited without verifiable cost/reconciliation",
-                        current=key,
+                    halt_queue(
+                        root,
+                        status_path,
+                        status,
+                        "worker exited without verifiable cost/reconciliation",
                     )
-                    write_json(status_path, status)
                     ledger.result(key, None)
                     return 2
                 summary = read_json(summary_path)
-                if summary["halt_queue"] or not summary["reconciliation"]["reconciled"]:
-                    status.update(
-                        halted=True, reason=summary.get("halt_reasons"), current=key
-                    )
-                    write_json(status_path, status)
-                    ledger.result(key, None)
-                    return 2
                 if (
                     process.returncode != summary.get("exit_code")
                     or summary.get("attempt_id") != job["attempt_id"]
                 ):
-                    status.update(
-                        halted=True,
-                        reason="worker exit disagrees with its summary",
-                        current=key,
+                    halt_queue(
+                        root,
+                        status_path,
+                        status,
+                        "worker exit disagrees with its summary",
                     )
-                    write_json(status_path, status)
                     ledger.result(key, None)
+                    return 2
+                if summary["halt_queue"] or not summary["reconciliation"]["reconciled"]:
+                    halt_queue(
+                        root,
+                        status_path,
+                        status,
+                        summary.get("halt_reasons")
+                        or summary["reconciliation"]["error"],
+                    )
+                    ledger.result(
+                        key, summary if is_spend_cap(summary["result"]) else None
+                    )
                     return 2
                 ledger.track_pr(key, summary)
                 status.update(last=summary, current=None)
@@ -1823,23 +1864,14 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                         "exit_code": summary["exit_code"],
                     }
                 )
+                was_held = record_issue_hold(status, key, summary)
                 was_deferred = record_provider_deferral(status, key, summary)
                 if not was_deferred:
                     deferred.pop(key, None)
-                if summary["exit_code"] and not was_deferred:
-                    blocker = {
-                        key: summary["result"].get(key) for key in ("status", "detail")
-                    }
-                    status["consecutive_failures"] = (
-                        status.get("consecutive_failures", 0) + 1
-                        if status.get("blocker") == blocker
-                        else 1
-                    )
-                    status["blocker"] = blocker
-                else:
-                    status.update(consecutive_failures=0, blocker=None)
                 write_json(status_path, status)
-                if was_deferred:
+                if was_held:
+                    print(f"HOLD {key}: {status['skipped'][key]}", flush=True)
+                elif was_deferred:
                     retry_at = datetime.datetime.fromtimestamp(
                         deferred[key], datetime.UTC
                     ).isoformat()
@@ -1854,16 +1886,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                     )
                 summary["run_id"] = ledger.run_id
                 write_json(summary_path, summary)
-                ledger.result(
-                    key, summary, status["consecutive_failures"] >= failure_limit
-                )
-                if status["consecutive_failures"] >= failure_limit:
-                    status.update(
-                        halted=True, reason="consecutive failures with a common blocker"
-                    )
-                    write_json(status_path, status)
-                    return 2
-                if only is None and not was_deferred:
+                ledger.result(key, summary)
+                if only is None and not (was_deferred or was_held):
                     time.sleep(config.get("inter_issue_delay_seconds", 60))
             if not is_standing:
                 if only is not None and any(

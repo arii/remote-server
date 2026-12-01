@@ -51,6 +51,10 @@ for trace_id in sys.argv[1:]:
 """
 
 
+class IssueHold(RuntimeError):
+    pass
+
+
 def is_unit_test_path(path):
     candidate = Path(path)
     directories = set(candidate.parts[:-1])
@@ -74,7 +78,8 @@ class QueueAudit:
         self.tool_results = {}
         self.repeat_replayed = False
         self.tool_lock = threading.Lock()
-        self.blocked = False
+        self.hold_reason = None
+        self.halt_reason = None
         self.no_progress_turns = 0
         self.failed_tools = 0
         self.worktree = None
@@ -91,10 +96,15 @@ class QueueAudit:
             handle.write(line + "\n")
 
     def block(self, reason):
-        self.blocked = True
+        self.halt_reason = reason
         self.stop.touch(mode=0o600)
         self.emit("stop", reason=reason)
         raise RuntimeError(reason)
+
+    def hold(self, reason):
+        self.hold_reason = reason
+        self.emit("issue_hold", reason=reason)
+        raise IssueHold(reason)
 
     def bind(self, worktree, targets):
         self.worktree = Path(worktree).resolve()
@@ -160,8 +170,11 @@ class QueueAudit:
                 raise ValueError("TwT audit returned the wrong trace IDs")
             for row in rows:
                 self.review(row, entries[row["trace_id"]])
+        except IssueHold:
+            raise
         except Exception as error:
             self.stop.touch(mode=0o600)
+            self.halt_reason = self.halt_reason or str(error)
             self.emit("audit_error", error=str(error))
             raise
 
@@ -201,7 +214,7 @@ class QueueAudit:
         else:
             self.no_progress_turns += 1
             if self.no_progress_turns >= 10:
-                self.block(
+                self.hold(
                     "10 consecutive turns without an edit, write, delete or run_check"
                 )
 
@@ -219,9 +232,11 @@ class QueueAudit:
                 normalized["limit"] = 200
         signature = name, json.dumps(normalized, sort_keys=True)
         reason = None
-        if self.blocked:
-            reason = "tool dispatch refused after audit stop"
-        elif signature in self.tool_results:
+        if self.halt_reason:
+            raise RuntimeError(self.halt_reason)
+        if self.hold_reason:
+            raise IssueHold(self.hold_reason)
+        if signature in self.tool_results:
             repeated = f"exact repeated tool call: {name} {path or ''}".rstrip()
             if self.repeat_replayed:
                 reason = f"second {repeated} without a mutation"
@@ -246,7 +261,7 @@ class QueueAudit:
             reason = f"unit or mock test must be named explicitly in the issue: {path}"
         if reason:
             self.emit("tool", name=name, path=path, status="blocked", result=reason)
-            self.block(reason)
+            self.hold(reason)
         return signature, None
 
     def after_tool(
@@ -256,25 +271,44 @@ class QueueAudit:
         if signature is not None:
             self.tool_results[signature] = value
         path = self.path(args.get("file_path", args.get("path")))
-        failed = (
-            status == "error"
-            or name == "run_check"
+        missing = not isinstance(content, BaseException) and (
+            name == "read_file"
+            and value.startswith("File not found.")
+            or name == "ls"
+            and value.startswith("Error: Path ")
+            and value.endswith(": path_not_found")
+        )
+        check_failed = (
+            name == "run_check"
+            and not isinstance(content, BaseException)
             and (
-                value.startswith(("REJECTED:", "TIMEOUT", "exec failed:"))
+                value.startswith("TIMEOUT after ")
                 or re.match(r"exit=(?!0\b)-?\d+", value)
             )
+        )
+        failed = not (missing or check_failed) and (
+            status == "error"
+            or value.startswith("REJECTED:")
+            or name == "run_check"
+            and value.startswith("exec failed:")
         )
         self.emit(
             "tool",
             name=name,
             path=path,
-            status="error" if failed else status,
+            status="error"
+            if failed
+            else "not_found"
+            if missing
+            else "check_failed"
+            if check_failed
+            else status,
             result_chars=len(value),
         )
         if failed:
             self.failed_tools += 1
             if self.failed_tools >= 2:
-                self.block(f"two consecutive failed tools: {name}")
+                self.hold(f"two consecutive failed tools: {name}")
             return
         self.failed_tools = 0
         if mutation_applied:
