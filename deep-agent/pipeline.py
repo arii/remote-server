@@ -14,6 +14,8 @@ from backend.shared import ledger, queue_audit, s5tools, twt_receipts
 APPROVED = "APPROVED"
 BLOCKED = "BLOCKED"
 NO_CHANGES_NEEDED = "NO_CHANGES_NEEDED"
+MAX_CODER_BRIEF_CHARS = 24_000
+MAX_INLINE_DIFF_CHARS = 8_000
 
 
 def run_td(argv, cwd=None, timeout=300):
@@ -296,15 +298,18 @@ class Pipeline:
             "--no-textconv",
         ]
         base = self._merge_base()
-        patch = subprocess.check_output([*command, base, "--"], text=True)
-        if patch:
-            stat = subprocess.check_output([*command, "--stat", base, "--"], text=True)
+        stat = subprocess.check_output(
+            [*command, "--stat-count=20", base, "--"], text=True
+        )
+        patch = ""
+        if stat:
+            patch = subprocess.check_output([*command, base, "--"], text=True)
             issue += (
-                f"\n\nCurrent worktree changes (already on disk):\n\n{stat}\n{patch}"
+                f"\n\nCurrent worktree changes (already on disk):\n\n{stat}"
                 "\n\nResume from these changes; they already exist. "
-                "Compare the issue's done-when criteria against the diff and make "
+                "Compare the issue's done-when criteria against the saved changes and make "
                 "only the changes still missing. Do not start over or repeat work "
-                "already shown in the diff, even if the original brief lists it. "
+                "already present, even if the original brief lists it. "
                 "If the diff already satisfies the issue, do not re-explore; "
                 "run the configured checks with run_check and finish. Once the "
                 "checks pass, end your reply "
@@ -320,6 +325,20 @@ class Pipeline:
             "edits. Give concrete evidence and end with "
             f"DONE #{self.issue_id}."
         )
+        if patch:
+            prefix = "\n\nSaved worktree diff:\n\n"
+            if (
+                len(patch) <= MAX_INLINE_DIFF_CHARS
+                and len(issue) + len(prefix) + len(patch) <= MAX_CODER_BRIEF_CHARS
+            ):
+                issue += prefix + patch
+            else:
+                issue += (
+                    "\n\nThe saved diff is too large to include. Inspect only the "
+                    "issue's relevant paths in the worktree before editing."
+                )
+        if len(issue) > MAX_CODER_BRIEF_CHARS:
+            raise ValueError(f"coder brief exceeds {MAX_CODER_BRIEF_CHARS} characters")
         return issue
 
     def stage_code(self, agent, messages, recorder):

@@ -36,23 +36,29 @@ for trace_id in sys.argv[1:]:
     attempts = [{**{key: a.get(key) for key in (
                      "provider", "model", "http_status", "reason", "cost_usd",
                      "cost_upper_bound_usd", "prompt_tokens", "completion_tokens")},
-                 "choices": [{"message": {"tool_calls": [
-                     {"function": {"name": call["function"]["name"]}}
-                     if call["function"]["name"] != "run_check" else call
-                     for call in (choice.get("message") or {}).get("tool_calls") or []
-                 ]}} for choice in (a.get("response") or {}).get("choices") or []],
+                 "choices": [{"message": {
+                     "content": message.get("content"),
+                     "tool_calls": message.get("tool_calls") or [],
+                 }} for choice in (a.get("response") or {}).get("choices") or []
+                     for message in [choice.get("message") or {}]],
                  "strong_eligible": (a["provider"], a["model"]) in eligible,
                  "free": eligible.get((a["provider"], a["model"]))}
                 for a in trace["attempts"] if a["called"]]
     print(json.dumps({"trace_id": trace_id, "model": request.get("model"),
                       "input": [(m["role"], len(str(m.get("content") or "")))
                                 for m in request.get("messages", [])],
-                      "attempts": attempts}))
+                      "request": request, "attempts": attempts}))
 """
 
 
 class IssueHold(RuntimeError):
     pass
+
+
+def result_excerpt(value):
+    if len(value) <= 2000:
+        return value
+    return value[:980] + "\n… result excerpt …\n" + value[-980:]
 
 
 def is_unit_test_path(path):
@@ -242,10 +248,16 @@ class QueueAudit:
                 reason = f"second {repeated} without a mutation"
             else:
                 self.repeat_replayed = True
-                self.emit(
-                    "tool", name=name, path=path, status="replayed", result=repeated
-                )
                 earlier = self.tool_results[signature]
+                self.emit(
+                    "tool",
+                    name=name,
+                    args=args,
+                    path=path,
+                    status="replayed",
+                    result=result_excerpt(earlier),
+                    result_chars=len(earlier),
+                )
                 return signature, (
                     "You already ran this exact call. It was not dispatched again. "
                     "Act on the earlier result instead of repeating the call.\n\n"
@@ -260,7 +272,9 @@ class QueueAudit:
         ):
             reason = f"unit or mock test must be named explicitly in the issue: {path}"
         if reason:
-            self.emit("tool", name=name, path=path, status="blocked", result=reason)
+            self.emit(
+                "tool", name=name, args=args, path=path, status="blocked", result=reason
+            )
             self.hold(reason)
         return signature, None
 
@@ -295,6 +309,7 @@ class QueueAudit:
         self.emit(
             "tool",
             name=name,
+            args=args,
             path=path,
             status="error"
             if failed
@@ -303,6 +318,7 @@ class QueueAudit:
             else "check_failed"
             if check_failed
             else status,
+            result=result_excerpt(value),
             result_chars=len(value),
         )
         if failed:
