@@ -772,7 +772,10 @@ class Pipeline:
         @before_model
         def decision_nudge(state, runtime):
             nonlocal nudged
-            if audit and audit.no_progress_turns >= DECISION_AFTER_TURNS and not nudged:
+            if audit is None:
+                return
+            audit.require_progress()
+            if audit.no_progress_turns >= DECISION_AFTER_TURNS and not nudged:
                 nudged = True
                 return {"messages": [HumanMessage(content=DECISION_NUDGE)]}
 

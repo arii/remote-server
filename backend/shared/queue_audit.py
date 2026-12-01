@@ -94,7 +94,6 @@ class QueueAudit:
         self.hold_reason = None
         self.halt_reason = None
         self.no_progress_turns = 0
-        self.failed_tools = 0
         self.worktree = None
         self.targets = set()
         self.cleanup_paths = set()
@@ -291,12 +290,11 @@ class QueueAudit:
         self.coder_models.update(
             (a["provider"], a["model"]) for a in attempts if a["http_status"] == 200
         )
-        if any(call["function"]["name"] in PROGRESS_TOOLS for call in calls):
-            self.no_progress_turns = 0
-        else:
-            self.no_progress_turns += 1
-            if calls:
-                self.require_progress()
+        self.no_progress_turns += 1
+        if calls and not any(
+            call["function"]["name"] in PROGRESS_TOOLS for call in calls
+        ):
+            self.require_progress()
 
     def require_progress(self):
         if self.no_progress_turns >= 10:
@@ -308,7 +306,7 @@ class QueueAudit:
         raw_path = args.get("file_path", args.get("path"))
         path = self.path(raw_path)
         normalized = {
-            key: path if key in {"path", "file_path"} else value
+            key: path if path is not None and key in {"path", "file_path"} else value
             for key, value in args.items()
         }
         if name == "read_file":
@@ -317,7 +315,6 @@ class QueueAudit:
             if limit is None or (type(limit) is int and limit > 200):
                 normalized["limit"] = 200
         signature = name, json.dumps(normalized, sort_keys=True)
-        reason = None
         if self.halt_reason:
             raise RuntimeError(self.halt_reason)
         if self.hold_reason:
@@ -326,31 +323,50 @@ class QueueAudit:
             repeated = f"exact repeated tool call: {name} {path or ''}".rstrip()
             if self.repeat_replayed:
                 reason = f"second {repeated} without a mutation"
-            else:
-                self.repeat_replayed = True
-                earlier = self.tool_results[signature]
                 self.emit(
                     "tool",
                     name=name,
                     args=args,
                     path=path,
-                    status="replayed",
-                    result=result_excerpt(earlier),
-                    result_chars=len(earlier),
+                    status="blocked",
+                    result=reason,
                 )
-                return signature, (
+                self.hold(reason)
+            self.repeat_replayed = True
+            earlier = self.tool_results[signature]
+            self.emit(
+                "tool",
+                name=name,
+                args=args,
+                path=path,
+                status="replayed",
+                result=result_excerpt(earlier),
+                result_chars=len(earlier),
+            )
+            return signature, (
+                "replayed",
+                (
                     "You already ran this exact call. It was not dispatched again. "
                     "Act on the earlier result instead of repeating the call.\n\n"
                     "If no edit or check is needed, use a DONE ending: DONE, "
                     "already_resolved with evidence, or needs_clarification with a concrete question.\n\n"
                     f"Earlier result:\n{earlier}"
-                )
-        elif (
+                ),
+            )
+        reason = None
+        if (
             name in MUTATIONS
             and not self.in_scope(path)
             and not (name == "delete" and path in self.cleanup_paths)
         ):
-            reason = f"write outside brief scope: {name} {path or raw_path}"
+            targets = ", ".join(sorted(self.targets)) or "(none listed)"
+            directories = ", ".join(f"{root}/" for root in sorted(self.directories))
+            reason = (
+                f"write outside brief scope: {name} {path or raw_path}. "
+                f"Allowed issue paths: {targets}."
+            )
+            if directories:
+                reason += f" Allowed issue directories: {directories}."
         elif (
             name in MUTATIONS - {"delete"}
             and path not in self.targets
@@ -358,10 +374,9 @@ class QueueAudit:
         ):
             reason = f"unit or mock test must be named explicitly in the issue: {path}"
         if reason:
-            self.emit(
-                "tool", name=name, args=args, path=path, status="blocked", result=reason
-            )
-            self.hold(reason)
+            value = f"REJECTED: {reason}"
+            self.after_tool(name, args, value, "rejected", signature=signature)
+            return signature, ("rejected", value)
         return signature, None
 
     def after_tool(
@@ -397,7 +412,9 @@ class QueueAudit:
             name=name,
             args=args,
             path=path,
-            status="error"
+            status="rejected"
+            if status == "rejected" or value.startswith("REJECTED:")
+            else "error"
             if failed
             else "not_found"
             if missing
@@ -407,12 +424,10 @@ class QueueAudit:
             result=result_excerpt(value),
             result_chars=len(value),
         )
-        if failed:
-            self.failed_tools += 1
-            if self.failed_tools >= 2:
-                self.hold(f"two consecutive failed tools: {name}")
-            return
-        self.failed_tools = 0
+        if not failed and (
+            mutation_applied or (name == "run_check" and signature is not None)
+        ):
+            self.no_progress_turns = 0
         if mutation_applied:
             self.tool_results.clear()
             self.repeat_replayed = False
