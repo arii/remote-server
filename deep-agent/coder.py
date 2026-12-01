@@ -51,7 +51,6 @@ import time
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
-from pydantic import ValidationError
 
 from backend.shared import cli
 
@@ -974,6 +973,8 @@ def build_check_tool(
     # different command or a success with new output resets it, and
     # so does an actual edit observed through written_files.
     spin = {"last": None, "streak": 0, "last_out": None, "edits": 0}
+    results = getattr(written_files, "failed_checks", {})
+    timeouts = getattr(written_files, "check_timeouts", set())
 
     def recovery(result):
         if repo != "arii/remote-server":
@@ -999,6 +1000,9 @@ def build_check_tool(
             return recovery(f"REJECTED: bad command line: {exc}")
         tracker = written_files if isinstance(written_files, WriteTracker) else None
         generation = tracker.mutations if tracker is not None else None
+        key = (generation, tuple(argv))
+        if key in results:
+            return results[key]
         timeout = (
             CHECK_TIMEOUT
             if deadline is None
@@ -1021,18 +1025,26 @@ def build_check_tool(
         except subprocess.TimeoutExpired:
             if tracker is not None:
                 tracker.record_check(argv, False, generation)
-            return f"TIMEOUT after {max(0, timeout):g}s: {command[:200]}"
+            result = f"TIMEOUT after {max(0, timeout):g}s: {command[:200]}"
+            if key in timeouts:
+                results[key] = result
+            timeouts.add(key)
+            return result
         except FileNotFoundError as exc:
             if tracker is not None:
                 tracker.record_check(argv, False, generation)
-            return recovery(f"exec failed: {exc}")
+            results[key] = recovery(f"exec failed: {exc}")
+            return results[key]
         except OSError as exc:
             if tracker is not None:
                 tracker.record_check(argv, False, generation)
-            return f"exec failed: {exc}"
+            results[key] = f"exec failed: {exc}"
+            return results[key]
         output = (proc.stdout or "") + (proc.stderr or "")
         out = _truncate_tool_output(output, limit=CHECK_OUTPUT_LIMIT)
         result = f"exit={proc.returncode}\n{out}"
+        if proc.returncode:
+            results[key] = result
         empty_success = proc.returncode == 0 and not out.strip()
         if written_files is None:
             edits = 0
@@ -1611,6 +1623,8 @@ class WriteTracker(set):
         self.mutations = 0
         self.check_generation = 0
         self.checks = {}
+        self.failed_checks = {}
+        self.check_timeouts = set()
         self.verification_lock = threading.Lock()
 
     def record_check(self, argv, passed, generation):
@@ -2258,8 +2272,6 @@ def verify_stalled_edits(worktree, written_files, repo, recorder, deadline, brie
             )
 
 
-CORRECTION_CONTEXT_LIMIT = 12000
-CORRECTION_FILES_LIMIT = 8
 CORRECTION_OUTPUT_LIMIT = 4000
 
 
@@ -2267,132 +2279,6 @@ def _omit_tail(text, limit, unit="chars"):
     if len(text) <= limit:
         return text
     return text[:limit] + f"\n... ({len(text) - limit} further {unit} omitted)"
-
-
-def correction_context(worktree, edited_files, failures):
-    def source(path):
-        try:
-            return Path(active_checkout_path(worktree, path)).read_text(
-                encoding="utf-8"
-            )
-        except (ValueError, OSError, UnicodeError):
-            return None
-
-    def test_module_path(module):
-        # unittest argv may name a class/method selector; keep the deepest
-        # prefix that resolves to a real file.
-        parts = module.split(".")
-        for cut in range(len(parts), 0, -1):
-            candidate = "/".join(parts[:cut]) + ".py"
-            if source(candidate) is not None:
-                return candidate
-        return module.replace(".", "/") + ".py"
-
-    sections = []
-    omitted_files = 0
-    for path in sorted(edited_files):
-        if (
-            len([s for s in sections if s.startswith("Current edited region:")])
-            >= CORRECTION_FILES_LIMIT
-        ):
-            omitted_files += 1
-            continue
-        current = source(path)
-        if current is None:
-            continue
-        baseline = subprocess.run(
-            ["git", "-C", worktree, "show", f"HEAD:{path}"],
-            capture_output=True,
-            text=True,
-            errors="replace",
-            check=False,
-        ).stdout.splitlines()
-        lines = current.splitlines()
-        groups = difflib.SequenceMatcher(None, baseline, lines, autojunk=False)
-        for group in groups.get_grouped_opcodes(n=4):
-            start, end = group[0][3], group[-1][4]
-            removed = [
-                numbered_lines(baseline, before, after)
-                for tag, before, after, _, _ in group
-                if tag in {"delete", "replace"}
-            ]
-            section = (
-                f"Current edited region: {path}\n{numbered_lines(lines, start, end)}"
-            )
-            if removed:
-                section += "\nPrevious lines replaced or removed:\n" + "\n".join(
-                    removed
-                )
-            sections.append(section)
-    if omitted_files:
-        sections.append(
-            f"[{omitted_files} further edited file(s) omitted from context; "
-            f"showing first {CORRECTION_FILES_LIMIT}]"
-        )
-    for argv, output in failures:
-        output = _omit_tail(output, CORRECTION_OUTPUT_LIMIT)
-        sections.append(f"Failing verification: {shlex.join(argv)}\n{output}")
-        if argv[:3] == UNITTEST_PREFIX:
-            paths = [test_module_path(module) for module in argv[3:]]
-        elif argv[: len(FRONTEND_VITEST_PREFIX)] == FRONTEND_VITEST_PREFIX:
-            paths = [f"frontend/{path}" for path in argv[len(FRONTEND_VITEST_PREFIX) :]]
-        elif argv[:3] == ("python3", "-m", "pytest") or argv[:1] == ("pytest",):
-            start = 3 if argv[0] == "python3" else 1
-            paths = [
-                arg.split("::")[0] for arg in argv[start:] if not arg.startswith("-")
-            ]
-        else:
-            paths = []
-        frames = {
-            (worktree_file_key(worktree, path), int(line))
-            for path, line in re.findall(r'File "([^"]+)", line (\d+)', output)
-        }
-        for path in list(paths)[:CORRECTION_FILES_LIMIT]:
-            test = source(path)
-            if test is None:
-                continue
-            lines = test.splitlines()
-            functions = []
-            if path.endswith(".py"):
-                try:
-                    functions = [
-                        (
-                            min(node.lineno, *(d.lineno for d in node.decorator_list))
-                            if node.decorator_list
-                            else node.lineno,
-                            node.end_lineno,
-                        )
-                        for node in ast.walk(ast.parse(test))
-                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                        and node.name.startswith("test")
-                        and (
-                            (re.search(rf"\b{re.escape(node.name)}\b", output))
-                            or any(
-                                name == path and node.lineno <= line <= node.end_lineno
-                                for name, line in frames
-                            )
-                        )
-                    ]
-                except SyntaxError:
-                    pass
-            # Windows are 1-based inclusive, like the function ranges above.
-            windows = (
-                functions
-                or [
-                    (max(1, line - 30), min(len(lines), line + 30))
-                    for name, line in sorted(frames)
-                    if name == path
-                ]
-                or [(1, min(len(lines), 200))]
-            )
-            for start, end in dict.fromkeys(windows):
-                section = f"Current failing test source: {path}\n" + numbered_lines(
-                    lines, start - 1, end
-                )
-                if end < len(lines):
-                    section += f"\n... ({len(lines) - end} further lines omitted)"
-                sections.append(section)
-    return _omit_tail("\n\n".join(sections), CORRECTION_CONTEXT_LIMIT)
 
 
 def issuing_message(request):
@@ -3098,37 +2984,6 @@ def tier_model(model_tier, brief="", catalog=None):
     return os.environ.get("CODER_MODEL") or None
 
 
-CONTINUE_PROMPT = "Continue; your changes are preserved."
-
-
-def is_malformed_tool_args(error):
-    """True when error is (or wraps) a tool_calls args ValidationError.
-
-    A model that emits a JSON string instead of a dict for
-    ``AIMessage.tool_calls.0.args`` fails message construction with a
-    Pydantic ValidationError whose location path runs through
-    ``tool_calls`` and ``args``. Only that shape counts: any other
-    validation failure keeps the existing non-retryable behavior.
-    """
-    seen = set()
-    current = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if isinstance(current, ValidationError):
-            try:
-                details = current.errors()
-            except Exception:  # noqa: BLE001 - malformed error payload
-                details = ()
-            for detail in details:
-                loc = detail.get("loc", ()) if isinstance(detail, dict) else ()
-                if "tool_calls" in loc and "args" in loc:
-                    return True
-        current = getattr(current, "__cause__", None) or getattr(
-            current, "__context__", None
-        )
-    return False
-
-
 def run_coder(
     worktree,
     brief,
@@ -3142,7 +2997,6 @@ def run_coder(
     model_override=None,
     catalog=None,
     repo=None,
-    continuations=0,
     call_budget=None,
     meter=None,
     first_edit=None,
@@ -3154,36 +3008,11 @@ def run_coder(
     cli_verify_fn=None,
     verify_stalls=False,
 ):
-    """Code normally; on a model-call cap, resume, then allow one TwT fallback.
-
-    A cap hit resumes on the SAME checkpointed thread with a fresh
-    per-turn budget, at most ``continuations`` times and never past
-    ``call_budget`` total model calls (None: unbounded by the caller).
-    The one-shot TwT fallback on initial default-route exhaustion runs
-    after the continuations. ``meter`` (a dict) accumulates "calls" and
-    "continuations" across every turn, including failed ones. Cap
-    exhaustion re-raises ModelCallLimitExceededError.
-
-    The pipeline can verify a stalled turn's edits without another model
-    call. Failing targeted checks get a correction turn, tracked in
-    ``meter["verify_fixes"]`` and capped by the same ``continuations``
-    budget, so a spent cap-resume never starves the correction.
-
-    When every applicable TwT attempt has failed with a classified
-    eligible trigger (gateway unavailability, exhausted TwT routes, or
-    a budget-blocked request), the opt-in CLI fallback (issue #1610)
-    runs one CLI attempt instead, but only when ``cli_fallback`` is an
-    enabled CliFallbackConfig and the caller supplied ``issue``,
-    ``run_id``, and ``cli_verify_fn``. A blocked or failed CLI attempt
-    re-raises the original TwT error.
-    """
-    from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
-
+    """Run one coding turn and surface terminal failures without another model turn."""
     from backend.shared import model_router
 
     meter = meter if meter is not None else {}
     meter.setdefault("calls", 0)
-    meter.setdefault("continuations", 0)
     kwargs = dict(
         repair_files=repair_files,
         repair=repair,
@@ -3200,169 +3029,23 @@ def run_coder(
         kwargs["issue_ref"] = issue_ref[0]
     if verify_stalls:
         kwargs["verify_stalls"] = True
-
-    def left():
-        return None if call_budget is None else call_budget - meter["calls"]
-
     deadline = time.monotonic() + timeout
-    turn_brief, floor, prior_files = brief, 0, ()
-    twt_errors = []
-    stall_escalated = False
-    malformed_escalated = False
-
-    def attempt(*args, **kwargs):
-        """One TwT attempt; record non-cap failures for the CLI hook."""
-        try:
-            return _run_coder_attempt(*args, **kwargs)
-        except ModelCallLimitExceededError:
-            raise
-        except Exception as exc:
-            twt_errors.append(exc)
-            raise
-
     try:
-        while True:
-            try:
-                return attempt(
-                    worktree,
-                    turn_brief,
-                    system,
-                    thread,
-                    timeout,
-                    deadline=deadline,
-                    thread_floor=floor,
-                    call_cap=left(),
-                    prior_files=prior_files,
-                    **kwargs,
-                )
-            except ModelCallLimitExceededError as error:
-                capped = error
-                if meter["continuations"] >= continuations or (
-                    call_budget is not None and left() <= 0
-                ):
-                    break
-                meter["continuations"] += 1
-                turn_brief, floor = CONTINUE_PROMPT, error.thread_count
-                prior_files = error.coder_written_files
-                kwargs["prior_tracker"] = getattr(error, "coder_write_tracker", None)
-            except CoderBudgetExceeded as error:
-                if (
-                    error.recoverable_stall
-                    and not stall_escalated
-                    and kwargs.get("model_tier") != "strong"
-                    and (call_budget is None or left() > 0)
-                    and time.monotonic() < deadline
-                ):
-                    stall_escalated = True
-                    meter["stall_escalations"] = meter.get("stall_escalations", 0) + 1
-                    meter["strong_escalations"] = meter.get("strong_escalations", 0) + 1
-                    kwargs["model_tier"] = "strong"
-                    kwargs["model_override"] = "route:strong"
-                    thread = f"{thread}-stall-escalate"
-                    continue
-                raise
-            except Exception as error:
-                # A model emitting a JSON string for tool_calls args fails
-                # message construction; the strong tier gets one chance to
-                # retry with well-formed calls instead of a deterministic block.
-                if (
-                    is_malformed_tool_args(error)
-                    and not malformed_escalated
-                    and kwargs.get("model_tier") != "strong"
-                    and (call_budget is None or left() > 0)
-                    and time.monotonic() < deadline
-                ):
-                    malformed_escalated = True
-                    meter["malformed_escalations"] = (
-                        meter.get("malformed_escalations", 0) + 1
-                    )
-                    meter["strong_escalations"] = meter.get("strong_escalations", 0) + 1
-                    kwargs["model_tier"] = "strong"
-                    kwargs["model_override"] = "route:strong"
-                    thread = f"{thread}-malformed-escalate"
-                    continue
-                raise
-        error = capped
-        spec = getattr(error, "coder_model_spec", {})
-        if (
-            repair
-            or (call_budget is not None and left() <= 0)
-            or model_router.local_only()
-            or spec.get("provider") != "twt"
-            or spec.get("model") not in ("default", "route:default")
-            or error.thread_limit - floor != INITIAL_MODEL_LIMIT
-            or error.thread_count - floor < INITIAL_MODEL_LIMIT
-        ):
-            raise error
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise RuntimeError(f"coder timed out after {timeout}s before fallback")
-        kwargs.pop("prior_tracker", None)
-        kwargs["model_tier"] = "strong"
-        kwargs["model_override"] = model_router.TWT_STRONG_ROUTE
-        return attempt(
-            worktree,
-            brief + "\n\nThe default-route attempt exhausted its model budget. "
-            "Its worktree changes are preserved. Inspect them, complete the task, "
-            "and verify before finishing.",
-            system,
-            thread + "-fallback",
-            remaining,
-            deadline=deadline,
-            prior_files=error.coder_written_files,
-            call_cap=left(),
-            **kwargs,
-        )
-    except StalledVerificationFailed as error:
-        # Verify-fix turns get their own slot, capped by the same
-        # ``continuations`` budget: a cap-resume must not starve the
-        # correction turn, or every resumed run loses the salvage path.
-        if (
-            not error.failures
-            or meter.get("verify_fixes", 0) >= continuations
-            or (call_budget is not None and left() <= 0)
-            or time.monotonic() >= deadline
-        ):
-            raise
-        meter["continuations"] += 1
-        meter["verify_fixes"] = meter.get("verify_fixes", 0) + 1
-        kwargs["prior_tracker"] = error.coder_write_tracker
-        # Verify-fix turns always run at the strong tier (no environment
-        # override path; issue #1798). Count an out-of-band escalation so
-        # the pipeline's tier selector still respects max_escalations on a
-        # later repair.
-        if kwargs.get("model_tier") != "strong":
-            meter["strong_escalations"] = meter.get("strong_escalations", 0) + 1
-        kwargs["model_tier"] = "strong"
         return _run_coder_attempt(
             worktree,
-            f"{brief}\n\n{correction_context(worktree, error.coder_written_files, error.failures)}",
-            "Read small files (up to 400 lines) in full before editing. For "
-            "larger files, grep first and read the edit region with 30 lines "
-            "of context on each side. Use the supplied failures. "
-            "Use worktree-relative paths and make only the changes needed. "
-            "Do not commit, push, or open a PR. "
-            "Verification runs automatically after the turn. If you cannot safely "
-            "make the correction, explain why and end with BLOCKED #<issue>.",
-            thread + "-verify-fix",
+            brief,
+            system,
+            thread,
             timeout,
             deadline=deadline,
-            call_cap=REPAIR_MODEL_LIMIT
-            if left() is None
-            else min(REPAIR_MODEL_LIMIT, left()),
-            prior_files=error.coder_written_files,
-            correction=True,
+            call_cap=None if call_budget is None else call_budget - meter["calls"],
             **kwargs,
         )
-    except ModelCallLimitExceededError:
-        raise
-    except CoderBudgetExceeded:
-        raise
-    except Exception:
-        if first_edit is not None:
+    except Exception as error:
+        if first_edit is not None or not model_router.is_retryable_error(error):
             raise
         result = _try_cli_fallback(
-            twt_errors,
+            [error],
             config=cli_fallback,
             issue=issue,
             run_id=run_id,
@@ -3686,7 +3369,7 @@ def _run_coder_attempt(
                 )
             return invoke_bounded(prompt)
 
-        max_rounds = verify_rounds()
+        max_rounds = 0 if verify_stalls else verify_rounds()
         stall_reason = ""
         reply = ""
         try:

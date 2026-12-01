@@ -87,7 +87,6 @@ OLLAMA_GENERATE_PATH = "/api/generate"
 OLLAMA_TAGS_PATH = "/api/tags"
 DEFAULT_MODEL = "qwen2.5-coder:7b"
 DEFAULT_OLLAMA_TIMEOUT = 1200
-MAX_RETRIES = 3
 
 DEFAULT_REPO = "remote-server"
 
@@ -140,7 +139,6 @@ class AgentState(TypedDict):
     file_contents: Dict[str, str]
     original_file_contents: Dict[str, str]
     current_errors: str
-    retry_count: int
     ast_valid: bool
     tests_passed: bool
     worktree_dir: str
@@ -224,8 +222,19 @@ def _query_ollama_raw(
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=ollama_timeout()) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=ollama_timeout()) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            if isinstance(exc, urllib.error.HTTPError):
+                transient = exc.code == 429 or 500 <= exc.code < 600
+            else:
+                cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+                transient = isinstance(cause, (TimeoutError, ConnectionError))
+            if attempt or not transient:
+                raise
+            logging.warning("Retrying Ollama once after transient failure: %s", exc)
 
 
 def _query_ollama(
@@ -480,74 +489,22 @@ def setup_worktree_node(state: AgentState) -> Dict[str, Any]:
     }
 
 
-def _should_edit_on_retry(file_path: str, current_errors: str) -> bool:
-    """Return whether file_path is eligible for modification during error retries."""
-    ext = os.path.splitext(file_path)[1].lower()
-    base = os.path.basename(file_path).lower()
-    if (
-        ext in (".md", ".markdown", ".txt", ".rst")
-        or base.endswith(".example")
-        or base.endswith(".sample")
-    ):
-        return False
-    return True
-
-
 def edit_file_node(state: AgentState) -> Dict[str, Any]:
     """Query Ollama to generate full-file rewrites for target files."""
     file_contents = dict(state.get("file_contents", {}))
-    original_file_contents = dict(state.get("original_file_contents", {}))
     issue_body = state.get("issue_body", "")
-    current_errors = state.get("current_errors", "")
-    retry_count = state.get("retry_count", 0)
     input_tokens = state.get("input_tokens", 0)
     output_tokens = state.get("output_tokens", 0)
 
     files_to_edit = list(file_contents.keys())
-    if current_errors and retry_count > 0:
-        candidates = [
-            f for f in files_to_edit if _should_edit_on_retry(f, current_errors)
-        ]
-        mentioned = [
-            f
-            for f in candidates
-            if f in current_errors or os.path.basename(f) in current_errors
-        ]
-        if mentioned:
-            files_to_edit = mentioned
-        elif candidates:
-            files_to_edit = candidates
-
     for file_path in files_to_edit:
         current_code = file_contents[file_path]
-        baseline_code = original_file_contents.get(file_path, current_code)
         prompt = (
             "You are an expert autonomous code repair engineer. Your task is to modify the following file "
             "to fulfill the specification and fix any compiler/test errors.\n\n"
             f"Specification:\n{issue_body}\n\n"
         )
-        if current_errors and retry_count > 0:
-            # Bound context to most recent diagnostic output (max 50 lines / 3000 chars) to prevent context bloat
-            err_lines = current_errors.strip().splitlines()
-            truncated_errors = (
-                "\n".join(err_lines[-50:])
-                if len(err_lines) > 50
-                else current_errors.strip()
-            )
-            if len(truncated_errors) > 3000:
-                truncated_errors = truncated_errors[-3000:]
-            prompt += (
-                "Previous attempt failed with the following error/compiler output:\n"
-                f"{truncated_errors}\n\n"
-                f"Target File: {file_path}\n"
-                f"Original Baseline Content:\n{baseline_code}\n\n"
-                f"Previous Attempt Content:\n{current_code}\n\n"
-                "Please fix these errors in your revised implementation based on the original baseline.\n\n"
-            )
-        else:
-            prompt += (
-                f"Target File: {file_path}\nOriginal Content:\n{baseline_code}\n\n"
-            )
+        prompt += f"Target File: {file_path}\nOriginal Content:\n{current_code}\n\n"
         prompt += (
             "Instructions:\n"
             "1. Output the COMPLETE file rewrite. Do not output partial diffs, snippets, or placeholders.\n"
@@ -582,7 +539,6 @@ def edit_file_node(state: AgentState) -> Dict[str, Any]:
                     f"(hint: is Ollama up at {ollama_base_url()} with model "
                     f"{ollama_model()!r} pulled?)"
                 ),
-                "retry_count": state.get("retry_count", 0) + 1,
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
             }
@@ -600,7 +556,6 @@ def ast_check_node(state: AgentState) -> Dict[str, Any]:
     """Run fast AST pre-validation on all target files."""
     file_contents = state.get("file_contents", {})
     worktree_dir = state.get("worktree_dir", "")
-    retry_count = state.get("retry_count", 0)
 
     ast_errors: List[str] = []
     for file_path, code in file_contents.items():
@@ -623,7 +578,6 @@ def ast_check_node(state: AgentState) -> Dict[str, Any]:
         return {
             "ast_valid": False,
             "current_errors": "AST Pre-validation Failed:\n" + "\n".join(ast_errors),
-            "retry_count": retry_count + 1,
         }
 
     print("[repair] AST pre-validation passed for all target files", flush=True)
@@ -710,7 +664,6 @@ def verify_code_node(state: AgentState) -> Dict[str, Any]:
     """Execute the target verification command inside the worktree directory and verify formatting."""
     verification_cmd = state.get("verification_cmd", "")
     worktree_dir = state.get("worktree_dir", "")
-    retry_count = state.get("retry_count", 0)
 
     run_env = os.environ.copy()
     venv_bin = os.path.join(worktree_dir, ".venv", "bin")
@@ -731,7 +684,6 @@ def verify_code_node(state: AgentState) -> Dict[str, Any]:
     if verification_cmd:
         # Defense in depth: the parse node already gated this, but state
         # reaching verify directly must never execute untrusted text.
-        # Retry is exhausted — a rejected command never passes on retry.
         cmd_args = validate_verify_command(verification_cmd)
         if cmd_args is None:
             return {
@@ -741,7 +693,6 @@ def verify_code_node(state: AgentState) -> Dict[str, Any]:
                     f"{verification_cmd[:200]!r} "
                     f"(allowed: {VERIFY_VERB_HELP})"
                 ),
-                "retry_count": MAX_RETRIES,
             }
         print(
             f"[repair] Executing verification command: {verification_cmd}",
@@ -767,7 +718,6 @@ def verify_code_node(state: AgentState) -> Dict[str, Any]:
             return {
                 "tests_passed": False,
                 "current_errors": f"verification command executable not found: {exc}",
-                "retry_count": retry_count + 1,
             }
         except subprocess.TimeoutExpired:
             print(
@@ -780,7 +730,6 @@ def verify_code_node(state: AgentState) -> Dict[str, Any]:
                     "verification command timed out after "
                     f"{VERIFY_TIMEOUT}s: {verification_cmd[:200]}"
                 ),
-                "retry_count": retry_count + 1,
             }
 
         if proc.returncode != 0:
@@ -792,7 +741,6 @@ def verify_code_node(state: AgentState) -> Dict[str, Any]:
             return {
                 "tests_passed": False,
                 "current_errors": f"Verification command failed (exit code {proc.returncode}):\n{output.strip()}",
-                "retry_count": retry_count + 1,
             }
 
         print("[repair] Verification command passed", flush=True)
@@ -832,7 +780,6 @@ def verify_code_node(state: AgentState) -> Dict[str, Any]:
                 return {
                     "tests_passed": False,
                     "current_errors": f"Format check failed (exit code {fmt_proc.returncode}):\n{output.strip()}",
-                    "retry_count": retry_count + 1,
                     "file_contents": updated_contents,
                 }
             print("[repair] Format check passed", flush=True)
@@ -841,7 +788,6 @@ def verify_code_node(state: AgentState) -> Dict[str, Any]:
             return {
                 "tests_passed": False,
                 "current_errors": f"Format check execution failed: {exc}",
-                "retry_count": retry_count + 1,
                 "file_contents": updated_contents,
             }
 
@@ -997,21 +943,13 @@ def route_after_setup(state: AgentState) -> str:
 
 
 def route_after_ast_check(state: AgentState) -> str:
-    """Route after AST check: retry edit_file if invalid, else verify_code."""
-    if not state.get("ast_valid", False):
-        if state.get("retry_count", 0) < MAX_RETRIES:
-            return "edit_file_node"
-        return "cleanup_node"
-    return "verify_code_node"
+    """Stop on invalid edits rather than dispatching another rewrite."""
+    return "verify_code_node" if state.get("ast_valid", False) else "cleanup_node"
 
 
 def route_after_verify(state: AgentState) -> str:
-    """Route after verification command: create PR if passed, else retry or cleanup."""
-    if state.get("tests_passed", False):
-        return "create_pr_node"
-    if state.get("retry_count", 0) < MAX_RETRIES:
-        return "edit_file_node"
-    return "cleanup_node"
+    """Only passing verification can create a PR."""
+    return "create_pr_node" if state.get("tests_passed", False) else "cleanup_node"
 
 
 def build_repair_graph():
@@ -1043,13 +981,18 @@ def build_repair_graph():
             "ast_check_node": "ast_check_node",
         },
     )
-    workflow.add_edge("edit_file_node", "ast_check_node")
+    workflow.add_conditional_edges(
+        "edit_file_node",
+        lambda state: (
+            "cleanup_node" if state.get("current_errors") else "ast_check_node"
+        ),
+        {"cleanup_node": "cleanup_node", "ast_check_node": "ast_check_node"},
+    )
 
     workflow.add_conditional_edges(
         "ast_check_node",
         route_after_ast_check,
         {
-            "edit_file_node": "edit_file_node",
             "verify_code_node": "verify_code_node",
             "cleanup_node": "cleanup_node",
         },
@@ -1060,7 +1003,6 @@ def build_repair_graph():
         route_after_verify,
         {
             "create_pr_node": "create_pr_node",
-            "edit_file_node": "edit_file_node",
             "cleanup_node": "cleanup_node",
         },
     )
@@ -1106,7 +1048,6 @@ def run_repair(
         "file_contents": {},
         "original_file_contents": {},
         "current_errors": "",
-        "retry_count": 0,
         "ast_valid": False,
         "tests_passed": False,
         "worktree_dir": "",
@@ -1169,7 +1110,9 @@ def run_repair(
                     messages=[
                         {
                             "role": "assistant",
-                            "content": pr_val or status_label,
+                            "content": pr_val
+                            or final_state.get("current_errors")
+                            or status_label,
                         }
                     ],
                     started=started,

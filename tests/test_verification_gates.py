@@ -12,6 +12,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from backend.shared.cli import repo_root
 
@@ -32,6 +33,23 @@ def make_worktree(tmp, files):
 
 
 class RecordCheck(unittest.TestCase):
+    def test_failed_check_only_runs_again_after_edit(self):
+        tracker = coder.WriteTracker()
+        with tempfile.TemporaryDirectory() as tmp:
+            check = coder.build_check_tool(tmp, tracker, "arii/remote-server")
+            args = {"command": "git diff --check"}
+            with mock.patch.object(
+                coder.subprocess,
+                "run",
+                return_value=mock.Mock(returncode=1, stdout="", stderr="bad diff"),
+            ) as run:
+                self.assertIn("bad diff", check.invoke(args))
+                self.assertIn("bad diff", check.invoke(args))
+                self.assertEqual(run.call_count, 1)
+                tracker.mutations += 1
+                self.assertIn("bad diff", check.invoke(args))
+                self.assertEqual(run.call_count, 2)
+
     def test_records_static_check_pass(self):
         tracker = coder.WriteTracker()
         tracker.add("AGENTS.md")
