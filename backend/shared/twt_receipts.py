@@ -74,6 +74,9 @@ def retryable_provider_failure(error):
         status == 429
         or status == 404
         and body.get("healthy_candidate") is True
+        or status == 400
+        and attempt.get("model_contract_rejected") is True
+        and body.get("healthy_candidate") is True
         or type(status) is int
         and 500 <= status < 600
         or reason

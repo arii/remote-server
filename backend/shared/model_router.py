@@ -608,6 +608,14 @@ PROFILE_PROVIDERS = {
 PIPELINE_STAGES = frozenset(("coder", "spec", "plan", "audit"))
 
 
+def _reasoning_fields(message):
+    return {
+        key: value
+        for key, value in (message or {}).items()
+        if key == "reasoning" or key.startswith("reasoning_")
+    }
+
+
 def _pipeline_model_spec(spec, stage):
     spec = dict(spec) if spec else resolve_llm()
     if stage is not None and stage not in PIPELINE_STAGES:
@@ -666,12 +674,41 @@ def build_chat_model(spec=None, think=False, num_ctx=None, stage=None, max_token
 
     if spec.get("provider") == "twt" and "http_client" not in kwargs:
         kwargs.update(twt_transport.openai_clients())
+    if stage == "coder":
+        kwargs["disable_streaming"] = True
 
     class PipelineOpenAI(_BoundedHistory, ChatOpenAI):
         _trim_history: ClassVar[bool] = stage != "coder"
 
-        def _get_request_payload(self, *args, **kwargs):
-            payload = super()._get_request_payload(*args, **kwargs)
+        def _create_chat_result(self, response, generation_info=None):
+            result = super()._create_chat_result(response, generation_info)
+            if stage == "coder":
+                choices = (
+                    response["choices"]
+                    if isinstance(response, dict)
+                    else response.choices
+                )
+                for generation, choice in zip(result.generations, choices, strict=True):
+                    message = (
+                        choice["message"]
+                        if isinstance(choice, dict)
+                        else choice.message.model_extra
+                    )
+                    generation.message.additional_kwargs.update(
+                        _reasoning_fields(message)
+                    )
+            return result
+
+        def _get_request_payload(self, input_, **kwargs):
+            payload = super()._get_request_payload(input_, **kwargs)
+            if stage == "coder" and "messages" in payload:
+                for message, wire in zip(
+                    self._convert_input(input_).to_messages(),
+                    payload["messages"],
+                    strict=True,
+                ):
+                    if wire["role"] == "assistant":
+                        wire.update(_reasoning_fields(message.additional_kwargs))
             limit = payload.pop("max_completion_tokens", PIPELINE_MAX_TOKENS)
             payload["max_tokens"] = min(limit, PIPELINE_MAX_TOKENS)
             return payload
