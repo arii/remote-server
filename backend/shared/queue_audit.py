@@ -82,6 +82,7 @@ class QueueAudit:
             TRACE_READER,
         ]
         self.tool_results = {}
+        self.trace_ids = set()
         self.repeat_replayed = False
         self.tool_lock = threading.Lock()
         self.hold_reason = None
@@ -196,6 +197,7 @@ class QueueAudit:
                 attempt.get("cost_upper_bound_usd") if charge is None else charge
             )
         self.emit("model", **row, request_ceiling=ceiling)
+        self.trace_ids.add(row["trace_id"])
         if row["model"] != "route:strong" or any(
             not a["strong_eligible"] for a in attempts
         ):

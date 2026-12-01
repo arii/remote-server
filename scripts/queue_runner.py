@@ -600,6 +600,9 @@ class QueueLedger:
                         f"GitHub did not confirm the squash merge of {url}"
                     )
             if view.get("state") == "MERGED":
+                feedback = entry.get("coding_feedback")
+                if feedback and feedback["head"] == view["headRefOid"]:
+                    report_coding_outcome(config, feedback, "merged")
                 if worktree:
                     remove_merged_worktree(config["repo_paths"][repo], worktree, view)
                 sha = str((view.get("mergeCommit") or {}).get("oid") or "")[:7]
@@ -636,7 +639,10 @@ class QueueLedger:
             )
         entry = {"issue": self.url(key), "pr": pr, "worktree": worktree}
         entries = self.status.setdefault("ledger_open_prs", {})
-        if any(
+        feedback = coding_feedback(summary)
+        if entries.get(key, {}).get("coding_feedback", {}).get(
+            "attempt_id"
+        ) != feedback["attempt_id"] or any(
             entries.get(key, {}).get(field) != value for field, value in entry.items()
         ):
             view = pr_head({"gh_command": self.gh}, repo, pr)
@@ -647,6 +653,7 @@ class QueueLedger:
                 or view["headRefName"] != f"agent/issue-{number}"
             ):
                 raise SafetyStop(f"PR does not match approved issue {key}: {pr}")
+            entry["coding_feedback"] = {**feedback, "head": view["headRefOid"]}
             entries[key] = entry
             write_json(self.status_path, self.status)
         return pr
@@ -945,6 +952,7 @@ def worker(job_dir):
 
         @functools.wraps(original_run)
         def capture_result(instance):
+            instance.stall_reason = job.get("stall_reason")
             value = original_run(instance)
             result.update(value)
             save("pipeline-result.json", value)
@@ -998,6 +1006,7 @@ def worker(job_dir):
     code = 2 if fatal else code
     summary = {
         "attempt_id": job["attempt_id"],
+        "coding_trace_ids": sorted(audit.trace_ids) if audit else [],
         "issue": job["issue"]["number"],
         "repo": job["issue"]["repo"],
         "exit_code": code,
@@ -1371,19 +1380,79 @@ def require_retryable(config, summary, job, *, automatic=False):
         require_failed_pr_head(config, job, url)
 
 
-def record_issue_hold(status, key, summary):
+def coding_feedback(summary):
+    traces = summary.get("coding_trace_ids", [])
+    if not set(traces).issubset(summary["reconciliation"]["trace_ids"]):
+        raise SafetyStop("coding outcome includes unreconciled traces")
+    return {
+        "attempt_id": summary["attempt_id"],
+        "trace_ids": traces,
+    }
+
+
+def report_coding_outcome(config, feedback, outcome):
+    source = (
+        "import json, sys\n"
+        "from twt.store import Store\n"
+        "data=json.load(sys.stdin)\n"
+        "store=Store()\n"
+        "print(json.dumps(store.record_coding_outcome("
+        "data['attempt_id'],data['outcome'],data['trace_ids'])))\n"
+    )
+    container = config.get("environment", {}).get("TWT_AUDIT_CONTAINER", "remote-twt-1")
+    output = subprocess.check_output(
+        ["docker", "exec", "-i", container, "/app/venv/bin/python", "-c", source],
+        input=json.dumps({**feedback, "outcome": outcome}),
+        text=True,
+        timeout=15,
+    )
+    return json.loads(output)
+
+
+def stall_reason(summary):
     result = summary.get("result", {})
-    if result.get("status") != "HELD_ISSUE":
+    if result.get("status") not in {"HELD_ISSUE", "BLOCKED", "BLOCKED_DETERMINISTIC"}:
+        return None
+    reason = result.get("hold_reason") or result.get("detail") or ""
+    if reason.startswith(
+        (
+            "10 consecutive turns without an edit, write, delete or run_check",
+            "second exact repeated tool call:",
+            "pipeline error: coder model-call budget exhausted",
+            "RuntimeError: coder model-call budget exhausted",
+        )
+    ):
+        return reason
+    return None
+
+
+def record_issue_hold(config, status, key, summary):
+    result = summary.get("result", {})
+    stall = stall_reason(summary)
+    if result.get("status") != "HELD_ISSUE" and not stall:
         return False
-    reason = result["hold_reason"]
+    reason = stall or result["hold_reason"]
     if (
         not summary["exit_code"]
         or not summary["reconciliation"]["reconciled"]
         or not reason
     ):
         raise SafetyStop(f"invalid issue hold: {key}")
-    status.setdefault("skipped", {})[key] = reason
     status.get("deferred", {}).pop(key, None)
+    skipped = status.setdefault("skipped", {})
+    if stall:
+        models = report_coding_outcome(config, coding_feedback(summary), "stalled")
+        retries = status.setdefault("stall_retries", {})
+        first = retries.get(key)
+        if not first or first["attempt_id"] == summary["attempt_id"]:
+            retries[key] = {"attempt_id": summary["attempt_id"], "reason": reason}
+            skipped.pop(key, None)
+            if key not in status.setdefault("resume", []):
+                status["resume"].append(key)
+            if not first:
+                print(f"ESCALATE {key}: {reason}; demoted={models}", flush=True)
+            return True
+    skipped[key] = reason
     return True
 
 
@@ -1581,7 +1650,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     require_retryable(config, summary, job)
                 status.update(current=None, last_recovery=recovery)
                 if (
-                    record_issue_hold(status, current, summary)
+                    record_issue_hold(config, status, current, summary)
                     or record_provider_deferral(status, current, summary)
                     or summary.get("result", {}).get("status") == "INTERRUPTED"
                 ):
@@ -1809,10 +1878,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                                 continue
                         reconcile_job(config, source, directory, runtime_root / name)
                         resume = True
-                        print(
-                            f"RESUME {key}: saved attempt {previous_job['attempt_id']}",
-                            flush=True,
-                        )
+                        print(f"RESUME {key}: saved job reconciled", flush=True)
                 if stopping or (root / "STOP").exists():
                     status.update(stopped=True, current=None)
                     write_json(status_path, status)
@@ -1838,6 +1904,9 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     "environment": config.get("environment", {}),
                     "model_tier": tier,
                     "tier_reason": tier_reason,
+                    "stall_reason": status.get("stall_retries", {})
+                    .get(key, {})
+                    .get("reason"),
                 }
                 write_json(directory / "job.json", job)
                 status.update(current=key, started_at=time.time())
@@ -1926,12 +1995,12 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         "exit_code": summary["exit_code"],
                     }
                 )
-                was_held = record_issue_hold(status, key, summary)
+                was_held = record_issue_hold(config, status, key, summary)
                 was_deferred = record_provider_deferral(status, key, summary)
                 if not was_deferred:
                     deferred.pop(key, None)
                 write_json(status_path, status)
-                if was_held:
+                if was_held and key in status.get("skipped", {}):
                     print(f"HOLD {key}: {status['skipped'][key]}", flush=True)
                 elif was_deferred:
                     retry_at = datetime.datetime.fromtimestamp(
@@ -1942,7 +2011,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     print(
                         f"RESUME_PENDING {key}: healthy candidate remains", flush=True
                     )
-                else:
+                elif not was_held:
                     print(
                         "FINISH "
                         + key

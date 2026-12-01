@@ -135,6 +135,7 @@ class Pipeline:
         self.branch = ""
         self.base_branch = ""
         self.submit_url = ""
+        self.stall_reason = None
 
     def _default_branch(self):
         git = ["git", "-C", self.repo]
@@ -285,6 +286,11 @@ class Pipeline:
 
     def _coder_brief(self, repo):
         issue = f"Issue #{self.issue_id}\n\n{self.intent}"
+        if self.stall_reason:
+            issue += (
+                f"\n\nThe prior coder attempt stalled: {self.stall_reason}\n"
+                "Resume the existing worktree. Do not repeat the stalled approach."
+            )
         if self.issue_comments:
             issue += "\n\nIssue comments:\n\n" + "\n\n".join(self.issue_comments)
         if self.answers:
