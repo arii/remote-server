@@ -16,7 +16,6 @@ This document details the discrete, actionable GitHub issues generated to resolv
 The `scripts/` directory currently contains numerous disjointed bash scripts:
 - `scripts/setup-boomtick-mcp.sh`
 - `scripts/setup-browser-mcp.sh`
-- `scripts/setup-browsermcp-tunnel.sh`
 - `scripts/setup-gh-auth.sh`
 - `scripts/setup-hooks.sh`
 - `scripts/bootstrap.sh`
@@ -35,8 +34,7 @@ These standalone scripts duplicate environment verification (checking for Node, 
    - `make bootstrap`: Runs base OS requirements check and invokes core setup steps.
    - `make setup-gh-auth`: Configures GitHub authentication and credential helpers.
    - `make setup-hooks`: Installs git hooks and runs hook verification.
-   - `make setup-tunnel`: Configures the browser MCP tunnel and tokens.
-   - `make setup-mcp`: Dependency chain executing `setup-gh-auth` and `setup-tunnel`, then setting up BoomTick MCP and Browser MCP configs.
+   - `make setup-mcp`: Runs `setup-gh-auth` and sets up BoomTick MCP and Browser MCP configs.
    - `make check` / `make test` / `make lint`: Standardized validation entrypoints.
 2. Centralize shared shell routines (prerequisite check, colored status logging) in a single helper or native Make directives.
 3. Remove redundant standalone scripts once their capabilities are ported to Make targets.

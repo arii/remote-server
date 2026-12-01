@@ -20,19 +20,17 @@ host reaches it as `terminal:19010`, which is what the tunnel targets.
 1. Install the [Browser MCP extension](https://browsermcp.io/install) in
    Chrome and pin it to the toolbar.
 2. Join the tailnet on the laptop (Tailscale app, same account as the S5).
-3. Run the one-shot laptop setup (writes the tunnel wrapper + systemd unit,
-   enables them, and verifies the daemon answers). On the laptop:
+3. From the laptop, open an SSH tunnel to the in-stack relay. Use the
+   terminal container's current Compose-network IP and keep SSH running
+   while pairing:
 
    ```sh
-   scp ari@100.85.113.67:/home/ari/remote-server/scripts/setup-browsermcp-tunnel.sh /tmp/ \
-     && bash /tmp/setup-browsermcp-tunnel.sh
+   ssh -N -L "9010:${TERMINAL_IP}:19010" ari@100.85.113.67
    ```
 
-   This auto-starts the tunnel on login, restarts it on drops, and
-   re-resolves the terminal IP every start (terminal recreates heal
-   automatically). If SSH asks for a password, set up key auth first:
-   `ssh-copy-id ari@100.85.113.67`. Re-run anytime (idempotent).
-   Manual alternative (no autostart): `ssh -N -L 9010:<terminal-ip>:19010 ari@100.85.113.67`.
+   Set `TERMINAL_IP` to the address reported by
+   `docker inspect remote-terminal-1`. After the terminal is recreated,
+   check its address before reconnecting. No host daemon is required.
 
 4. In any S5 agent (Pi, Muse, agy), ask it to open a page. The first time,
    click **Allow** in the extension popup after matching the six-digit code.
