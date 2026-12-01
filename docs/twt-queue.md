@@ -225,9 +225,9 @@ the issue ahead of the normal manifest order. A terminal failure parks immediate
 unless it is a timeout, connection error, HTTP 429 or 5xx. These transient failures
 allow one retry per issue body, issue-branch HEAD and environment. For other
 failures, fix the environment, update the issue body or commit a fix before
-running `--retry`; it reports the saved cause when it refuses. Failures saved
-before environment tracking have no baseline: an environment change alone
-cannot unpark them. An explicit operator stop or pause may be resumed without
+running `--retry`; it reports the saved cause when it refuses. A failure with no
+saved environment fingerprint allows one attempt, which records the current
+fingerprint. An explicit operator stop or pause may be resumed without
 counting it as a transient retry. Both redispatch and `--retry` keep
 the issue's job directory, logs, receipt journals, branch and worktree in place.
 The stable task key is `owner/repo#N`; each attempt has its own receipt ID.
