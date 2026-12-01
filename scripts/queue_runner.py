@@ -1190,6 +1190,93 @@ def reconcile_job(config, source, directory, runtime_directory):
     return read_json(recovery)
 
 
+def issue_view(config, key, fields="state"):
+    repo, number = key.rsplit("#", 1)
+    return json.loads(
+        checked_command(
+            config.get("gh_command", ["gh"])
+            + ["issue", "view", number, "--repo", repo, "--json", fields],
+            f"inspect {key}",
+        )
+    )
+
+
+def drop_closed_issue(config, root, status, key):
+    repo, number = key.rsplit("#", 1)
+    branch = f"agent/issue-{number}"
+    gh = config.get("gh_command", ["gh"])
+    open_prs = json.loads(
+        checked_command(
+            gh
+            + [
+                "pr",
+                "list",
+                "--repo",
+                repo,
+                "--head",
+                branch,
+                "--state",
+                "open",
+                "--limit",
+                "1",
+                "--json",
+                "number",
+            ],
+            f"check for open PRs for {key}",
+        )
+    )
+    if not open_prs:
+        git = ["git", "-C", config["repo_paths"][repo]]
+        ref = f"refs/heads/{branch}"
+        listing = checked_command(
+            git + ["worktree", "list", "--porcelain", "-z"],
+            f"inspect worktrees for {key}",
+        ).split("\0\0")
+        for item in listing[1:]:
+            fields = item.split("\0")
+            if f"branch {ref}" in fields:
+                checked_command(
+                    git
+                    + [
+                        "worktree",
+                        "remove",
+                        "--force",
+                        fields[0].removeprefix("worktree "),
+                    ],
+                    f"remove closed issue worktree for {key}",
+                )
+        if (
+            checked_command(
+                git + ["for-each-ref", "--format=%(refname)", ref],
+                f"inspect branch for {key}",
+            ).strip()
+            == ref
+        ):
+            checked_command(
+                git + ["branch", "-D", "--", branch], f"delete branch for {key}"
+            )
+        if checked_command(
+            git + ["ls-remote", "--heads", "origin", ref],
+            f"inspect remote branch for {key}",
+        ).strip():
+            checked_command(
+                git + ["push", "origin", "--delete", branch],
+                f"delete remote branch for {key}",
+            )
+    name = repo.replace("/", "_") + "-" + number
+    for state_dir in {root, Path(config["runtime_state_dir"])}:
+        (state_dir / name / "job.json").unlink(missing_ok=True)
+    for field in ("skipped", "deferred", "stall_retries"):
+        status.get(field, {}).pop(key, None)
+    if key in status.get("resume", []):
+        status["resume"].remove(key)
+    if status.get("retry") == key:
+        status.pop("retry")
+    if key not in status["completed"]:
+        status["completed"].append(key)
+    print(f"CLOSED {key}: skipped", flush=True)
+
+
 def reconcile_completed(config, root, status):
     """Drop completed entries whose issue is open without a success.
 
@@ -1199,27 +1286,25 @@ def reconcile_completed(config, root, status):
     open). Exit-0 runs stay completed, and closed issues stay completed.
     Returns the dropped keys.
     """
-    gh = config.get("gh_command", ["gh"])
     dropped = []
     for key in list(status.get("completed", [])):
+        if key == status.get("current"):
+            continue
         try:
             repo, number = key.rsplit("#", 1)
             number = str(int(number))
         except ValueError:
             continue
-        try:
-            fresh = json.loads(
-                subprocess.check_output(
-                    gh + ["api", f"repos/{repo}/issues/{number}"],
-                    text=True,
-                    timeout=30,
-                )
-            )
-        except Exception:
-            continue
-        if fresh.get("state") != "open":
-            continue
         name = repo.replace("/", "_") + "-" + number
+        try:
+            fresh = issue_view(config, key)
+        except (SafetyStop, ValueError) as error:
+            print(f"SKIP {key} refresh failed: {error}", flush=True)
+            continue
+        if fresh["state"] == "CLOSED":
+            if (root / name / "job.json").exists():
+                drop_closed_issue(config, root, status, key)
+            continue
         try:
             ok = read_json(root / name / "summary.json").get("exit_code") == 0
         except (OSError, ValueError):
@@ -1236,17 +1321,34 @@ def reconcile_completed(config, root, status):
     return dropped
 
 
+def reconcile_parked(config, root, status, status_path, discovered, only):
+    parked = dict.fromkeys(
+        [
+            *status.get("skipped", {}),
+            *status.get("resume", []),
+            *status.get("deferred", {}),
+            status.get("retry"),
+        ]
+    )
+    for key in parked:
+        if not key or key in discovered or (only is not None and key not in only):
+            continue
+        try:
+            fresh = issue_view(config, key)
+        except (SafetyStop, ValueError) as error:
+            print(f"SKIP {key} refresh failed: {error}", flush=True)
+            continue
+        if fresh["state"] == "CLOSED":
+            drop_closed_issue(config, root, status, key)
+            write_json(status_path, status)
+
+
 def retry_issue(config_path, key):
     only_issue_keys([key])
     repo, number = key.rsplit("#", 1)
     issue = {"repo": repo, "number": int(number)}
     config = read_json(config_path)
     cap = checked_cap(config["cap_usd"])
-    if not any(
-        (i["repo"], i["number"]) == (repo, issue["number"])
-        for i in discover_ready(config)
-    ):
-        raise SafetyStop(f"retry requires an eligible open ready issue: {key}")
     root = Path(config["state_dir"]).resolve()
     name = repo.replace("/", "_") + "-" + str(issue["number"])
     directory = root / name
@@ -1256,6 +1358,14 @@ def retry_issue(config_path, key):
         status = read_json(status_path)
         if status.get("current") or status.get("retry"):
             raise SafetyStop("resolve the current or pending retry before retrying")
+        fresh = issue_view(config, key, "state,labels")
+        if fresh["state"] == "CLOSED":
+            drop_closed_issue(config, root, status, key)
+            write_json(status_path, status)
+            return 0
+        labels = {label["name"] for label in fresh["labels"]}
+        if fresh["state"] != "OPEN" or "ready" not in labels or "hold" in labels:
+            raise SafetyStop(f"retry requires an eligible open ready issue: {key}")
         job = read_json(directory / "job.json")
         saved = job["issue"]
         if (saved["repo"], saved["number"]) != (repo, issue["number"]):
@@ -1646,13 +1756,17 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
         retry_key = next(iter(only)) if retry else None
         if retry_key and status.get("retry"):
             raise SafetyStop("resolve the pending retry before retrying")
-        if retry_key and not any(
-            retry_key == f"{issue['repo']}#{issue['number']}"
-            for issue in discover_ready(config)
-        ):
-            raise SafetyStop(
-                f"retry requires an eligible open ready issue: {retry_key}"
-            )
+        if retry_key:
+            fresh = issue_view(config, retry_key, "state,labels")
+            if fresh["state"] == "CLOSED" and status.get("current") != retry_key:
+                drop_closed_issue(config, root, status, retry_key)
+                write_json(status_path, status)
+                return 0
+            labels = {label["name"] for label in fresh["labels"]}
+            if fresh["state"] != "OPEN" or "ready" not in labels or "hold" in labels:
+                raise SafetyStop(
+                    f"retry requires an eligible open ready issue: {retry_key}"
+                )
         claimed = status.get("current")
         if current := claimed or retry_key:
             try:
@@ -1789,6 +1903,14 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 write_json(status_path, status)
                 raise
             issues = discover_ready(config, status["completed"])
+            reconcile_parked(
+                config,
+                root,
+                status,
+                status_path,
+                {f"{issue['repo']}#{issue['number']}" for issue in issues},
+                only,
+            )
             issues.sort(
                 key=lambda issue: (
                     f"{issue['repo']}#{issue['number']}" != status.get("retry")
@@ -1836,35 +1958,25 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 if issue["repo"] not in config["repo_paths"]:
                     raise ValueError("no configured checkout for " + issue["repo"])
                 try:
-                    fresh = json.loads(
-                        subprocess.check_output(
-                            config.get("gh_command", ["gh"])
-                            + [
-                                "api",
-                                f"repos/{issue['repo']}/issues/{issue['number']}",
-                            ],
-                            text=True,
-                        )
-                    )
+                    fresh = issue_view(config, key, "state,labels,title,body,comments")
                     state = fresh["state"]
                     labels = {
                         label.get("name") if isinstance(label, dict) else label
                         for label in fresh.get("labels") or []
                     }
                 except (
-                    subprocess.CalledProcessError,
-                    OSError,
+                    SafetyStop,
                     ValueError,
                     KeyError,
                 ) as e:
                     print(f"SKIP {key} refresh failed: {e}", flush=True)
                     continue
-                if state != "open":
-                    status["completed"].append(key)
-                    if status.get("retry") == key:
-                        status.pop("retry")
+                if state == "CLOSED":
+                    drop_closed_issue(config, root, status, key)
                     write_json(status_path, status)
                     continue
+                if state != "OPEN":
+                    raise SafetyStop(f"unknown GitHub issue state for {key}: {state}")
                 if "ready" not in labels:
                     print(f"SKIP {key} not ready", flush=True)
                     continue
@@ -1900,7 +2012,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         continue
                 name = issue["repo"].replace("/", "_") + "-" + str(issue["number"])
                 directory = root / name
-                if directory.exists():
+                if (directory / "job.json").exists():
                     previous_job = read_json(directory / "job.json")
                     saved = previous_job["issue"]
                     if (saved["repo"], saved["number"]) != (

@@ -74,12 +74,14 @@ class PrepareResult:
         return f"PrepareResult(ok={self.ok}, detail={self.detail!r})"
 
 
-def merge_worktree_base(worktree_root, base_ref):
+def merge_worktree_base(worktree_root, base_ref, save_conflicted_diff=None):
     def git(*args):
         return subprocess.run(
             ["git", "-C", worktree_root, *args],
             capture_output=True,
             text=True,
+            errors="replace",
+            env={**os.environ, "LC_ALL": "C"},
             check=False,
         )
 
@@ -97,11 +99,41 @@ def merge_worktree_base(worktree_root, base_ref):
     if merge.returncode == 0:
         return PrepareResult(True)
     detail = f"git merge {base_ref} failed: {(merge.stderr or merge.stdout).strip()}"
+    conflicted = "would be overwritten by merge" in merge.stderr
     if git("rev-parse", "--verify", "MERGE_HEAD").returncode == 0:
+        conflicted = bool(git("ls-files", "--unmerged").stdout)
         abort = git("merge", "--abort")
         if abort.returncode:
-            detail += f"; git merge --abort failed: {abort.stderr.strip()}"
-    return PrepareResult(False, detail)
+            return PrepareResult(
+                False, f"{detail}; git merge --abort failed: {abort.stderr.strip()}"
+            )
+    if not conflicted or save_conflicted_diff is None:
+        return PrepareResult(False, detail)
+    merge_base = git("merge-base", "HEAD", base_ref)
+    if merge_base.returncode:
+        return PrepareResult(False, f"{detail}; {merge_base.stderr.strip()}")
+    patch = git(
+        "diff", "--no-ext-diff", "--no-textconv", merge_base.stdout.strip(), "--"
+    )
+    untracked = git("ls-files", "--others", "--exclude-standard", "-z")
+    if patch.returncode or untracked.returncode:
+        return PrepareResult(False, f"{detail}; {patch.stderr or untracked.stderr}")
+    diff = patch.stdout
+    for path in filter(None, untracked.stdout.split("\0")):
+        if len(diff) > MAX_INLINE_DIFF_CHARS:
+            break
+        addition = git("diff", "--no-index", "--no-ext-diff", "--", os.devnull, path)
+        if addition.returncode != 1:
+            return PrepareResult(False, f"{detail}; {addition.stderr.strip()}")
+        diff += addition.stdout
+    save_conflicted_diff(diff)
+    for args in (("reset", "--hard", base_ref), ("clean", "-fd", "--")):
+        result = git(*args)
+        if result.returncode:
+            return PrepareResult(
+                False, f"git {args[0]} failed: {result.stderr.strip()}"
+            )
+    return PrepareResult(True, evidence={"rebased": branch})
 
 
 class Pipeline:
@@ -137,6 +169,7 @@ class Pipeline:
         self.submit_url = ""
         self.stall_reason = None
         self.already_resolved = None
+        self.conflicted_diff = ""
 
     def _default_branch(self):
         git = ["git", "-C", self.repo]
@@ -195,6 +228,7 @@ class Pipeline:
                         "worktree": self.worktree,
                         "branch": self.branch,
                         "pr": self.submit_url,
+                        "conflicted_diff": self.conflicted_diff,
                     },
                     file,
                 )
@@ -224,6 +258,7 @@ class Pipeline:
         )
         if worktree:
             self.worktree = worktree
+            self.branch = f"agent/issue-{self.issue_id}"
             root = Path(worktree)
             for directory in (root, root / "frontend"):
                 modules = directory / "node_modules"
@@ -234,9 +269,20 @@ class Pipeline:
                 and saved.get("branch") == f"agent/issue-{self.issue_id}"
             ):
                 self.submit_url = saved.get("pr") or ""
-            merged = merge_worktree_base(worktree, f"origin/{self.base_branch}")
+                self.conflicted_diff = saved.get("conflicted_diff") or ""
+            merged = merge_worktree_base(
+                worktree,
+                f"origin/{self.base_branch}",
+                self._save_conflicted_diff if queue_audit.current.get() else None,
+            )
             if not merged:
                 return False, merged.detail
+            if merged.evidence.get("rebased"):
+                repo = s5tools.repo_for_checkout(self.repo)
+                print(
+                    f"REBASED {repo}#{self.issue_id}: conflict, restarted from {self.base_branch}",
+                    flush=True,
+                )
         else:
             self._td("init", "--repo-root", self.repo)
             self.worktree = self._td(
@@ -247,6 +293,14 @@ class Pipeline:
         ).strip()
         self._save()
         return True, self.worktree
+
+    def _save_conflicted_diff(self, diff):
+        self.conflicted_diff = queue_audit.QueueAudit.redact(
+            diff[:MAX_INLINE_DIFF_CHARS]
+        )
+        if len(diff) > MAX_INLINE_DIFF_CHARS:
+            self.conflicted_diff += "\n[diff truncated]"
+        self._save()
 
     def _merge_base(self):
         ref = f"origin/{self.base_branch}"
@@ -339,6 +393,11 @@ class Pipeline:
                     "\n\nThe saved diff is too large to include. Inspect only the "
                     "issue's relevant paths in the worktree before editing."
                 )
+        if self.conflicted_diff:
+            prefix = f"\n\nPrevious attempt's diff (conflicted with {self.base_branch}, not applied):\n\n"
+            remaining = MAX_CODER_BRIEF_CHARS - len(issue) - len(prefix)
+            if remaining > 0:
+                issue += prefix + self.conflicted_diff[:remaining]
         if len(issue) > MAX_CODER_BRIEF_CHARS:
             raise ValueError(f"coder brief exceeds {MAX_CODER_BRIEF_CHARS} characters")
         return issue
