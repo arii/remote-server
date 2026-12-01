@@ -197,13 +197,10 @@ checks leave both safety gates in place. Saved `stopped` and `done` flags
 describe earlier supervisor exits; they do not override the marker, halt, lock,
 or current activity checks.
 
-Set `ledger_stamp_heartbeat` in the queue config to the stamp daemon's heartbeat
-file (the daemon writes `~/twt/queue/ledger-stamp.heartbeat` by default). The status
-check is off until the key is set. Once it is, the line also ends
-with `| LEDGER-STAMP DOWN` (no heartbeat) or `| LEDGER-STAMP STALE` (no good
-stamp pass for `ledger_stamp_stale_seconds`, default 1200) -> check
-`twt-ledger-stamp.service`. Without fresh stamps the kiro gate reports every ready
-issue as `not ready`.
+The S5 config checks the heartbeat in the `ledger-stamp-data` volume.
+If status reports `LEDGER-STAMP DOWN` (no heartbeat) or `LEDGER-STAMP STALE`
+(no successful pass for `ledger_stamp_stale_seconds`, default 1200), run
+`docker compose logs ledger-stamp`.
 
 ### Retry a transiently blocked issue
 
@@ -212,7 +209,7 @@ start below assumes no STOP marker or saved halt):
 
 ```sh
 python3 scripts/queue_runner.py --config /absolute/queue-config.json --retry 'arii/remote-server#1537'
-systemctl --user start twt-queue.service
+PYTHONPATH=/srv/remote-server python3 scripts/queue_runner.py --config /absolute/queue-config.json
 ```
 
 `--retry` is a state-only operator command: it never launches a pipeline. It takes
@@ -276,11 +273,12 @@ Counts are per provider attempt, exhausted request, or affected coder trace.
 Only the fixed cause signatures leave the audit, not provider payloads or
 individual trace contents.
 
-On S5, dry-run from the host using the active queue's config:
+Inside the terminal container, dry-run using the active queue config and a
+readable TwT database snapshot from the Compose service:
 
 ```sh
-python3 scripts/twt_failure_audit.py --config ~/twt/queue/config-main.json \
-  --twt-db ~/twt/catalog.sqlite3
+python3 scripts/twt_failure_audit.py --config scripts/config/twt-queue.json \
+  --twt-db /path/to/catalog-snapshot.sqlite3
 ```
 
 This prints grouped counts, seen signatures, and the causes eligible to post
@@ -291,7 +289,7 @@ signature, using the name from the dry-run). This writes only to the queue
 state, not GitHub or the Form. For the initial S5 backfill:
 
 ```sh
-python3 scripts/twt_failure_audit.py --config ~/twt/queue/config-main.json \
+python3 scripts/twt_failure_audit.py --config scripts/config/twt-queue.json \
   --mark-known 'TwT nvidia HTTP 404=https://github.com/arii/boomtick/issues/1419' \
   --mark-known 'TwT cloudflare HTTP 410=https://github.com/arii/boomtick/pull/1421' \
   --mark-known 'TwT sambanova HTTP 402=https://github.com/arii/boomtick/pull/1421' \
@@ -305,12 +303,9 @@ The repeat-loop group also covers the repeated read in #1630. The caller-side
 model configuration error in #1635 is not an upstream attempt or a coder
 guard trip, so there is no signature to mark for it.
 
-Run the dry-run again after marking known causes. On the next approved queue
-start, point `QUEUE_RUNNER` at the updated checkout (with
-`twt_failure_audit.py` and `ledger_post.py` alongside it) and add
-`"failure_audit_db": "/home/ari/twt/catalog.sqlite3"` to the host queue config.
-No separate service or TwT configuration change is needed. Omit the setting
-to leave filing disabled.
+Run the dry-run again after marking known causes. Set `failure_audit_db` only
+if the queue container has a readable path to the audit database.
+The standard Compose queue configuration omits it, leaving filing disabled.
 
 For each new signature, the audit uses the existing Form writer as `S5-Local`
 with status `Act` (TwT tasks go to `boomtick`, coder tasks to `remote-server`).
@@ -318,7 +313,7 @@ The Agent Ledger hook must allow that source and both repos. The supervisor
 records seen signatures, their tracker URLs when known, the pending backlog
 and the UTC-day post count in `failure-audit-seen.json` under `state_dir`.
 Keep this file across restarts. The audit accepts an optional positive integer
-`failure_audit_daily_post_cap` in the host config (default 3, below the hook's
+`failure_audit_daily_post_cap` in the queue config (default 3, below the hook's
 shared cap of 5). Higher-count causes are submitted first, with ties sorted
 by signature; excess causes remain pending for the next run with UTC-day
 capacity. Only successful Form submissions consume the local cap.
@@ -385,20 +380,13 @@ timestamps as UTC.
 
 If the ledger cannot be read, the check fails closed: the issue is skipped and
 recorded in `ledger_skipped` as `ledger unreadable (<ErrorType>), failing closed`.
-The next run checks it again. The reader is standard library only, so the
-service's `/usr/bin/python3` can run it. On the S5 host set `GOOGLE_TOKEN_FILE` in
-`~/.config/twt-queue/environment` to the host path of
-`gdocs-access/token.json`, because the default is the container path.
+The next run checks it again. The standard-library reader defaults to
+`/srv/remote-server/gdocs-access/token.json` inside the container.
 [PR #1619](https://github.com/arii/remote-server/pull/1619) merged and was
 deployed on S5: the queue worktree was on main at `3d6c58c` with
 `GOOGLE_TOKEN_FILE` set. A live claim check read 215 ledger rows and skipped a
 claimed issue. This proves the live claim check, not the full claim-to-result
 handoff tracked in [#1537](https://github.com/arii/remote-server/issues/1537).
-
-Nov 23 status: `twt-queue.service` failed at 04:10 and a restart was in progress
-when reported. Separately, main hit a test-only lint failure fixed by merged
-[PR #1621](https://github.com/arii/remote-server/pull/1621); two root test
-failures on main are tracked in [#1623](https://github.com/arii/remote-server/issues/1623).
 
 A failed post never fails the run. The row is saved in `status.json`
 `ledger_pending`, retried once at the next boundary (the start of the next
@@ -504,8 +492,7 @@ uncounted outcomes leave it unchanged. The counter is `status.json`
 ### Deterministic task routing (`backend/shared/task_router.py`)
 
 At dispatch the supervisor also runs the task router on the issue's title and
-body (stdlib only; reads the live TwT catalog at `TWT_CATALOG_DB`, default
-`~/twt/catalog.sqlite3`, honoring `TWT_DISABLED_PROVIDERS` and retired models).
+body (stdlib only).
 It emits a decision into `job.json["routing"]`:
 
 - `tier`: a task-based start-tier suggestion. `strong` when the issue names
@@ -589,25 +576,9 @@ runs=5 verified=3 calls_per_verified=13.7
 budget_exhaustion_rate=20% (1/5)
 ```
 
-## User service
+## Ledger stamp service
 
-Install `scripts/twt-queue.service` in `~/.config/systemd/user/`. Create a mode-0600
-`~/.config/twt-queue/environment` containing:
-
-```text
-QUEUE_RUNNER=/absolute/remote-server/scripts/queue_runner.py
-QUEUE_CONFIG=/absolute/queue-config.json
-```
-
-Then run `systemctl --user daemon-reload` and
-`systemctl --user start twt-queue.service`. Enable it only if the reviewed manifest
-should start at login. Configure user lingering separately if needed. The service
-deliberately has `Restart=no`; failures require inspection. Monitor
-`journalctl --user -u twt-queue.service` and the persistent issue directories.
-
-### Ledger stamp daemon
-
-`scripts/ledger_stamp.py` writes the `~/twt/queue/ledger-ok/<owner>_<repo>_<N>` stamps
+`scripts/ledger_stamp.py` writes the `/var/lib/ledger-stamp/ledger-ok/<owner>_<repo>_<N>` stamps
 the kiro gate needs before a `ready` issue goes through. Every 5 minutes it reads the
 Agent Ledger and lists `ready` issues in each `discover_repos` entry. A stamp is
 removed while another agent holds a fresh `Act` claim. If the ledger can't be read, no
@@ -615,25 +586,22 @@ stamps are written. If one repo's `gh issue list` fails, that repo is skipped fo
 cycle and its stamps are left alone. No error ends the process. After each pass that
 read the ledger and every repo, it touches its heartbeat file.
 
-Install `scripts/twt-ledger-stamp.service` in `~/.config/systemd/user/` and add
-`LEDGER_STAMP=/absolute/remote-server/scripts/ledger_stamp.py` to
-`~/.config/twt-queue/environment`. It must sit in the same `scripts/` directory as
-`QUEUE_RUNNER`. If it doesn't, the daemon refuses to start, because queue_runner's
-sibling ledger scripts would not import. If `LEDGER_STAMP` is unset or wrong, the unit
-fails at `ExecStartPre` instead of exiting quietly. Unlike the queue, this service has
-`Restart=always`. A stamp left in place after a failed listing is bounded by the gate's
-own freshness window. Optional overrides: `LEDGER_STAMP_DIR`,
-`LEDGER_STAMP_STAMPS`, `LEDGER_STAMP_HEARTBEAT`, `LEDGER_STAMP_LOG`. Log lines
-start with `STAMP` in `~/twt/queue/kiro-gate.log`.
+Start only the stamper with `docker compose up -d --no-deps ledger-stamp`.
+It uses the terminal's GitHub CLI credential volume and reads
+`gdocs-access/token.json`; both mounts are read-only. It writes stamps and
+heartbeat to a named volume mounted read-only by the terminal. On first
+deployment, the terminal must pick up that mount before its queue can report
+the heartbeat; wait for active jobs to finish before recreating it.
+Use `docker compose logs ledger-stamp` for failed-pass diagnostics.
 
 ## Checks
 
 With the existing deep-agent verification environment active:
 
 ```sh
-PYTHONPATH=deep-agent:tests:. python -m unittest test_queue_runner test_twt_receipts
+PYTHONPATH=deep-agent:tests:. python -m unittest test_queue_cooldown test_verification_gates
 pnpm run lint
-systemd-analyze --user verify scripts/twt-queue.service
+docker compose --profile queue config --quiet
 ```
 
 Tests mock GitHub, model receipts and worker processes; they do not run inference,

@@ -1,31 +1,14 @@
 # Audited local and hosted agents on S5
 
-Install TwT into the host venv from the same BoomTick revision as the
-Compose build. The installed package's `direct_url.json` records the
-revision; the existing `/home/ari/repos/boomtick` checkout is not used.
-
-```sh
-/home/ari/twt/venv/bin/python -m pip install --force-reinstall --no-deps 'git+https://github.com/arii/boomtick.git@39b35ff068cc7f3fc056d94c28d5cf6ee7b228c5#subdirectory=tokens-with-taste'
-```
-
-The `twt.service` user unit runs a deployed copy of
-`deep-agent/twt_service.py`, listening on host `127.0.0.1:8000` and a
-private Unix socket, never a wildcard or bridge network interface.
-It is enabled under `default.target`; user lingering keeps it running
-without a login and across reboots. The unit uses `UMask=0077` and
-`NoNewPrivileges=yes`.
-
-The canonical user unit is `config/twt.service`. Deploy the service script
-and unit only while no pipeline is active, then reload the user manager
-and restart **only** `twt.service`. It creates `~/twt/run` mode 0700 and
-`gateway.sock` mode 0600. One process serves both listeners, sharing the
-same gateway policy state. Only terminal/buttons mount that directory,
-read-only at `/run/twt`; no keys or database directories are mounted.
+The Compose `twt` service builds the pinned BoomTick revision in
+`docker-compose.yml`. It stores the catalog and receipts in the `twt-data`
+volume and serves a private Unix socket. Terminal and buttons mount only
+the socket directory, read-only at `/run/twt`.
 Their `TWT_BASE_URL=http://twt/v1` and
 `TWT_UDS=/run/twt/gateway.sock` select HTTPX Unix-socket transports for
 sync/async OpenAI and native Ollama clients, plus receipt lookup/recovery.
-Host runs leave `TWT_UDS` unset and keep loopback. Explicit diagnostic
-provider clients do not use the TwT socket. There is no TCP fallback when
+Explicit diagnostic provider clients do not use the TwT socket.
+There is no TCP fallback when
 a configured socket is missing or unavailable.
 
 Compose mount/environment changes require a later container recreate;
@@ -36,21 +19,14 @@ without inference:
 docker compose exec -T terminal curl --fail --unix-socket /run/twt/gateway.sock http://twt/v1/models
 ```
 
-`/home/ari/twt/environment` is mode 0600, inside a mode-0700 directory.
-It sets `TWT_DAILY_BUDGET_USD=5` and
-`TWT_DB=/home/ari/twt/catalog.sqlite3`. Provider keys are environment-file
-entries; map `GEMINI_API_KEY` from the approved source to `GOOGLE_API_KEY`.
-Only available credentials are copied. Missing providers remain disabled.
-Additional entries such as `NVIDIA_API_KEY`, `GROQ_API_KEY`,
-`CLOUDFLARE_API_TOKEN`, and `CLOUDFLARE_ACCOUNT_ID` are read on restart:
+Configure provider credentials and `TWT_DAILY_BUDGET_USD` in the untracked
+`twt.env` (mode 0600). Recreate only `twt` when changing its environment,
+with the queue idle. Inspect or sync the catalog inside the service:
 
 ```sh
-systemctl --user restart twt.service
-systemd-run --user --wait --pipe \
-  --property=EnvironmentFile=/home/ari/twt/environment \
-  /home/ari/twt/venv/bin/twt sync
-/home/ari/twt/venv/bin/twt --db /home/ari/twt/catalog.sqlite3 models
-/home/ari/twt/venv/bin/twt --db /home/ari/twt/catalog.sqlite3 report
+docker compose exec -T twt /app/venv/bin/twt models
+docker compose exec -T twt /app/venv/bin/twt sync
+docker compose exec -T twt /app/venv/bin/twt report
 ```
 
 ## Routing

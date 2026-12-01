@@ -13,7 +13,7 @@ include mk/common.mk
 SCRIPTS := scripts
 
 .PHONY: help check-env setup-gh-auth setup-boomtick-mcp setup-browser-mcp \
-	setup-tunnel setup-hooks setup-mcp setup-all bootstrap lint
+	setup-hooks setup-mcp setup-all bootstrap lint
 
 help:
 	@echo "Targets:"
@@ -21,7 +21,6 @@ help:
 	@echo "  setup-gh-auth        persist gh CLI login from GH_TOKEN env"
 	@echo "  setup-boomtick-mcp   install Boomtick MCP server + schemas (needs gh-auth)"
 	@echo "  setup-browser-mcp    install Browser MCP launcher + schemas"
-	@echo "  setup-tunnel         install BrowserMCP SSH tunnel wrapper + unit"
 	@echo "  setup-hooks          install tracked git hooks into checkouts"
 	@echo "  setup-mcp            gh-auth + all MCP pieces (boomtick, browser, tunnel)"
 	@echo "  setup-all            setup-mcp + setup-hooks (full workstation setup)"
@@ -43,18 +42,13 @@ setup-browser-mcp:
 	@$(SCRIPTS)/setup-browser-mcp.sh
 	@$(call OK,setup-browser-mcp done)
 
-setup-tunnel:
-	@$(call LOG,setup-tunnel)
-	@$(SCRIPTS)/setup-browsermcp-tunnel.sh
-	@$(call OK,setup-tunnel done)
-
 setup-hooks:
 	@$(call LOG,setup-hooks)
 	@$(SCRIPTS)/setup-hooks.sh
 	@$(call OK,setup-hooks done)
 
 # gh-auth first, then all MCP pieces.
-setup-mcp: setup-gh-auth setup-boomtick-mcp setup-browser-mcp setup-tunnel
+setup-mcp: setup-gh-auth setup-boomtick-mcp setup-browser-mcp
 	@$(call OK,setup-mcp done)
 
 # Full workstation setup.

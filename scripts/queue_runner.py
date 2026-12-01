@@ -1925,10 +1925,10 @@ def ledger_stamp_warning(config, now=None):
     try:
         age = (now or time.time()) - Path(path).stat().st_mtime
     except OSError:
-        return " | LEDGER-STAMP DOWN no heartbeat. Next action: check twt-ledger-stamp.service"
+        return " | LEDGER-STAMP DOWN no heartbeat. Next action: docker compose logs ledger-stamp"
     limit = config.get("ledger_stamp_stale_seconds", LEDGER_STAMP_STALE_SECONDS)
     if age > limit:
-        return f" | LEDGER-STAMP STALE last good pass {int(age)}s ago. Next action: check twt-ledger-stamp.service"
+        return f" | LEDGER-STAMP STALE last good pass {int(age)}s ago. Next action: docker compose logs ledger-stamp"
     return ""
 
 

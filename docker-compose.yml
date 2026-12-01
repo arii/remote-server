@@ -116,7 +116,7 @@ services:
       - seccomp=unconfined
       - apparmor=unconfined
     volumes:
-      - ${HOST_HOME:-/home/ari}/twt/run:/run/twt:ro
+      - twt-run:/run/twt:ro
       - .:/srv/remote-server # repo (compose, docs, .env) editable from the phone
       # Docker socket: manage this stack from the phone (docker compose ps/up/...).
       # This is root-equivalent — the GitHub OAuth single-user gate is the boundary.
@@ -146,6 +146,7 @@ services:
       # gh CLI login (hosts.yml) persists across recreates so MCP
       # servers and agents find authenticated gh on every boot.
       - gh-data:/root/.config/gh
+      - ledger-stamp-data:/var/lib/ledger-stamp:ro
       # Other checkouts, cloned on the host (see docs/pi-setup.md § repos).
       # HOST_HOME defaults to /home/ari (host user path).
       - ${HOST_HOME:-/home/ari}/repos:/srv/repos
@@ -288,7 +289,7 @@ services:
       - seccomp=unconfined
       - apparmor=unconfined
     volumes:
-      - ${HOST_HOME:-/home/ari}/twt/run:/run/twt:ro
+      - twt-run:/run/twt:ro
       - /var/run/docker.sock:/var/run/docker.sock
       - ${HOST_HOME:-/home/ari}/remote-server:/home/ari/remote-server
       # Host-identical repos mount, same trick as above: the webhook
@@ -565,7 +566,26 @@ services:
       TWT_DISABLED_PROVIDERS: ""
     volumes:
       - twt-data:/data
-      - ${HOST_HOME:-/home/ari}/twt/run:/run/twt
+      - twt-run:/run/twt
+    restart: unless-stopped
+
+  ledger-stamp:
+    profiles: ["queue"]
+    image: ${TERMINAL_IMAGE:-ghcr.io/arii/remote-server-terminal:latest}
+    working_dir: /srv/remote-server
+    entrypoint: ["/usr/bin/python3", "-m", "scripts.ledger_stamp"]
+    command: ["--config", "/srv/remote-server/scripts/config/twt-queue.json"]
+    volumes:
+      - ./scripts:/srv/remote-server/scripts:ro
+      - type: bind
+        source: ./gdocs-access/token.json
+        target: /srv/remote-server/gdocs-access/token.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - gh-data:/root/.config/gh:ro
+      - ledger-stamp-data:/var/lib/ledger-stamp
+    logging: *default-logging
     restart: unless-stopped
 
 volumes:
@@ -580,6 +600,12 @@ volumes:
   code-server-data:
   code-server-config:
   twt-data:
+  twt-run:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "uid=1000,gid=1000,mode=0700"
+  ledger-stamp-data:
 
 # ---------------------------------------------------------------------------
 # ON HOLD — remaining agent harness decisions deferred (2026-10-22).
