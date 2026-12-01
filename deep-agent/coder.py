@@ -545,12 +545,20 @@ def _default_plan_fn(brief, worktree_root, context):
         if path_hints
         else ""
     )
+    existing_check = (
+        "First confirm whether the existing code meets the acceptance criteria, "
+        "including behavior delegated to another module. List candidate edit "
+        "targets in [files: ...], but change them only if needed. "
+        if context.get("allow_already_satisfied")
+        else ""
+    )
     prompt = (
         "Propose an implementation plan for this brief. "
         "Reply with a numbered step list, one step per line, each "
         "naming edit targets like [files: path1, path2]. "
         "Put files used only for verification in [verify_only: path1, path2], "
         "not in [files: ...]. Stay within Allowed Files for edits. "
+        f"{existing_check}"
         "Use existing verification coverage; do not plan new unit tests. "
         "Preserve the behaviors protected by the brief's constraints, even in "
         "files you may edit. If an acceptance criterion conflicts with a "
@@ -1635,7 +1643,7 @@ class WriteTracker(set):
     already-tracked file still count, so the run_check dither guard
     resets after every actual edit, not just new files (#1374)."""
 
-    def __init__(self, brief=None):
+    def __init__(self, brief=None, *, allow_already_satisfied=False):
         super().__init__()
         self.brief = brief
         self.planned_files = set()
@@ -1645,6 +1653,7 @@ class WriteTracker(set):
         self.checks = {}
         self.failed_checks = {}
         self.check_timeouts = set()
+        self.allow_already_satisfied = allow_already_satisfied
         self.inspected_source = False
         self.verification_lock = threading.Lock()
 
@@ -2151,6 +2160,7 @@ def implementation_tool_middleware(written_files=None, first_edit=None):
     from langchain_core.messages import ToolMessage
 
     lock = threading.Lock()
+    allow_already_satisfied = getattr(written_files, "allow_already_satisfied", False)
 
     def first_edit_tools():
         return {"read_file", "grep"} | {
@@ -2172,7 +2182,10 @@ def implementation_tool_middleware(written_files=None, first_edit=None):
                     tool_choice="auto"
                     if any(
                         message.type == "tool"
-                        and message.name == "grep"
+                        and (
+                            message.name == "grep"
+                            or (allow_already_satisfied and message.name == "read_file")
+                        )
                         and message.status == "success"
                         for message in request.messages
                     )
@@ -2200,10 +2213,15 @@ def implementation_tool_middleware(written_files=None, first_edit=None):
                 path = os.path.normpath(path)
             with lock:
                 if first_edit is not None and not written_files:
-                    permitted = path in first_edit and (
-                        name in EXISTING_FILE_EDITS | {"read_file", "grep"}
-                        if first_edit[path]
-                        else name == "write_file"
+                    permitted = (
+                        allow_already_satisfied and name in {"read_file", "grep"}
+                    ) or (
+                        path in first_edit
+                        and (
+                            name in EXISTING_FILE_EDITS | {"read_file", "grep"}
+                            if first_edit[path]
+                            else name == "write_file"
+                        )
                     )
                     if not permitted:
                         action = (
@@ -3216,7 +3234,9 @@ def _run_coder_attempt(
     recorder.run_start("coder.py", thread, label + marker)
     invocation_started = False
     written_files = (
-        WriteTracker(brief=brief) if prior_tracker is None else prior_tracker
+        WriteTracker(brief=brief, allow_already_satisfied=allow_already_satisfied)
+        if prior_tracker is None
+        else prior_tracker
     )
     if getattr(written_files, "brief", None) is None:
         written_files.brief = brief
@@ -3321,8 +3341,7 @@ def _run_coder_attempt(
                 "lines, 1-based inclusive) or write_file (new file). A "
                 "correct first edit beats a fast one: re-read any region "
                 "you are unsure about instead of guessing line numbers or "
-                "indentation. Do not discover other files before the first "
-                "edit. If you cannot safely edit, report "
+                "indentation. If you cannot safely edit, report "
                 "the blocker.\n" + targets + "\n\n" + brief
             )
             hints = symbol_hints(worktree, brief, first_edit)
@@ -3331,7 +3350,8 @@ def _run_coder_attempt(
         if allow_already_satisfied and not (repair or correction):
             brief = (
                 "First check whether the current worktree already satisfies all acceptance "
-                "criteria. If so, do not edit anything. Use grep or read_file to gather "
+                "criteria. Follow relevant imports to confirm delegated behavior. "
+                "If the criteria are met, do not edit anything. Use grep or read_file to gather "
                 "evidence, reply 'Already satisfied: <specific paths and findings>', and "
                 f"end with DONE {issue_ref or '#<issue>'}. Targeted verification and audit "
                 "will still run. If the criteria are not already met, implement them.\n\n"

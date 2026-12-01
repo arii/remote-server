@@ -1386,6 +1386,8 @@ class Pipeline:
                 **self.answers,
                 **context,
                 "first_edit_plan": not repair_notes,
+                "allow_already_satisfied": parent_files is not None
+                and not repair_notes,
                 "allowed_files": allowed,
                 "model_tier": getattr(self, "current_model_tier", "fast"),
             }

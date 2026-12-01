@@ -237,7 +237,9 @@ class TestRouting(AgentControlTestCase):
         for outcome in ("pass", "fail", "no evidence"):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as root:
                 target = Path(root, "target.py")
-                target.write_text("READY = True\n")
+                target.write_text("from dependency import READY\n")
+                dependency = Path(root, "dependency.py")
+                dependency.write_text("READY = True\n")
                 tests = Path(root, "tests")
                 tests.mkdir()
                 (tests / "__init__.py").touch()
@@ -255,23 +257,34 @@ class TestRouting(AgentControlTestCase):
                             middleware = coder.worktree_file_middleware(
                                 root, written_files
                             )
+                            ground = coder.implementation_tool_middleware(
+                                written_files, {"target.py": True}
+                            )
                             request = mock.Mock(
                                 tool_call={
                                     "id": "read",
                                     "name": "read_file",
-                                    "args": {"file_path": "target.py"},
+                                    "args": {"file_path": "dependency.py"},
                                 }
                             )
-                            middleware.wrap_tool_call(
+                            read = ground.wrap_tool_call(
                                 request,
-                                lambda request: ToolMessage(
-                                    content=target.read_text(), tool_call_id="read"
+                                lambda request: middleware.wrap_tool_call(
+                                    request,
+                                    lambda request: ToolMessage(
+                                        content=dependency.read_text(),
+                                        tool_call_id="read",
+                                    ),
                                 ),
                             )
+                            self.assertEqual(read.status, "success")
+                            request.tool_call["name"] = "write_file"
+                            rejected = ground.wrap_tool_call(request, mock.Mock())
+                            self.assertEqual(rejected.status, "error")
                         return {
                             "messages": [
                                 AIMessage(
-                                    content="Already satisfied: target.py defines READY.\nDONE #1"
+                                    content="Already satisfied: dependency.py defines READY.\nDONE #1"
                                 )
                             ]
                         }
@@ -317,7 +330,8 @@ class TestRouting(AgentControlTestCase):
                     if outcome == "no evidence"
                     else [("python3 -m unittest tests.test_target", outcome == "pass")],
                 )
-                self.assertEqual(target.read_text(), "READY = True\n")
+                self.assertEqual(target.read_text(), "from dependency import READY\n")
+                self.assertEqual(dependency.read_text(), "READY = True\n")
 
     def test_retry_skips_init_and_spec_after_subbrief_materialization(self):
         with tempfile.TemporaryDirectory() as root:
