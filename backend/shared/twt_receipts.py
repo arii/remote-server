@@ -67,6 +67,8 @@ def retryable_provider_failure(error):
     status, reason = attempt.get("http_status"), attempt.get("reason") or ""
     if not (
         status == 429
+        or status == 404
+        and body.get("healthy_candidate") is True
         or type(status) is int
         and 500 <= status < 600
         or reason
