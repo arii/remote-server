@@ -587,7 +587,8 @@ cycle and its stamps are left alone. No error ends the process. After each pass 
 read the ledger and every repo, it touches its heartbeat file.
 
 Start only the stamper with `docker compose up -d --no-deps ledger-stamp`.
-It uses the terminal's GitHub CLI credential volume and reads
+It uses the terminal's GitHub CLI credentials (`BOOMTICK_GITHUB_TOKEN` or its
+credential volume) and reads
 `gdocs-access/token.json`; both mounts are read-only. It writes stamps and
 heartbeat to a named volume mounted read-only by the terminal. On first
 deployment, the terminal must pick up that mount before its queue can report

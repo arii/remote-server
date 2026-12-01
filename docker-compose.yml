@@ -575,6 +575,8 @@ services:
     working_dir: /srv/remote-server
     entrypoint: ["/usr/bin/python3", "-m", "scripts.ledger_stamp"]
     command: ["--config", "/srv/remote-server/scripts/config/twt-queue.json"]
+    environment:
+      GH_TOKEN: ${BOOMTICK_GITHUB_TOKEN:-}
     volumes:
       - ./scripts:/srv/remote-server/scripts:ro
       - type: bind
