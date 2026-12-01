@@ -259,6 +259,7 @@ def trace_middleware(recorder):
         before_model,
         wrap_tool_call,
     )
+    from langchain_core.messages import ToolMessage
 
     @before_model
     def _log_request(state, runtime):
@@ -295,14 +296,20 @@ def trace_middleware(recorder):
         name = call.get("name", "?")
         args = call.get("args") or {}
         t0 = time.time()
+        signature = None
         if audit is not None:
-            audit.before_tool(name, args)
+            signature, replay = audit.before_tool(name, args)
+            if replay is not None:
+                recorder.tool_call(
+                    name, args, time.time() - t0, True, result=replay, status="replayed"
+                )
+                return ToolMessage(content=replay, name=name, tool_call_id=call["id"])
         try:
             result = handler(request)
         except Exception as exc:
             recorder.tool_call(name, args, time.time() - t0, False, error=exc)
             if audit is not None:
-                audit.after_tool(name, args, exc, "error")
+                audit.after_tool(name, args, exc, "error", signature=signature)
             raise
         content = getattr(result, "content", result)
         recorder.tool_call(
@@ -322,6 +329,7 @@ def trace_middleware(recorder):
                 content,
                 getattr(result, "status", "success"),
                 mutation_applied=is_file_mutation(call, result),
+                signature=signature,
             )
         return result
 

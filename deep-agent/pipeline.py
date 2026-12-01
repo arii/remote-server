@@ -251,7 +251,37 @@ class Pipeline:
             text=True,
         ).strip()
 
-    def _coder_brief(self):
+    def _prior_coder_checks(self, repo):
+        from observe import call_hash
+
+        commands = {
+            call_hash("run_check", {"command": command}): command
+            for command in map(shlex.join, s5tools.integration_commands(repo))
+            if command != shlex.join(s5tools.PNPM_FROZEN_INSTALL)
+        }
+        latest = {}
+        if self.checkpoint is not None:
+            for path in (self.checkpoint.parent / "traces").glob("coder_*.jsonl"):
+                for line in path.read_text().splitlines():
+                    row = json.loads(line)
+                    command = commands.get(row.get("call_hash"))
+                    if (
+                        row.get("name") != "run_check"
+                        or row.get("status") == "replayed"
+                        or command is None
+                    ):
+                        continue
+                    at = row["ts"]
+                    if command not in latest or at > latest[command][0]:
+                        passed = (
+                            row.get("check_output", "").partition("\n")[0] == "exit=0"
+                        )
+                        latest[command] = (at, "passed" if passed else "failed")
+        return "\n".join(
+            f"- `{command}`: {status}" for command, (_, status) in latest.items()
+        )
+
+    def _coder_brief(self, repo):
         issue = f"Issue #{self.issue_id}\n\n{self.intent}"
         if self.issue_comments:
             issue += "\n\nIssue comments:\n\n" + "\n\n".join(self.issue_comments)
@@ -275,10 +305,16 @@ class Pipeline:
                 "Compare the issue's done-when criteria against the diff and make "
                 "only the changes still missing. Do not start over or repeat work "
                 "already shown in the diff, even if the original brief lists it. "
-                "Once the remaining changes are complete, run the applicable "
-                "verification checks with run_check. If they pass, end your reply "
+                "If the diff already satisfies the issue, do not re-explore; "
+                "run the configured checks with run_check and finish. Once the "
+                "checks pass, end your reply "
                 f"with DONE #{self.issue_id}."
             )
+            if prior_checks := self._prior_coder_checks(repo):
+                issue += (
+                    "\n\nEarlier coder check results (historical; rerun the configured "
+                    f"checks on the current worktree):\n{prior_checks}"
+                )
         issue += (
             "\n\nIf main already satisfies the issue, do not make unnecessary "
             "edits. Give concrete evidence and end with "
@@ -465,7 +501,7 @@ class Pipeline:
                 provider_retry_middleware(),
             ],
         )
-        messages = [("user", self._coder_brief())]
+        messages = [("user", self._coder_brief(repo))]
         while True:
             _, reply, messages = self.stage_code(agent, messages, recorder)
             contract = terminal_contract(reply)

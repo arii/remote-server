@@ -71,7 +71,8 @@ class QueueAudit:
             "-c",
             TRACE_READER,
         ]
-        self.seen = set()
+        self.tool_results = {}
+        self.repeat_replayed = False
         self.tool_lock = threading.Lock()
         self.blocked = False
         self.no_progress_turns = 0
@@ -220,8 +221,21 @@ class QueueAudit:
         reason = None
         if self.blocked:
             reason = "tool dispatch refused after audit stop"
-        elif signature in self.seen:
-            reason = f"exact repeated tool call: {name} {path or ''}"
+        elif signature in self.tool_results:
+            repeated = f"exact repeated tool call: {name} {path or ''}".rstrip()
+            if self.repeat_replayed:
+                reason = f"second {repeated} without a mutation"
+            else:
+                self.repeat_replayed = True
+                self.emit(
+                    "tool", name=name, path=path, status="replayed", result=repeated
+                )
+                earlier = self.tool_results[signature]
+                return signature, (
+                    "You already ran this exact call. It was not dispatched again. "
+                    "Act on the earlier result instead of repeating the call.\n\n"
+                    f"Earlier result:\n{earlier}"
+                )
         elif name in MUTATIONS and not self.in_scope(path):
             reason = f"write outside brief scope: {name} {path or raw_path}"
         elif (
@@ -233,10 +247,14 @@ class QueueAudit:
         if reason:
             self.emit("tool", name=name, path=path, status="blocked", result=reason)
             self.block(reason)
-        self.seen.add(signature)
+        return signature, None
 
-    def after_tool(self, name, args, content, status, *, mutation_applied=False):
+    def after_tool(
+        self, name, args, content, status, *, mutation_applied=False, signature=None
+    ):
         value = str(content)
+        if signature is not None:
+            self.tool_results[signature] = value
         path = self.path(args.get("file_path", args.get("path")))
         failed = (
             status == "error"
@@ -260,4 +278,5 @@ class QueueAudit:
             return
         self.failed_tools = 0
         if mutation_applied:
-            self.seen.clear()
+            self.tool_results.clear()
+            self.repeat_replayed = False
