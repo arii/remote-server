@@ -1083,7 +1083,7 @@ class Pipeline:
         """owner/name for the checkout, '' when unknown (default verify policy)."""
         return s5tools.repo_for_checkout(self.repo)
 
-    def _checkpoint_inputs(self):
+    def _checkpoint_inputs(self, stage):
         def git(root, *args):
             return subprocess.check_output(["git", "-C", root, *args])
 
@@ -1100,8 +1100,14 @@ class Pipeline:
         root = worktree or self.repo
         changes = hashlib.sha256()
         if worktree:
-            changes.update(git(root, "diff", "--binary", "HEAD", "--"))
-            untracked = git(root, "ls-files", "--others", "--exclude-standard", "-z")
+            # Provisioning rewrites the generated spec for each sub-brief.
+            paths = (
+                (".", f":(exclude,literal){self.spec_path}") if stage == "spec" else ()
+            )
+            changes.update(git(root, "diff", "--binary", "HEAD", "--", *paths))
+            untracked = git(
+                root, "ls-files", "--others", "--exclude-standard", "-z", "--", *paths
+            )
             changes.update(untracked)
             for name in filter(None, untracked.split(b"\0")):
                 path = Path(root) / os.fsdecode(name)
@@ -1124,7 +1130,7 @@ class Pipeline:
         if not self.task_id or not self.checkpoint_path.exists():
             return
         saved = json.loads(self.checkpoint_path.read_text())
-        if saved["inputs"] == self._checkpoint_inputs():
+        if saved["inputs"] == self._checkpoint_inputs(saved["stage"]):
             self.checkpoint = saved
             self.verification_evidence = saved["verification_evidence"]
             self._test_checks = {
@@ -1134,9 +1140,10 @@ class Pipeline:
     def _save_checkpoint(self, **progress):
         if not self.task_id:
             return
+        stage = progress.get("stage") or self.checkpoint["stage"]
         self.checkpoint.update(
             **progress,
-            inputs=self._checkpoint_inputs(),
+            inputs=self._checkpoint_inputs(stage),
             budget=self.budget,
             verification_evidence=self.verification_evidence,
             test_checks=list(self._test_checks.items()),
