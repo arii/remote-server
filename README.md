@@ -91,8 +91,7 @@ replace a running container.
 ## Durable issue queue
 
 [`scripts/queue_runner.py`](scripts/queue_runner.py) implements the
-sequential, restart-safe TwT queue, with a
-[user-service unit](scripts/twt-queue.service),
+sequential, restart-safe TwT queue inside the terminal container, with a
 [manifest](scripts/config/twt-queue-issues.json), per-issue state and ledgers.
 Configure paths/runtimes through `--config` or `QUEUE_CONFIG`. Bounded
 reservations count toward its maximum $0.50 recorded-spend cap; unknown
