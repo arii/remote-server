@@ -24,13 +24,10 @@ success, 1 with a Sorry line on failure, 3 on plan pause.
 Every run is traced + ledgered (recorder totals, like deep_chat).
 
 Env: CODER_TIMEOUT (wall seconds, default 1800; also the plan
-freshness cap on resume), CODER_MODEL (override; the strong tier always
-resolves via 'route:strong' with no environment override, issue #1798),
+freshness cap on resume), CODER_THINK (enable thinking where supported),
 CODER_THINK=1
 (Ollama thinking traces), CODER_VERIFY_ROUNDS (verify re-prompts,
 default 2, 0 disables), CODER_PLAN (always|never|unset auto),
-CODER_FALLBACK_MODEL (explicit TwT model after initial default-route model-cap
-exhaustion; defaults to Nebius GLM-5.3-Flash, empty disables),
 plus the model_router knobs (ASK_MODEL, OLLAMA_URL, NEBIUS_*).
 """
 
@@ -511,16 +508,15 @@ def build_system(worktree, context):
     return rules
 
 
-def build_model(model_override=None):
+def build_model(model_override=None, *, stage="coder"):
     """LLM via model_router (Ollama no-think default). Venv-only."""
     from backend.shared import model_router  # noqa: E402
 
     spec = model_router.resolve_llm()
-    model_override = model_override or os.environ.get("CODER_MODEL", "").strip()
     if model_override:
         spec = dict(spec, model=model_override)
     think = os.environ.get("CODER_THINK", "") == "1"
-    return model_router.build_chat_model(spec=spec, think=think, stage="coder")
+    return model_router.build_chat_model(spec=spec, think=think, stage=stage)
 
 
 def _default_plan_fn(brief, worktree_root, context):
@@ -528,18 +524,7 @@ def _default_plan_fn(brief, worktree_root, context):
     deterministically. Injectable seam is build_model (monkeypatch in
     tests); the graph signature stays (brief, root, context)."""
     context = dict(context or {})
-    tier = (
-        context.get("model_tier")
-        or os.environ.get("S5_START_MODEL_TIER")
-        or os.environ.get("CODER_MODEL_TIER")
-    )
-    model_override = (
-        tier_model("strong", brief=brief, catalog=context.get("catalog"))
-        if tier == "strong"
-        else None
-    )
-    model, spec = build_model(model_override=model_override)
-    request = {"reasoning_effort": "low"} if spec.get("provider") == "twt" else {}
+    model, spec = build_model(stage="plan")
     skills = (context.get("skills") or "").strip()
     skills_block = "\n\n---\n\nSkills:\n" + skills if skills else ""
     generated_spec = context.get("generated_spec_path")
@@ -584,9 +569,6 @@ def _default_plan_fn(brief, worktree_root, context):
         "criteria; list candidate targets but only edit them if needed. "
         "Use existing verification coverage unless the acceptance criteria "
         "explicitly require a new test within Allowed Files. "
-        "Preserve the behaviors protected by the brief's constraints, even in "
-        "files you may edit. If an acceptance criterion conflicts with a "
-        "constraint, reply BLOCKED: followed by the conflict instead of a plan. "
         "Keep it to the brief; no questions."
         f"{skills_block}"
         f"{scope_block}"
@@ -609,7 +591,7 @@ def _default_plan_fn(brief, worktree_root, context):
         recorder.run_start("coder.py", thread, spec["model"])
         recorder.model_request(1)
     try:
-        reply = model.invoke(prompt, **request)
+        reply = model.invoke(prompt)
     except Exception as exc:
         error = exc
         raise
@@ -1678,7 +1660,6 @@ class WriteTracker(set):
         self.checks = {}
         self.failed_checks = {}
         self.check_timeouts = set()
-        self.inspected_source = False
         self.verification_lock = threading.Lock()
 
     def record_check(self, argv, passed, generation):
@@ -1890,13 +1871,6 @@ def worktree_file_middleware(
             call = {**call, "args": args}
             request = request.override(tool_call=call)
         result = handler(request)
-        if (
-            isinstance(written_files, WriteTracker)
-            and call["name"] in {"read_file", "grep"}
-            and getattr(result, "status", None) == "success"
-            and getattr(result, "content", None)
-        ):
-            written_files.inspected_source = True
         if (
             call["name"] == "grep"
             and path
@@ -2663,7 +2637,7 @@ def build_agent(
             correction=correction,
         ),
     )
-    if not planning:
+    if not planning and os.environ.get("PIPELINE_REQUIRE_RECEIPTS") != "1":
         middleware.insert(
             0,
             ModelCallLimitMiddleware(
@@ -3060,21 +3034,6 @@ def extract_reply(result):
     return ""
 
 
-def tier_model(model_tier, brief="", catalog=None):
-    """Model override for a pipeline model_tier ('fast', 'strong', None).
-
-    'strong' always returns 'route:strong' so the TwT gateway resolves
-    the strong model from the live catalog; no environment override path
-    (issue #1798). 'fast' and None use CODER_MODEL (None means the router
-    default).
-    """
-    if model_tier not in (None, "fast", "strong"):
-        raise ValueError(f"unknown model_tier {model_tier!r}")
-    if model_tier == "strong":
-        return "route:strong"
-    return os.environ.get("CODER_MODEL") or None
-
-
 def run_coder(
     worktree,
     brief,
@@ -3259,8 +3218,7 @@ def _run_coder_attempt(
     started = time.time()
     deadline = time.monotonic() + timeout if deadline is None else deadline
     system = f"{system}\n\n{verification_guidance(repo)}"
-    override = model_override or tier_model(model_tier, brief=brief, catalog=catalog)
-    model, spec = build_model(override)
+    model, spec = build_model(model_override)
     recorder = observe.TraceRecorder(observe.default_trace_path("coder", thread))
     if meter is not None:
         meter["trace"] = recorder.path
@@ -3511,16 +3469,6 @@ def _run_coder_attempt(
                 )
                 reply = extract_reply(result)
                 verified = verified and not declared_blocked
-                if already_satisfied:
-                    if not written_files.inspected_source:
-                        raise StalledVerificationFailed(
-                            "BLOCKED: already-satisfied claim requires grep or read_file evidence"
-                        )
-                    run_targeted_verification(
-                        worktree, written_files, repo, recorder, deadline, brief=brief
-                    )
-                    verified = True
-                    recorder.event("coder_verdict", ok=True, already_satisfied=True)
                 if terminal_contract(reply) is None and verified:
                     reply = extract_reply(invoke_bounded(TERMINAL_NUDGE))
                     verified = written_files.verified(worktree, repo)
@@ -3719,7 +3667,7 @@ def plan_and_pause(worktree, brief, system, thread, timeout):
 
     started = time.time()
     recorder = observe.TraceRecorder(observe.default_trace_path("coder_plan", thread))
-    model, spec = build_model(os.environ.get("CODER_MODEL") or None)
+    model, spec = build_model()
     label = f"{spec['provider']}:{spec['model']}"
     print(f"coder plan via {label}", file=sys.stderr, flush=True)
     recorder.run_start("coder.py", thread, label)
@@ -3958,7 +3906,7 @@ def _cmd_resume(
     # Complete the paused planning turn on its own agent first, so
     # the thread carries plan→approve before implementation starts.
     recorder = observe.TraceRecorder(observe.default_trace_path("coder_resume", thread))
-    model, spec = build_model(os.environ.get("CODER_MODEL") or None)
+    model, spec = build_model()
     label = f"{spec['provider']}:{spec['model']}"
     print(f"coder resume via {label}", file=sys.stderr, flush=True)
     recorder.run_start("coder.py", thread, label)

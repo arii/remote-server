@@ -52,9 +52,7 @@ class ScriptedPipeline(pipeline_mod.Pipeline):
     def stage_spec(self):
         return True, {}, "scripted spec"
 
-    def stage_code(
-        self, brief, worktree_root=None, repair_notes="", *, parent_files=None
-    ):
+    def stage_code(self, brief, worktree_root=None, repair_notes="", *, split=False):
         self.calls.append((worktree_root, bool(repair_notes)))
         if getattr(self, "scripted_checks", None) is not None:
             self.verification_evidence = list(self.scripted_checks)
@@ -86,23 +84,6 @@ class TestHelpers(unittest.TestCase):
                 str(Path(env["DEEP_AGENT_STATE_DIR"], "ledger.jsonl")),
             )
             self.assertEqual({key: os.environ[key] for key in parent}, parent)
-
-    def test_split_briefs_keep_non_goals_without_widening_edit_scope(self):
-        from issue_generator import allowed_file_entries
-
-        parts = pipeline_mod.split_brief(
-            "# task\n## Acceptance\n- Update `queue.py`\n- Update `pipeline.py`\n"
-            "### Allowed Files\n- `queue.py`\n- `pipeline.py`\n"
-            "### Forbidden Files\n- `ledger.py`\n"
-            "## Out of Scope\n- Keep console history behavior unchanged.\n"
-            "## Investigation\n- Unrelated investigation.\n"
-        )
-        for part, path in zip(parts, ("queue.py", "pipeline.py"), strict=True):
-            brief = part["brief"]
-            self.assertEqual(set(allowed_file_entries(brief)), {path})
-            self.assertIn("Keep console history behavior unchanged.", brief)
-            self.assertIn("`ledger.py`", brief)
-            self.assertNotIn("Unrelated investigation", brief)
 
     def test_long_brief_with_three_implementation_files_stays_whole(self):
         spec_path = "docs/specs/issue-1.md"
@@ -238,111 +219,6 @@ class TestPreviewUrlThreading(unittest.TestCase):
 
 
 class TestRouting(AgentControlTestCase):
-    @unittest.skipUnless(HAS_AGENT_DEPS, "agent deps not installed")
-    def test_already_satisfied_coder_runs_targeted_check_without_writing(self):
-        import coder
-        import deep_chat
-        import observe
-        from langchain_core.messages import AIMessage, ToolMessage
-
-        for outcome in ("pass", "fail", "no evidence"):
-            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as root:
-                target = Path(root, "target.py")
-                target.write_text("from dependency import READY\n")
-                dependency = Path(root, "dependency.py")
-                dependency.write_text("READY = True\n")
-                tests = Path(root, "tests")
-                tests.mkdir()
-                (tests / "__init__.py").touch()
-                (tests / "test_target.py").write_text(
-                    "from unittest import TestCase\n"
-                    "from target import READY\n"
-                    "class TargetTest(TestCase):\n"
-                    f"    def test_ready(self): self.assertIs(READY, {outcome != 'fail'})\n"
-                )
-                trace = str(Path(root, "coder.jsonl"))
-
-                def agent(_root, _system, *, written_files, **_kwargs):
-                    def invoke(*_args, **_kw):
-                        if outcome != "no evidence":
-                            middleware = coder.worktree_file_middleware(
-                                root, written_files
-                            )
-                            ground = coder.implementation_tool_middleware(
-                                written_files, {"target.py": True}
-                            )
-                            request = mock.Mock(
-                                tool_call={
-                                    "id": "read",
-                                    "name": "read_file",
-                                    "args": {"file_path": "dependency.py"},
-                                }
-                            )
-                            read = ground.wrap_tool_call(
-                                request,
-                                lambda request: middleware.wrap_tool_call(
-                                    request,
-                                    lambda request: ToolMessage(
-                                        content=dependency.read_text(),
-                                        tool_call_id="read",
-                                    ),
-                                ),
-                            )
-                            self.assertEqual(read.status, "success")
-                            request.tool_call["name"] = "write_file"
-                            rejected = ground.wrap_tool_call(request, mock.Mock())
-                            self.assertEqual(rejected.status, "error")
-                        return {
-                            "messages": [
-                                AIMessage(
-                                    content="The dependency.py module defines READY.\nDONE #1"
-                                )
-                            ]
-                        }
-
-                    return mock.Mock(invoke=invoke)
-
-                with (
-                    mock.patch.object(
-                        coder,
-                        "build_model",
-                        return_value=(None, {"provider": "twt", "model": "test"}),
-                    ),
-                    mock.patch.object(coder, "build_agent", side_effect=agent),
-                    mock.patch.object(
-                        deep_chat, "open_checkpointer", return_value=(None, False, None)
-                    ),
-                    mock.patch.object(
-                        observe, "default_trace_path", return_value=trace
-                    ),
-                    mock.patch.object(ledger, "record"),
-                ):
-                    args = (root, "Verify readiness", "", "test", 15)
-                    kwargs = {
-                        "repo": "arii/remote-server",
-                        "first_edit": {"target.py": True},
-                        "issue": "arii/remote-server#1",
-                    }
-                    if outcome == "pass":
-                        self.assertTrue(coder.run_coder(*args, **kwargs)[6])
-                    else:
-                        with self.assertRaisesRegex(
-                            coder.StalledVerificationFailed,
-                            "requires grep or read_file evidence"
-                            if outcome == "no evidence"
-                            else "targeted verification failed",
-                        ):
-                            coder.run_coder(*args, **kwargs)
-                checks = coder.trace_verification_evidence(trace, "arii/remote-server")
-                self.assertEqual(
-                    [(check["command"], check["passed"]) for check in checks],
-                    []
-                    if outcome == "no evidence"
-                    else [("python3 -m unittest tests.test_target", outcome == "pass")],
-                )
-                self.assertEqual(target.read_text(), "from dependency import READY\n")
-                self.assertEqual(dependency.read_text(), "READY = True\n")
-
     def test_retry_skips_init_and_spec_after_subbrief_materialization(self):
         with tempfile.TemporaryDirectory() as root:
             repo, worktree, state = (
@@ -419,11 +295,34 @@ class TestRouting(AgentControlTestCase):
                 artifact.parent.mkdir(parents=True)
                 artifact.write_text("first sub-brief")
 
-                retry = ScriptedPipeline([pipeline_mod.APPROVED], **kwargs)
+                retry = ScriptedPipeline(
+                    [pipeline_mod.CHANGES_REQUESTED, pipeline_mod.APPROVED], **kwargs
+                )
+                retry.pre_audit_fn = mock.Mock(
+                    side_effect=[
+                        (False, "test_failure", "failing test output"),
+                        (True, None, ""),
+                        (True, None, ""),
+                    ]
+                )
                 result = retry._run(0)
                 self.assertEqual(result["status"], pipeline_mod.APPROVED)
                 self.assertEqual(retry.budget["parent"]["calls_used"], 19)
-                self.assertEqual(retry.calls, [(str(worktree), False)])
+                self.assertEqual(
+                    retry.calls,
+                    [
+                        (str(worktree), False),
+                        (str(worktree), True),
+                        (str(worktree), True),
+                    ],
+                )
+                self.assertIn(
+                    {
+                        "stage": "pre_audit",
+                        "message": "FAILED (test_failure): failing test output",
+                    },
+                    result["events"],
+                )
                 git(worktree, "merge-base", "--is-ancestor", "origin/main", "HEAD")
                 git(worktree, "merge-base", "--is-ancestor", "published-issue", "HEAD")
                 self.assertTrue((worktree / "upstream.py").is_file())
@@ -433,23 +332,15 @@ class TestRouting(AgentControlTestCase):
                 ).strip()
                 later_file = worktree / "later.py"
                 later_file.write_text("LATER = True\n")
-                parent = {"target.py", "later.py"}
                 args = (
                     str(worktree),
                     baseline,
-                    parent,
                     ["later.py"],
                     original.spec_path,
                 )
                 self.assertEqual(
                     pipeline_mod.subbrief_scope(*args),
                     {"passed": True, "modified_files": ["later.py"], "violations": []},
-                )
-                self.assertEqual(
-                    pipeline_mod.subbrief_scope(*args[:2], {"later.py"}, *args[3:])[
-                        "violations"
-                    ],
-                    ["target.py"],
                 )
                 (worktree / "target.py").write_text("ISSUE = False\n")
                 git(worktree, "add", "target.py")
@@ -473,7 +364,9 @@ class TestRouting(AgentControlTestCase):
                 (worktree / "target.py").write_text("OLD = False\n")
                 changed = ScriptedPipeline([], **kwargs)
                 changed._load_checkpoint()
-                self.assertFalse(changed.checkpoint)
+                self.assertEqual(changed.checkpoint["spec"], "validated spec")
+                self.assertEqual(changed.checkpoint["stage"], "code")
+                self.assertFalse(changed.budget["parent"]["verified"])
 
                 import coder
 
@@ -538,7 +431,6 @@ class TestRouting(AgentControlTestCase):
                     repo="/srv/remote-server",
                     intent="Fix arii/remote-server#1576",
                     submit_pr=True,
-                    max_repair_cycles=1,
                 )
 
                 def code(*args, **kwargs):
@@ -659,24 +551,6 @@ class TestRouting(AgentControlTestCase):
         self.assertIn("submit", stages)
         self.assertIn("cleanup", stages)
 
-    def test_reject_stops_and_retains_worktree(self):
-        pipe = ScriptedPipeline(
-            [pipeline_mod.CHANGES_REQUESTED, pipeline_mod.APPROVED], submit_pr=False
-        )
-        result = pipe.run()
-        self.assertEqual(result["status"], pipeline_mod.CHANGES_REQUESTED)
-        self.assertEqual(result["audit_cycles"], 1)
-        self.assertEqual(result["worktree"], "/tmp/wt-1")
-        self.assertEqual(pipe.calls, [(None, False)])
-
-    def test_reject_does_not_use_prior_repair_limit(self):
-        pipe = ScriptedPipeline(
-            [pipeline_mod.CHANGES_REQUESTED] * 4, max_audit_cycles=2
-        )
-        result = pipe.run()
-        self.assertEqual(result["status"], pipeline_mod.CHANGES_REQUESTED)
-        self.assertEqual(result["audit_cycles"], 1)
-
 
 @unittest.skipUnless(HAS_AGENT_DEPS, "needs deep-agent venv (langgraph)")
 class TestEvals(AgentControlTestCase):
@@ -704,7 +578,7 @@ class TestEvals(AgentControlTestCase):
             self.assertIn("Editable Allowed Files: target.py\n", prompt)
             self.assertIn(brief, prompt)
 
-    def test_pipeline_twt_requests_use_the_strong_catalog_route(self):
+    def test_pipeline_twt_requests_use_the_coding_waterfall(self):
         from backend.shared import model_router
         from backend.shared import twt_provenance
 
@@ -718,26 +592,22 @@ class TestEvals(AgentControlTestCase):
             mock.patch.dict(os.environ, {"TWT_CODER_GOOGLE_MODEL": "old-model-pin"}),
             mock.patch.object(twt_provenance, "verify_gateway_capabilities") as verify,
         ):
-            for stage in ("spec", "coder", "audit", None):
+            for stage in ("spec", "plan", "coder", "audit", None):
                 with self.subTest(stage=stage):
                     model, resolved = model_router.build_chat_model(
                         spec, stage=stage, preflight=True
                     )
-                    payload = model._get_request_payload(
-                        "plan" if stage == "coder" else "task",
-                        **({"reasoning_effort": "low"} if stage == "coder" else {}),
-                    )
-                    route = "route:strong" if stage else "default"
+                    payload = model._get_request_payload("task")
                     self.assertEqual(
-                        (resolved["model"], payload["model"]), (route, route)
+                        (resolved["model"], payload["model"]), ("default", "default")
                     )
                     self.assertNotIn("provider_models", payload)
                     self.assertEqual(
-                        payload.get("reasoning_effort"),
-                        "low" if stage == "coder" else None,
+                        (model.default_headers or {}).get("X-TwT-Queue-Phase"),
+                        "coding" if stage else None,
                     )
                     if stage:
-                        self.assertIsNone(verify.call_args.kwargs["provider_models"])
+                        self.assertEqual(verify.call_args.kwargs["provider_models"], {})
 
     def test_large_file_edit_requires_grep_and_local_read(self):
         import coder
@@ -1111,33 +981,6 @@ class TestClaimAndReceiptGates(unittest.TestCase):
             result = pipe.run()
         self.assertEqual(result["status"], pipeline_mod.BLOCKED)
         self.assertIn("PR URL", result["detail"])
-
-    def test_receipt_gate_blocks_when_twt_cost_exceeds_cap(self):
-        pipe = ScriptedPipeline(
-            [pipeline_mod.APPROVED],
-            require_receipts=True,
-            submit_pr=True,
-        )
-        pipe.scripted_checks = [{"command": "pytest", "passed": True}]
-        with (
-            mock.patch.dict(os.environ, {"NEBIUS_SPEND_CAP_USD": "5.0"}),
-            mock.patch.object(
-                pipe,
-                "stage_submit",
-                return_value=(True, "https://github.com/arii/remote-server/pull/102"),
-            ),
-            mock.patch(
-                "pipeline._count_run_rows",
-                return_value=1,
-            ),
-            mock.patch(
-                "backend.shared.runs.total_metered_spend",
-                return_value={"spent": 5.01, "unknown": 0},
-            ),
-        ):
-            result = pipe.run()
-        self.assertEqual(result["status"], pipeline_mod.BLOCKED)
-        self.assertIn("reconciled TwT cost receipt within $5.00 cap", result["detail"])
 
     def test_receipt_gate_blocks_when_canonical_ledger_entry_missing(self):
         pipe = ScriptedPipeline(

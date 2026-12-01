@@ -600,7 +600,7 @@ PROFILE_PROVIDERS = {
 }
 
 
-PIPELINE_STAGES = frozenset(("coder", "spec", "audit"))
+PIPELINE_STAGES = frozenset(("coder", "spec", "plan", "audit"))
 
 
 def _pipeline_model_spec(spec, stage):
@@ -608,7 +608,9 @@ def _pipeline_model_spec(spec, stage):
     if stage is not None and stage not in PIPELINE_STAGES:
         raise ValueError(f"unknown pipeline model stage: {stage}")
     if stage is not None and spec.get("provider") == "twt":
-        spec["model"] = TWT_STRONG_ROUTE
+        spec["model"] = TWT_DEFAULT_MODEL
+        spec.pop("provider_models", None)
+        spec.pop("provider_reasoning_effort", None)
     return spec
 
 
@@ -696,6 +698,8 @@ def build_chat_model(
 
     if spec.get("provider") == "twt" and "http_client" not in kwargs:
         kwargs.update(twt_transport.openai_clients())
+    if spec.get("provider") == "twt" and stage is not None:
+        kwargs["default_headers"] = {"X-TwT-Queue-Phase": "coding"}
 
     class PipelineOpenAI(_BoundedHistory, ChatOpenAI):
         def _get_request_payload(self, *args, **kwargs):

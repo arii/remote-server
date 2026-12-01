@@ -127,25 +127,13 @@ class QueueRetryPolicyTest(unittest.TestCase):
                 guard.assert_not_called()
                 queue_ledger.return_value.claimed_elsewhere.assert_called_once_with(key)
 
-    def test_deterministic_failure_stays_parked_for_unattended_runs(self):
-        summary = {
-            "result": {"status": "BLOCKED_DETERMINISTIC", "detail": "coder failed"}
-        }
-        with self.assertRaisesRegex(
-            queue_runner.SafetyStop, "automatic retry refused: coder failed"
-        ):
-            queue_runner.queue_retry_count({}, summary)
-
-    def test_transient_failure_can_be_retried_exactly_once(self):
-        summary = {"result": {"status": "LIMITED", "detail": "upstream HTTP 429"}}
+    def test_automatic_retry_count_does_not_classify_failure_text(self):
+        summary = {"result": {"status": "BLOCKED", "detail": "coder failed"}}
         count = queue_runner.queue_retry_count({}, summary)
         self.assertEqual(count, 1)
         job = {"transient_retries": count}
-        with self.assertRaisesRegex(queue_runner.SafetyStop, "HTTP 429"):
-            queue_runner.queue_retry_count(job, summary)
-        summary["result"]["detail"] = (
-            "pipeline error: queue stop requested before dispatch"
-        )
+        self.assertEqual(queue_runner.queue_retry_count(job, summary), 2)
+        summary["result"]["status"] = "PAUSED_BY_USER"
         self.assertEqual(queue_runner.queue_retry_count(job, summary), 1)
 
 

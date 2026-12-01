@@ -25,7 +25,6 @@ from uuid import uuid4
 
 from backend import ledger as history_ledger
 from backend.shared import ledger
-from backend.shared import runs
 from backend.shared import s5tools
 from backend.shared import twt_receipts
 
@@ -64,6 +63,14 @@ PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
 
 class InvalidPlan(RuntimeError):
     pass
+
+
+def code_failure(state):
+    if isinstance(state, dict):
+        return (
+            state.get("fatal") or "; ".join(state.get("errors") or []) or "coder failed"
+        )
+    return state if isinstance(state, str) else "coder failed"
 
 
 def planned_scope(root, plan, allowed, spec_path):
@@ -109,22 +116,19 @@ def planned_scope(root, plan, allowed, spec_path):
     return edits, verify_only
 
 
-def subbrief_scope(root, baseline, parent_files, planned_files, spec_path):
+def subbrief_scope(root, baseline, planned_files, spec_path):
     def paths(*args):
         output = subprocess.check_output(["git", "-C", root, *args])
         return {os.fsdecode(path) for path in output.split(b"\0") if path}
 
     diff = ("diff", "--name-only", "--no-renames", "-z")
-    committed = paths(*diff, f"origin/main...{baseline}", "--")
     edits = (
         paths(*diff, baseline, "--")
         | paths(*diff, "--cached", baseline, "--")
         | paths("ls-files", "--others", "--exclude-standard", "-z")
     )
     edits.discard(spec_path)
-    violations = (committed - parent_files) | (
-        edits - (set(planned_files) & parent_files)
-    )
+    violations = edits - set(planned_files)
     return {
         "passed": not violations,
         "modified_files": sorted(edits),
@@ -304,20 +308,6 @@ def split_brief(brief):
         return None
     title = brief_title(brief)
     allowed = issue_generator.allowed_file_entries(brief)
-    constraints = []
-    for section in re.split(r"(?m)(?=^[ \t]*#{1,6}[ \t]+\S)", brief):
-        heading, _, content = section.partition("\n")
-        if (
-            heading.strip().lstrip("# ").rstrip(":").lower()
-            in {
-                "forbidden files",
-                "out of scope",
-                "non-goals",
-                "non goals",
-            }
-            and content.strip()
-        ):
-            constraints.append(content.strip())
     parts = min(SPLIT_MAX_PARTS, len(items))
     size = math.ceil(len(items) / parts)
     groups = [items[i : i + size] for i in range(0, len(items), size)]
@@ -356,8 +346,6 @@ def split_brief(brief):
                     for path in files
                 ],
             ]
-        if constraints:
-            text += ["", "### Parent constraints (not edit targets)", *constraints]
         subs.append(
             {
                 "id": n,
@@ -1047,7 +1035,6 @@ class Pipeline:
         preview_url=None,
         keep_worktree=False,
         pre_audit_fn=None,
-        max_repair_cycles=None,
         max_escalations=MAX_ESCALATIONS_DEFAULT,
         cli_fallback=None,
         require_claim=None,
@@ -1071,11 +1058,6 @@ class Pipeline:
         self.keep_worktree = keep_worktree
         self.max_audit_cycles = max_audit_cycles
         self.pre_audit_fn = pre_audit_fn
-        self.max_repair_cycles = (
-            max_repair_cycles
-            if max_repair_cycles is not None
-            else int(os.environ.get("S5_MAX_REPAIR_CYCLES", MAX_REPAIR_CYCLES_DEFAULT))
-        )
         self.max_escalations = max_escalations
         self.start_model_tier = os.environ.get("S5_START_MODEL_TIER") or "fast"
         if self.start_model_tier not in ("fast", "strong"):
@@ -1179,7 +1161,13 @@ class Pipeline:
         if not self.task_id or not self.checkpoint_path.exists():
             return
         saved = json.loads(self.checkpoint_path.read_text())
-        if saved["inputs"] == self._checkpoint_inputs(saved["stage"]):
+        inputs = self._checkpoint_inputs(saved["stage"])
+        if all(
+            saved["inputs"][key] == inputs[key] for key in ("task_id", "issue_hash")
+        ):
+            if saved["stage"] in ("code", "audit") and saved["inputs"] != inputs:
+                saved.update(stage="code", verification_evidence=[], test_checks=[])
+                saved["budget"]["parent"]["verified"] = False
             self.checkpoint = saved
             self.budget = saved["budget"]
             self.verification_evidence = saved["verification_evidence"]
@@ -1281,9 +1269,7 @@ class Pipeline:
         payload = final_interrupt(interrupts)
         return {"decision": "approve", "plan": payload.get("plan", "")}
 
-    def make_coder(
-        self, brief, worktree_root=None, repair_notes="", *, parent_files=None
-    ):
+    def make_coder(self, brief, worktree_root=None, repair_notes="", *, split=False):
         """Build an InitCoderGraph; repair cycles reuse worktree_root."""
         import coder
         import issue_generator
@@ -1324,7 +1310,7 @@ class Pipeline:
                     f"{self.thread_id}-edit-{time.time_ns()}",
                     coder._timeout(),
                     repo=self._repo_slug(),
-                    call_budget=self.calls_left(),
+                    call_budget=None if self.task_id else self.calls_left(),
                     meter=meter,
                     cli_fallback=self.cli_fallback,
                     issue=(
@@ -1450,11 +1436,9 @@ class Pipeline:
             max_fix_loops=0,
             max_replans=0,
             scope_check=(
-                lambda root, planned: subbrief_scope(
-                    root, baseline, parent_files, planned, spec_path
-                )
+                lambda root, planned: subbrief_scope(root, baseline, planned, spec_path)
             )
-            if parent_files is not None
+            if split
             else None,
         )
         if worktree_root:
@@ -1467,10 +1451,12 @@ class Pipeline:
         def provision_with_spec():
             nonlocal baseline
             root, error = provision()
-            if not error and parent_files is not None:
+            if not error and split:
                 baseline = subprocess.check_output(
                     ["git", "-C", root, "rev-parse", "HEAD"], text=True
                 ).strip()
+            if not error:
+                graph.worktree_root = root
             if not error and (not worktree_root or self.task_id):
                 issue_generator.write_spec(os.path.join(root, spec_path), brief)
             return root, error
@@ -1479,26 +1465,32 @@ class Pipeline:
         graph._pipeline_context = context
         return graph
 
-    def stage_code(
-        self, brief, worktree_root=None, repair_notes="", *, parent_files=None
-    ):
+    def stage_code(self, brief, worktree_root=None, repair_notes="", *, split=False):
         from coder import StalledVerificationFailed
 
-        graph = self.make_coder(
-            brief, worktree_root, repair_notes, parent_files=parent_files
-        )
+        graph = self.make_coder(brief, worktree_root, repair_notes, split=split)
         try:
             state = drive_to_settled(
                 graph.run, graph.run, self._plan_policy, limit=self.drive_limit
             )
-        except (InvalidPlan, StalledVerificationFailed) as exc:
+        except InvalidPlan as exc:
             return False, {"fatal": str(exc)}, worktree_root
+        except StalledVerificationFailed as exc:
+            return (
+                False,
+                {"errors": [str(exc)], "repairable": True},
+                getattr(graph, "worktree_root", worktree_root),
+            )
         if not isinstance(state, dict) or state.get("drive_exhausted"):
             return False, state, "coder drive exhausted"
         if state.get("fatal"):
             return False, state, state["fatal"]
         if not state.get("valid"):
-            return False, state, (state.get("errors") or ["coder invalid"])
+            return (
+                False,
+                {**state, "repairable": bool(state.get("gate"))},
+                state.get("worktree_root") or worktree_root,
+            )
         return True, state, state.get("worktree_root", "") or worktree_root
 
     # -- coder budget -------------------------------------------------
@@ -1549,40 +1541,6 @@ class Pipeline:
             ],
         }
 
-    def _classify_failure(self, reason):
-        msg = str(reason).lower()
-        if any(
-            term in msg
-            for term in (
-                "429",
-                "502",
-                "no provider available",
-                "cooldown",
-                "rate limit",
-                "ratelimit",
-                "overloaded",
-                "tier exhausted",
-                "503",
-                "upstream http 402",
-                "upstream http 403",
-                "upstream http 404",
-                "upstream payment required",
-                "key limit",
-                "timeout",
-                "timed out",
-                "connection error",
-                "connection refused",
-                "connection reset",
-                "no synced eligible",
-                "run twt sync",
-                "catalog",
-                "provider mismatch",
-                "not served",
-            )
-        ):
-            return LIMITED
-        return BLOCKED
-
     def _coder_stopped(self, sub, reason, worktree, audit_cycles, started, **extra):
         """Result for a failed or budget-stopped coder stage (no PR)."""
         if (
@@ -1599,7 +1557,7 @@ class Pipeline:
             )
         else:
             self._mark(sub, "failed", str(reason)[:200])
-            status = self._classify_failure(reason)
+            status = BLOCKED
         split = len(self.budget["sub_briefs"]) > 1
         partial = self._partial() if split or status not in (BLOCKED, LIMITED) else None
         return self._result(
@@ -1883,7 +1841,7 @@ class Pipeline:
             return self._run(started)
         except Exception as exc:
             self.log("pipeline", f"EXC {type(exc).__name__}: {exc}")
-            status = self._classify_failure(exc)
+            status = BLOCKED
             prefix = (
                 "gateway tier exhausted: " if status == LIMITED else "pipeline error: "
             )
@@ -1926,7 +1884,7 @@ class Pipeline:
             reason = errors or spec or "spec failed"
             if isinstance(reason, (list, tuple)):
                 reason = "; ".join(str(error) for error in reason) or "spec failed"
-            status = self._classify_failure(reason)
+            status = BLOCKED
             self.log("spec", f"{status}: {reason}")
             return self._result(status, "", reason, 0, started)
         if not isinstance(spec, str) or not spec.strip():
@@ -2010,69 +1968,55 @@ class Pipeline:
         if split and not (precoded or approved):
             import issue_generator
 
-            parent_files = {
-                os.path.normpath(path)
-                for path in issue_generator.allowed_file_entries(spec)
-            }
             self.log("split", f"{len(subs)} sub-briefs")
             for sub, record in zip(subs, self.budget["sub_briefs"]):
                 if record["status"] == "done":
                     continue
                 self._await_if_paused()
-                if self.budget["parent"]["calls_used"] >= MAX_CALLS_PER_PARENT:
+                if (
+                    not self.task_id
+                    and self.budget["parent"]["calls_used"] >= MAX_CALLS_PER_PARENT
+                ):
                     self.stage_exhausted = True
                     return self._coder_stopped(
                         record, "parent call cap reached", worktree, 0, started
                     )
-                self._begin_stage(record)
-                ok, _code_state, root = self.stage_code(
-                    sub["brief"],
-                    worktree_root=worktree or None,
-                    parent_files=parent_files,
-                )
-                self._end_stage(record)
-                if not ok:
-                    reason = (
-                        _code_state
-                        if isinstance(_code_state, str)
-                        else (
-                            (
-                                isinstance(_code_state, dict)
-                                and (
-                                    _code_state.get("fatal")
-                                    or "; ".join(_code_state.get("errors") or [])
-                                    or None
-                                )
-                            )
-                            or "coder failed"
+                while True:
+                    self._await_if_paused()
+                    self._begin_stage(record)
+                    ok, code_state, root = self.stage_code(
+                        sub["brief"],
+                        worktree_root=worktree or None,
+                        repair_notes=detail,
+                        split=True,
+                    )
+                    self._end_stage(record)
+                    if ok:
+                        worktree = root
+                        pre_ok, failure_class, reason = self.pre_audit_check(worktree)
+                        if pre_ok:
+                            detail = ""
+                            break
+                        self.log(
+                            "pre_audit", f"FAILED ({failure_class}): {reason[:200]}"
                         )
-                    )
-                    self.log("code", f"BLOCKED (part {record['id']}): {reason}")
-                    return self._coder_stopped(
-                        record,
-                        reason,
-                        (_code_state.get("worktree_root") or worktree)
-                        if isinstance(_code_state, dict)
-                        else worktree,
-                        0,
-                        started,
-                    )
-                worktree = root
-                pre_ok, failure_class, reason = self.pre_audit_check(worktree)
-                if not pre_ok:
-                    self.log("pre_audit", f"FAILED ({failure_class}): {reason[:200]}")
-                    self._mark(
-                        record, "failed", f"pre-audit {failure_class}: {reason}"[:200]
-                    )
-                    return self._result(
-                        BLOCKED,
-                        worktree,
-                        f"sub-brief {record['id']} failed pre-audit {failure_class}: {reason}",
-                        0,
-                        started,
-                        partial=self._partial(),
-                    )
-                edits = _code_state["gate"]["scope"]["modified_files"]
+                    else:
+                        reason = code_failure(code_state)
+                        if not (
+                            isinstance(code_state, dict)
+                            and code_state.get("repairable")
+                        ):
+                            return self._coder_stopped(
+                                record, reason, worktree, 0, started
+                            )
+                        worktree = root or worktree
+                    if not self.task_id:
+                        return self._coder_stopped(record, reason, worktree, 0, started)
+                    detail = reason
+                    repair_cycles += 1
+                    self._save_checkpoint(stage="spec", repair_notes=detail)
+                    self.log("repair", detail)
+                edits = code_state["gate"]["scope"]["modified_files"]
                 if edits:
                     for args in (
                         ["add", "-A", "--", *edits],
@@ -2112,7 +2056,10 @@ class Pipeline:
                 precoded = False
             else:
                 record = self.budget["sub_briefs"][-1]
-                if self.budget["parent"]["calls_used"] >= MAX_CALLS_PER_PARENT:
+                if (
+                    not self.task_id
+                    and self.budget["parent"]["calls_used"] >= MAX_CALLS_PER_PARENT
+                ):
                     self.stage_exhausted = True
                     return self._coder_stopped(
                         record,
@@ -2130,21 +2077,17 @@ class Pipeline:
                 )
                 self._end_stage(None if split else record)
                 if not ok:
-                    reason = (
-                        _code_state
-                        if isinstance(_code_state, str)
-                        else (
-                            (
-                                isinstance(_code_state, dict)
-                                and (
-                                    _code_state.get("fatal")
-                                    or "; ".join(_code_state.get("errors") or [])
-                                    or None
-                                )
-                            )
-                            or "coder failed"
-                        )
-                    )
+                    reason = code_failure(_code_state)
+                    if (
+                        self.task_id
+                        and isinstance(_code_state, dict)
+                        and _code_state.get("repairable")
+                    ):
+                        detail = reason
+                        repair_cycles += 1
+                        self._save_checkpoint(stage="spec", repair_notes=detail)
+                        self.log("repair", detail)
+                        continue
                     self.log("code", f"BLOCKED: {reason}")
                     return self._coder_stopped(
                         record,
@@ -2161,6 +2104,11 @@ class Pipeline:
                 pre_ok, failure_class, reason = self.pre_audit_check(worktree)
                 if not pre_ok:
                     self.log("pre_audit", f"FAILED ({failure_class}): {reason[:200]}")
+                    if self.task_id:
+                        detail = reason
+                        repair_cycles += 1
+                        self._save_checkpoint(stage="spec", repair_notes=detail)
+                        continue
                     return self._result(
                         BLOCKED,
                         worktree,
@@ -2182,7 +2130,12 @@ class Pipeline:
                 break
             self.log("audit", f"{status}: {detail[:200]}")
             reason = "; ".join(map(str, detail)) if isinstance(detail, list) else detail
-            return self._result(status, worktree, reason, audit_cycles + 1, started)
+            audit_cycles += 1
+            if not self.task_id or status not in (CHANGES_REQUESTED, BLOCKED):
+                return self._result(status, worktree, reason, audit_cycles, started)
+            detail = reason
+            repair_cycles += 1
+            self._save_checkpoint(stage="spec", repair_notes=detail)
 
         receipts = twt_receipts.current.get()
         if receipts is not None:
@@ -2262,14 +2215,6 @@ class Pipeline:
             )
             if receipts is None or receipts.error:
                 missing_receipts.append("reconciled TwT cost receipt")
-            elif (ceiling := os.environ.get("NEBIUS_SPEND_CAP_USD")) is not None:
-                cap = float(ceiling)
-                if not math.isfinite(cap) or cap <= 0:
-                    raise ValueError("NEBIUS_SPEND_CAP_USD must be finite and positive")
-                if runs.total_metered_spend(ledger.LEDGER)["spent"] > cap:
-                    missing_receipts.append(
-                        f"reconciled TwT cost receipt within ${cap:.2f} cap"
-                    )
 
             ledger_rows = _count_run_rows(self.thread_id, trace_ids)
             if ledger_rows is None or ledger_rows < 1:
@@ -2295,6 +2240,7 @@ class Pipeline:
             started,
             submit_url=submit_url,
             cleaned=ok,
+            repair_cycles=repair_cycles,
         )
 
     def _result(

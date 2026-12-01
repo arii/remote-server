@@ -41,14 +41,6 @@ class LedgerError(SafetyStop):
     """A ledger inconsistency that should park the issue."""
 
 
-class StrongRefused(RuntimeError):
-    """A strong-tier attempt that must not start; carries the result status."""
-
-    def __init__(self, status, detail):
-        super().__init__(detail)
-        self.status = status
-
-
 class BudgetStop(RuntimeError):
     llm_not_dispatched = True
 
@@ -160,9 +152,8 @@ def refresh_spend(scope):
 
 
 STRONG_LABEL = "model:strong"
-STRONG_MIN_BUDGET_USD = 0.05
 # Result statuses that count as a coder failure toward auto-escalation.
-# Everything else (CONFIG_ERROR, STRONG_BUDGET_INSUFFICIENT, PAUSED_BY_USER,
+# Everything else (CONFIG_ERROR, PAUSED_BY_USER,
 # RUNNER_ERROR, halts, budget stops) is an operator or infrastructure event.
 # BUDGET_EXHAUSTED (coder call cap hit after continuations, #1638) counts: a
 # stronger model may finish within the cap. BUDGET_UNSPLITTABLE does not: it is
@@ -211,22 +202,6 @@ def counts_toward_escalation(summary):
         and not summary.get("budget_stop")
         and summary["result"].get("status") in COUNTED_STATUSES
     )
-
-
-def check_strong_start(cap, fatal):
-    """Refuse a strong attempt without enough remaining budget."""
-    strong = (os.environ.get("CODER_STRONG_MODEL") or "").strip() or "route:strong"
-    try:
-        remaining = cap - check_budget(None, cap)
-    except BudgetStop as error:
-        raise StrongRefused("STRONG_BUDGET_INSUFFICIENT", str(error)) from error
-    if remaining < STRONG_MIN_BUDGET_USD:
-        raise StrongRefused(
-            "STRONG_BUDGET_INSUFFICIENT",
-            f"${remaining:.4f} left under the ${cap:.2f} cap; "
-            f"strong tier needs ${STRONG_MIN_BUDGET_USD:.2f}",
-        )
-    return strong
 
 
 def check_budget(scope, cap):
@@ -335,10 +310,6 @@ def install_budget_guard(cap, directory, fatal, stops=None):
             # the same call (a retry) re-settles spend first.
             return first.pop() if first else headroom()
 
-        # No queue phase: the gateway price-ranks every eligible model
-        # (free models at $0 lead on merit, then paid) under the headroom
-        # ceiling. Named phases hardcoded a provider waterfall instead of
-        # routing, so strong tasks burned free attempts first.
         return limit
 
     def release():
@@ -378,10 +349,6 @@ def install_budget_guard(cap, directory, fatal, stops=None):
     def gated(original):
         @functools.wraps(original)
         def call(self, *args, **kwargs):
-            # No phases and no replays: the gateway already fans each request
-            # out across providers with its own cooldowns and failover, so a
-            # finished gateway error is terminal for this call. BudgetStop
-            # still converts an unaffordable ceiling into a loud stop.
             limit = admit(self)
             try:
                 with attempt_ceiling(limit):
@@ -523,35 +490,9 @@ def skip_reason(issue):
 
 
 def queue_retry_count(job, summary):
-    """Return the next retry count or raise with the saved terminal cause."""
-    result = summary["result"]
-    reason = str(result.get("detail") or result.get("status") or "unknown failure")
-    attempts = job.get("transient_retries", 0)
-    if result.get("status") == "PAUSED_BY_USER" or reason == (
-        "pipeline error: queue stop requested before dispatch"
-    ):
-        return attempts
-    if transient_queue_failure(result) and attempts < 1:
-        return attempts + 1
-    raise SafetyStop(f"automatic retry refused: {reason}")
-
-
-def transient_queue_failure(result):
-    if result.get("status") not in {"LIMITED", "RUNNER_ERROR"}:
-        return False
-    reason = str(result.get("detail", "")).lower()
-    statuses = re.findall(r"\b(?:http|error code:)\s+(\d{3})\b", reason)
-    if "no provider available" in reason:
-        reason = reason.split("no provider available", 1)[1]
-        statuses = re.findall(r"\bhttp\s+(\d{3})\b", reason)
-    if statuses:
-        return all(code == "429" or code.startswith("5") for code in statuses)
-    return bool(
-        re.search(
-            r"\b(?:timed out|timeout(?:expired|error)?|connection(?:error| (?:error|reset|refused|aborted)))\b",
-            reason,
-        )
-    )
+    if summary["result"].get("status") == "PAUSED_BY_USER":
+        return job.get("transient_retries", 0)
+    return job.get("transient_retries", 0) + 1
 
 
 def only_issue_keys(value):
@@ -978,7 +919,6 @@ def worker(job_dir):
         DEEP_AGENT_STATE_DIR=str(state),
         S5_CHECKOUT=str(repo),
         NEBIUS_SPEND_CAP_USD=str(cap),
-        NEBIUS_ONLY="1",
         S5_ISSUE_PROVIDER="twt",
         S5_LOCAL_ONLY="0",
         OLLAMA_STRICT="0",
@@ -986,8 +926,7 @@ def worker(job_dir):
         PIPELINE_REQUIRE_CLAIM="1",
         PIPELINE_REQUIRE_RECEIPTS="1",
     )
-    for key in ("CODER_MODEL", "S5_AUDIT_MODEL", "S5_START_MODEL_TIER"):
-        os.environ.pop(key, None)
+    os.environ.pop("S5_START_MODEL_TIER", None)
     routing = job.get("routing") or {}
     tier = job.get("model_tier", "default")
     if tier == "strong":
@@ -997,7 +936,6 @@ def worker(job_dir):
     stages = []
     fatal = []
     stops = []
-    strong_model = None
     started = time.time()
 
     def save(name, value):
@@ -1010,11 +948,8 @@ def worker(job_dir):
 
         prior = coverage(state)
         install_budget_guard(cap, directory, fatal, stops)
-        if tier == "strong":
-            strong_model = check_strong_start(cap, fatal)
         print(
-            f"tier={tier} reason={job.get('tier_reason', 'default')}"
-            + (f" model={strong_model}" if strong_model else ""),
+            f"tier={tier} reason={job.get('tier_reason', 'default')}",
             file=sys.stderr,
             flush=True,
         )
@@ -1094,9 +1029,6 @@ def worker(job_dir):
             attempt_id=job["attempt_id"],
             prior_trace_ids=prior["trace_ids"],
         )
-    except StrongRefused as error:
-        code = 1
-        result.update(status=error.status, detail=str(error))
     except BaseException as error:
         code = 1
         result.update(status="RUNNER_ERROR", detail=f"{type(error).__name__}: {error}")
@@ -1112,7 +1044,6 @@ def worker(job_dir):
         "exit_code": code,
         "tier": tier,
         "tier_reason": job.get("tier_reason", "default"),
-        "strong_model": strong_model,
         "budget_stop": bool(stops),
         "result": result,
         "budget": result.get("budget"),
@@ -1617,14 +1548,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                             last.get("attempt_id") == previous_job.get("attempt_id")
                             and last["exit_code"]
                         ):
-                            try:
-                                retry_count = queue_retry_count(previous_job, last)
-                            except SafetyStop as error:
-                                status.setdefault("skipped", {})[key] = str(error)
-                                if status.get("retry") == key:
-                                    status.pop("retry")
-                                write_json(status_path, status)
-                                print(f"PARK {key} {error}", flush=True)
+                            retry_count = queue_retry_count(previous_job, last)
+                            if retry_count > 1:
                                 continue
                 ledger.boundary()
                 held = ledger.claimed_elsewhere(key)
@@ -1747,10 +1672,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                         else 1
                     )
                     status["blocker"] = blocker
-                    try:
-                        queue_retry_count(job, summary)
-                    except SafetyStop as error:
-                        parked = str(error)
+                    if queue_retry_count(job, summary) > 1:
+                        parked = "automatic retry limit reached"
                         status.setdefault("skipped", {})[key] = parked
                         status.update(consecutive_failures=0, blocker=None)
                 else:

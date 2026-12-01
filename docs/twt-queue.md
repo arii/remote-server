@@ -32,8 +32,7 @@ example absolute paths with persistent paths in your deployment:
   "strong_after_failures": 2,
   "inter_issue_delay_seconds": 60,
   "environment": {
-    "TWT_BASE_URL": "http://127.0.0.1:8000/v1",
-    "CODER_STRONG_MODEL": "route:strong"
+    "TWT_BASE_URL": "http://127.0.0.1:8000/v1"
   }
 }
 ```
@@ -516,30 +515,13 @@ auditing and a learned router.
 Standalone check: `python3 -m backend.shared.task_router --issue-file
 <job-or-issue.json>` prints the decision JSON.
 
-Spend: strong attempts use the same per-issue cap (`NEBIUS_SPEND_CAP_USD` is set
-from the remaining issue budget) and the same `install_budget_guard`; there is
-no second cap. Before the pipeline starts, the worker reads recorded spend and
-refuses the attempt with `STRONG_BUDGET_INSUFFICIENT` if less than $0.05 is left.
-That attempt makes no model call, does not fall back to local, and does not
-count toward escalation.
-
-A strong attempt is budget-gated before any model call: with less than
-$0.05 left it is refused with `STRONG_BUDGET_INSUFFICIENT` and does not
-fall back. A missing `CODER_STRONG_MODEL` no longer fails the attempt;
-the route falls back to `route:strong` (no environment override path;
-issue #1798).
-
-Where to read the tier: the supervisor prints
-`START owner/repo#N tier=strong reason=label:model:strong`; the worker logs
-`tier=... reason=... model=...` to `run.log`, followed by the coder's
-`coder via twt:<model> (tier=strong)`; `job.json` has `model_tier` and
-`tier_reason`; `summary.json` has `tier`, `tier_reason`, `strong_model`; and
-`status.json` `attempts["owner/repo#N"]` lists tier, reason, status and exit code
-per attempt. Ledger rows carry no tier tag.
+Spec, plan, code and audit all use the TwT coding waterfall under the same
+per-issue spend cap. The gateway considers eligible free models before paid ones.
+Tier labels remain queue metadata, not model or provider pins.
 
 ## Coder call budget, splitting and resume
 
-The per-turn coder limits (`INITIAL_MODEL_LIMIT` 20, `REPAIR_MODEL_LIMIT` 12) are not raised. Instead the pipeline fits work to the budget and bounds recovery.
+Queued repairs feed failed checks and audit findings back to the coder in the same worktree. The queue spend cap still applies to each model call.
 
 **Size budget and split rule** (`deep-agent/pipeline.py`). A brief over `BRIEF_LINE_BUDGET` (60 non-blank lines) or `BRIEF_FILE_BUDGET` (4 distinct files, an unvalidated guess) is split deterministically (no model call) from its acceptance / done-when items into at most `SPLIT_MAX_PARTS` (3) sequential sub-briefs, each with its own acceptance list. Sub-briefs run in the same worktree. Each must be coder-verified and pass `pre_audit_check` before the next starts. One audit and one PR cover the whole diff, only when every sub-brief is done. An over-budget brief with fewer than 2 acceptance items ends as `BUDGET_UNSPLITTABLE` with no PR and no model call. Like exhaustion it posts a `Needs Okay` ledger row (`Needs Okay: BUDGET_UNSPLITTABLE, queue run <id>`): add explicit done-when items or split the issue by hand.
 
