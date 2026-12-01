@@ -109,7 +109,76 @@ RECURSION_LIMIT = int(
 )
 
 DEFAULT_TOOL_OUTPUT_LIMIT = 4000
-READ_FILE_LINES = 600
+READ_FILE_LINES = 200
+FULL_READ_LINES = 400
+EDIT_CONTEXT_LINES = 30
+
+
+def grep_lines(worktree, path, query):
+    target = active_checkout_path(worktree, path)
+    if not os.path.isfile(target):
+        raise ValueError(f"Not a file: {path}")
+    proc = subprocess.run(
+        [
+            "rg",
+            "--no-config",
+            "-n",
+            "--fixed-strings",
+            "--color=never",
+            "-m",
+            "20",
+            "-e",
+            query,
+            "--",
+            str(target),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    if proc.returncode not in (0, 1):
+        raise ValueError(proc.stderr.strip() or "rg failed")
+    return proc.stdout.splitlines()
+
+
+def symbol_hints(worktree, brief, targets):
+    symbols = list(dict.fromkeys(re.findall(r"`([A-Za-z_][A-Za-z_0-9]{2,})`", brief)))[
+        :8
+    ]
+    hints = []
+    for path, exists in targets.items():
+        if not exists:
+            continue
+        for symbol in symbols:
+            hits = grep_lines(worktree, path, symbol)
+            if hits:
+                hints.append(
+                    f"{path} — {symbol}:\n" + "\n".join(line[:240] for line in hits[:3])
+                )
+    return "\n".join(hints[:12])
+
+
+def build_grep_tool(worktree):
+    from langchain_core.tools import ToolException, tool
+
+    @tool
+    def grep(query: str, path: str) -> str:
+        """Find a literal symbol in a worktree-relative file; return up to 20 line-numbered hits."""
+        if not query or "\n" in query or "\r" in query:
+            raise ToolException("Provide one nonempty literal search term.")
+        try:
+            hits = grep_lines(worktree, path, query)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            raise ToolException(str(exc)) from exc
+        return (
+            "\n".join(line[:500] for line in hits)
+            if hits
+            else f"No matches for {query!r} in {path}."
+        )
+
+    grep.handle_tool_error = True
+    return grep
 
 
 def _truncate_tool_output(text: str, limit: int = DEFAULT_TOOL_OUTPUT_LIMIT) -> str:
@@ -155,6 +224,18 @@ class ReadCache:
                 if end == total_lines:
                     return None
         return end
+
+    def covers(self, path, version, start, end):
+        cached_version, windows = self._windows.get(path, (None, ()))
+        if cached_version != version:
+            return False
+        for offset, count, _ in sorted(windows):
+            if offset > start:
+                break
+            start = max(start, offset + count)
+            if start >= end:
+                return True
+        return False
 
     def get(self, path: str) -> str | None:
         return self._cache.get(path)
@@ -1594,6 +1675,7 @@ def worktree_file_middleware(
     if read_cache is None:
         read_cache = ReadCache()
     unchanged_reads = {}
+    searched = {}
     cache_lock = threading.Lock()
 
     def file_version(path):
@@ -1650,13 +1732,6 @@ def worktree_file_middleware(
                         status="error",
                     )
                 args[key] = os.path.normpath(relative)
-            # files_with_matches on a single file only echoes its path back.
-            if (
-                call["name"] == "grep"
-                and "output_mode" not in args
-                and os.path.isfile(os.path.join(worktree, args.get("path") or ""))
-            ):
-                args["output_mode"] = "content"
             name = call["name"]
             path = args.get("file_path") or args.get("path")
             if (
@@ -1670,16 +1745,65 @@ def worktree_file_middleware(
                     name=name,
                     status="error",
                 )
-            if path and name in EXISTING_FILE_EDITS | {"read_file"}:
+            if path and name in EXISTING_FILE_EDITS | {"read_file", "grep"}:
                 version = file_version(path)
                 if name == "read_file":
-                    args.setdefault("limit", READ_FILE_LINES)
-                elif version is not None:
+                    limit = args.get("limit")
+                    if limit is None or (
+                        type(limit) is int and limit > READ_FILE_LINES
+                    ):
+                        args["limit"] = READ_FILE_LINES
+                elif name in EXISTING_FILE_EDITS and version is not None:
+                    source = Path(active_checkout_path(worktree, path)).read_text(
+                        encoding="utf-8"
+                    )
+                    total = len(source.splitlines())
                     with cache_lock:
                         offset = read_cache.next_unread(path, version)
+                        if total > FULL_READ_LINES:
+                            if name == "replace_lines":
+                                start, end = (
+                                    args.get("start_line"),
+                                    args.get("end_line"),
+                                )
+                                if type(start) is not int or type(end) is not int:
+                                    start = end = total
+                                else:
+                                    start -= 1
+                            else:
+                                old = args.get("old_string")
+                                old = (
+                                    normalize_newlines(old)
+                                    if isinstance(old, str)
+                                    else ""
+                                )
+                                index = source.find(old)
+                                start = (
+                                    source.count("\n", 0, index)
+                                    if index >= 0
+                                    else total
+                                )
+                                end = start + max(1, len(old.splitlines()))
+                            offset = 0
+                            if (
+                                searched.get(path) == version
+                                and not args.get("replace_all")
+                                and read_cache.covers(
+                                    path,
+                                    version,
+                                    max(0, start - EDIT_CONTEXT_LINES),
+                                    min(total, end + EDIT_CONTEXT_LINES),
+                                )
+                            ):
+                                offset = None
                     if offset is not None:
                         return ToolMessage(
-                            content=f"Read all of {path} before editing; call read_file with offset={offset}.",
+                            content=(
+                                f"Grep {path}, then read the edit region with {EDIT_CONTEXT_LINES} "
+                                "lines of context on both sides."
+                                if total > FULL_READ_LINES
+                                else f"Read all of {path} before editing; call read_file with offset={offset}."
+                            ),
                             tool_call_id=call["id"],
                             name=name,
                             status="error",
@@ -1687,6 +1811,14 @@ def worktree_file_middleware(
             call = {**call, "args": args}
             request = request.override(tool_call=call)
         result = handler(request)
+        if (
+            call["name"] == "grep"
+            and path
+            and version is not None
+            and getattr(result, "status", None) == "success"
+        ):
+            with cache_lock:
+                searched[path] = version
 
         # Invalidate read cache on file mutations
         if is_file_mutation(call, result):
@@ -1696,6 +1828,7 @@ def worktree_file_middleware(
                 with cache_lock:
                     read_cache.invalidate(rel)
                     unchanged_reads.pop(rel, None)
+                    searched.pop(rel, None)
             if written_files is not None and target_file:
                 path = call["args"].get("file_path", target_file)
                 first_write = path not in written_files
@@ -1975,13 +2108,10 @@ def implementation_tool_middleware(written_files=None, first_edit=None):
     from langchain.agents.middleware import AgentMiddleware
     from langchain_core.messages import ToolMessage
 
-    unread = {path for path, exists in (first_edit or {}).items() if exists}
     lock = threading.Lock()
 
     def first_edit_tools():
-        if unread:
-            return {"read_file"}
-        return {"read_file"} | {
+        return {"read_file", "grep"} | {
             name
             for exists in first_edit.values()
             for name in (EXISTING_FILE_EDITS if exists else {"write_file"})
@@ -1997,7 +2127,14 @@ def implementation_tool_middleware(written_files=None, first_edit=None):
                         for tool in request.tools
                         if getattr(tool, "name", None) in names
                     ],
-                    tool_choice="required",
+                    tool_choice="auto"
+                    if any(
+                        message.type == "tool"
+                        and message.name == "grep"
+                        and message.status == "success"
+                        for message in request.messages
+                    )
+                    else "required",
                 )
         if request.tools and not any(
             message.type == "tool" and message.status == "success"
@@ -2016,27 +2153,20 @@ def implementation_tool_middleware(written_files=None, first_edit=None):
         def wrap_tool_call(self, request, handler):
             call = request.tool_call
             name = call["name"]
-            path = call["args"].get("file_path")
+            path = call["args"].get("file_path") or call["args"].get("path")
             if isinstance(path, str):
                 path = os.path.normpath(path)
             with lock:
                 if first_edit is not None and not written_files:
-                    permitted = (
-                        name == "read_file" and path in unread
-                        if unread
-                        else path in first_edit
-                        and (
-                            name in EXISTING_FILE_EDITS | {"read_file"}
-                            if first_edit[path]
-                            else name == "write_file"
-                        )
+                    permitted = path in first_edit and (
+                        name in EXISTING_FILE_EDITS | {"read_file", "grep"}
+                        if first_edit[path]
+                        else name == "write_file"
                     )
                     if not permitted:
                         action = (
-                            "Read each planned file with read_file: "
-                            + ", ".join(sorted(unread))
-                            if unread
-                            else "Make the first planned edit now with edit_file or "
+                            "Use grep or read_file on existing planned files, then "
+                            "make the first planned edit with edit_file or "
                             "replace_lines for existing files, or write_file for new files: "
                             + ", ".join(first_edit)
                         )
@@ -2045,11 +2175,7 @@ def implementation_tool_middleware(written_files=None, first_edit=None):
                             tool_call_id=call["id"],
                             status="error",
                         )
-            result = handler(request)
-            if name == "read_file" and getattr(result, "status", None) == "success":
-                with lock:
-                    unread.discard(path)
-            return result
+            return handler(request)
 
     return GroundImplementation()
 
@@ -2541,7 +2667,6 @@ def build_agent(
                 *(["edit_file"] if planning else []),
                 "delete",
                 "glob",
-                "grep",
             ],
         ),
     )
@@ -2585,6 +2710,7 @@ def build_agent(
         return create_agent(
             model=model,
             tools=[
+                build_grep_tool(worktree),
                 build_edit_tool(backend),
                 build_replace_lines_tool(backend, existing),
                 build_write_tool(backend),
@@ -2608,6 +2734,7 @@ def build_agent(
         ]
     else:
         default_tools = list(tools)
+    default_tools.append(build_grep_tool(worktree))
     if not planning:
         default_tools.append(
             build_edit_tool(backend, allow_replace_all=first_edit is None)
@@ -3210,8 +3337,9 @@ def run_coder(
         return _run_coder_attempt(
             worktree,
             f"{brief}\n\n{correction_context(worktree, error.coder_written_files, error.failures)}",
-            "Read each file in full with read_file before correcting it with "
-            "edit_file or replace_lines. Use the supplied failures. "
+            "Read small files (up to 400 lines) in full before editing. For "
+            "larger files, grep first and read the edit region with 30 lines "
+            "of context on each side. Use the supplied failures. "
             "Use worktree-relative paths and make only the changes needed. "
             "Do not commit, push, or open a PR. "
             "Verification runs automatically after the turn. If you cannot safely "
@@ -3439,7 +3567,12 @@ def _run_coder_attempt(
         )
 
     try:
-        if first_edit is not None and not prior_files and not repair:
+        if (
+            first_edit is not None
+            and not prior_files
+            and not repair
+            and not thread_floor
+        ):
             if not first_edit:
                 raise CoderBudgetExceeded(
                     "BLOCKED: the approved plan names no usable implementation files"
@@ -3449,9 +3582,11 @@ def _run_coder_attempt(
                 for path, exists in first_edit.items()
             )
             brief = (
-                "First edit: read each existing file below IN FULL first. "
-                "Follow each next offset until you reach the end. "
-                "Only then apply one change with edit_file (one exact "
+                "First edit: for files up to 400 lines, read the whole file in pages. "
+                "For larger files, grep for the target symbol first and read the region "
+                "you will edit with 30 lines on each side. If grep shows the requested "
+                "target is already absent, report that evidence in BLOCKED; do not make "
+                "an unrelated edit. Apply one change with edit_file (one exact "
                 "old_string/new_string replacement), replace_lines (whole "
                 "lines, 1-based inclusive) or write_file (new file). A "
                 "correct first edit beats a fast one: re-read any region "
@@ -3460,6 +3595,9 @@ def _run_coder_attempt(
                 "edit. If you cannot safely edit, report "
                 "the blocker.\n" + targets + "\n\n" + brief
             )
+            hints = symbol_hints(worktree, brief, first_edit)
+            if hints:
+                brief += "\n\nSymbol locations (use grep to confirm):\n" + hints
         saver, _persistent, holder = deep_chat.open_checkpointer(CODER_DB)
         agent = build_agent(
             worktree,
@@ -3497,11 +3635,8 @@ def _run_coder_attempt(
             result = run_bounded(
                 lambda: _invoke([HumanMessage(content=message)]), remaining
             )
-            if verify_stalls:
-                contract = terminal_contract(extract_reply(result))
-                declared_blocked = (
-                    contract is not None and contract.group(1) == "BLOCKED"
-                )
+            contract = terminal_contract(extract_reply(result))
+            declared_blocked = contract is not None and contract.group(1) == "BLOCKED"
             return result
 
         def latest_failed_check():
@@ -3679,7 +3814,7 @@ def implementation_failure(reply, written_files, verified=False):
         if not (verified and written_files):
             reasons.append("missing terminal DONE #<issue> or BLOCKED #<issue> line")
     elif contract.group(1) == "BLOCKED":
-        reasons.append("coder reported " + contract.group(0))
+        return "coder reported " + reply.strip()
     if not verified:
         reasons.append("planned edits or targeted verification incomplete")
     if not written_files:

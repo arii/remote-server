@@ -408,6 +408,72 @@ class TestRouting(AgentControlTestCase):
 
 @unittest.skipUnless(HAS_AGENT_DEPS, "needs deep-agent venv (langgraph)")
 class TestEvals(AgentControlTestCase):
+    def test_large_file_edit_requires_grep_and_local_read(self):
+        import coder
+        from langchain_core.messages import ToolMessage
+        from langgraph.prebuilt.tool_node import ToolCallRequest
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "large.txt")
+            path.write_text("\n".join(f"line {i + 1}" for i in range(2215)))
+            tracker = set()
+            middleware = coder.worktree_file_middleware(directory, tracker)
+            grep = coder.build_grep_tool(directory)
+
+            def invoke(name, **args):
+                request = ToolCallRequest(
+                    tool_call={"name": name, "args": args, "id": name},
+                    tool=None,
+                    state={},
+                    runtime=None,
+                )
+
+                def execute(request):
+                    call = request.tool_call
+                    args = call["args"]
+                    if name == "read_file":
+                        self.assertEqual(args["limit"], 200)
+                        content = "@@ lines 971-1170 of 2215 @@\n" + "\n".join(
+                            path.read_text().splitlines()[970:1170]
+                        )
+                    elif name == "grep":
+                        content = grep.invoke(args)
+                    else:
+                        content = "Replaced lines 1001–1001 in large.txt."
+                    return ToolMessage(content=content, name=name, tool_call_id=name)
+
+                return middleware.wrap_tool_call(request, execute)
+
+            edit = {"file_path": path.name, "start_line": 1001, "end_line": 1001}
+            self.assertEqual(invoke("replace_lines", **edit).status, "error")
+            self.assertIn(
+                "1001:line 1001",
+                invoke("grep", path=path.name, query="line 1001").content,
+            )
+            self.assertEqual(invoke("replace_lines", **edit).status, "error")
+            invoke("read_file", file_path=path.name, offset=970, limit=500)
+            self.assertEqual(invoke("replace_lines", **edit).status, "success")
+            self.assertIn(
+                "No matches", grep.invoke({"query": "EVAL_LEDGER", "path": path.name})
+            )
+
+    def test_pipeline_history_preserves_current_read_contents(self):
+        from backend.shared import model_router
+        from langchain_core.messages import AIMessage, ToolMessage
+
+        ai = AIMessage(
+            content="", tool_calls=[{"name": "read_file", "args": {}, "id": "read"}]
+        )
+        read = ToolMessage(
+            name="read_file",
+            tool_call_id="read",
+            content="@@ lines 1-100 of 100 @@\n" + "x" * 7000,
+        )
+        with mock.patch.object(model_router, "PIPELINE_HISTORY_CHARS", 9000):
+            self.assertEqual(
+                model_router.bounded_history([ai, read, ai, read]), [ai, read]
+            )
+
     def test_all_evals_pass(self):
         import eval_pipeline
 
