@@ -686,7 +686,9 @@ class Pipeline:
             if contract is None or contract.group(0) != f"DONE #{self.issue_id}":
                 return BLOCKED, reply or "coder returned no completion"
             lines = reply.rstrip().splitlines()
-            claim = lines[-2].strip() if len(lines) > 1 else ""
+            claim = next(
+                (line.strip() for line in reversed(lines[:-1]) if line.strip()), ""
+            )
             if claim.startswith("already_resolved"):
                 detail = self._resolution(claim, audit)
                 if not detail:
