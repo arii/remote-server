@@ -524,7 +524,62 @@ def skip_reason(issue):
     return issue.get("skip_reason")
 
 
-def retry_input(config, issue):
+def retry_environment(config):
+    probe = """
+import importlib.metadata as metadata
+import json
+import shutil
+import subprocess
+
+try:
+    td = metadata.distribution("boomtick-cli")
+except metadata.PackageNotFoundError:
+    pin = None
+else:
+    origin = json.loads(td.read_text("direct_url.json") or "{}")
+    pin = origin.get("vcs_info", {}).get("commit_id") or td.version
+rg = shutil.which("rg")
+print(json.dumps({
+    "td_pin": pin,
+    "rg_version": subprocess.check_output([rg, "--version"], text=True).splitlines()[0]
+    if rg else None,
+}))
+"""
+    fingerprint = json.loads(
+        subprocess.check_output(
+            config.get("runtime_command", [])
+            + [config["worker_python"], "-P", "-c", probe],
+            text=True,
+            timeout=30,
+        )
+    )
+    for key, name in (
+        ("worker_image", config.get("worker_container")),
+        ("twt_image", config.get("twt_container")),
+    ):
+        if name:
+            image, revision = json.loads(
+                subprocess.check_output(
+                    [
+                        "docker",
+                        "inspect",
+                        "--type",
+                        "container",
+                        "--format",
+                        '[{{json .Image}},{{json (index .Config.Labels "org.opencontainers.image.revision")}}]',
+                        name,
+                    ],
+                    text=True,
+                    timeout=30,
+                )
+            )
+            fingerprint[key] = image
+            if key == "twt_image":
+                fingerprint["twt_revision"] = revision or None
+    return fingerprint
+
+
+def retry_input(config, issue, *, environment=None):
     checkout = config["repo_paths"][issue["repo"]]
     git = ["git", "-C", checkout]
     branch = f"refs/heads/agent/issue-{issue['number']}"
@@ -535,7 +590,13 @@ def retry_input(config, issue):
         head = subprocess.check_output(
             git + ["rev-parse", "HEAD"], text=True, timeout=30
         ).strip()
-    return {"body_hash": issue_body_hash(issue), "head": head}
+    return {
+        "body_hash": issue_body_hash(issue),
+        "head": head,
+        "environment": retry_environment(config)
+        if environment is None
+        else environment,
+    }
 
 
 def issue_body_hash(issue):
@@ -555,7 +616,9 @@ def queue_retry_count(directory, job, summary, inputs):
             if checkpoint.exists()
             else inputs["head"],
         }
-    if previous != inputs:
+    if any(previous[key] != inputs[key] for key in ("body_hash", "head")) or (
+        "environment" in previous and previous["environment"] != inputs["environment"]
+    ):
         return 0
     attempts = job.get("transient_retries", 0)
     if result.get("status") == "PAUSED_BY_USER" or reason == (
@@ -564,7 +627,12 @@ def queue_retry_count(directory, job, summary, inputs):
         return attempts
     if transient_queue_failure(result) and attempts < 1:
         return attempts + 1
-    raise SafetyStop(f"retry refused on unchanged issue body and HEAD: {reason}")
+    scope = (
+        "unchanged issue body, HEAD and environment"
+        if "environment" in previous
+        else "unchanged issue body and HEAD (no saved environment)"
+    )
+    raise SafetyStop(f"retry refused on {scope}: {reason}")
 
 
 def transient_queue_failure(result):
@@ -1789,7 +1857,9 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                 )
                 parked = None
                 if summary["exit_code"]:
-                    job["retry_input"] = retry_input(config, job["issue"])
+                    job["retry_input"] = retry_input(
+                        config, job["issue"], environment=inputs["environment"]
+                    )
                     write_json(directory / "job.json", job)
                     blocker = {
                         key: summary["result"].get(key) for key in ("status", "detail")

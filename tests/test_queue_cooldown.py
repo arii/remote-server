@@ -73,6 +73,75 @@ class DefaultQueueModel(model_router._BoundedHistory, DefaultGatewayModel):
 
 
 class QueueRetryPolicyTest(unittest.TestCase):
+    def test_retry_environment_probes_worker_and_running_container_images(self):
+        config = {
+            "runtime_command": ["docker", "exec", "-i", "worker"],
+            "worker_python": "/venv/bin/python",
+            "worker_container": "worker",
+            "twt_container": "gateway",
+        }
+        with mock.patch.object(
+            queue_runner.subprocess,
+            "check_output",
+            side_effect=[
+                '{"td_pin":"td-sha","rg_version":"ripgrep 13.0.0"}',
+                '["sha256:worker", ""]',
+                '["sha256:gateway", "twt-sha"]',
+            ],
+        ) as command:
+            self.assertEqual(
+                queue_runner.retry_environment(config),
+                {
+                    "td_pin": "td-sha",
+                    "rg_version": "ripgrep 13.0.0",
+                    "worker_image": "sha256:worker",
+                    "twt_image": "sha256:gateway",
+                    "twt_revision": "twt-sha",
+                },
+            )
+        worker, image, gateway = [call.args[0] for call in command.call_args_list]
+        self.assertEqual(worker[:5], [*config["runtime_command"], "/venv/bin/python"])
+        self.assertEqual((image[-1], gateway[-1]), ("worker", "gateway"))
+
+    def test_environment_change_allows_one_fresh_attempt(self):
+        environment = {
+            "worker_image": "old-worker",
+            "td_pin": "old-td",
+            "twt_image": "old-gateway",
+            "twt_revision": "old-twt",
+            "rg_version": None,
+        }
+        inputs = {"body_hash": "original", "head": "abc", "environment": environment}
+        job = {"retry_input": inputs}
+        cause = "No such file or directory: 'rg'"
+        summary = {"result": {"status": "BLOCKED_DETERMINISTIC", "detail": cause}}
+        with tempfile.TemporaryDirectory() as directory:
+            for key in environment:
+                with self.subTest(key=key):
+                    changed = {
+                        **inputs,
+                        "environment": {**environment, key: "new"},
+                    }
+                    self.assertEqual(
+                        queue_runner.queue_retry_count(
+                            Path(directory), job, summary, changed
+                        ),
+                        0,
+                    )
+                    with self.assertRaisesRegex(queue_runner.SafetyStop, cause):
+                        queue_runner.queue_retry_count(
+                            Path(directory), {"retry_input": changed}, summary, changed
+                        )
+            with self.assertRaisesRegex(
+                queue_runner.SafetyStop, "no saved environment"
+            ):
+                queue_runner.queue_retry_count(
+                    Path(directory),
+                    {"retry_input": {"body_hash": "original", "head": "abc"}},
+                    summary,
+                    inputs,
+                )
+
     def test_unchanged_terminal_failure_is_parked(self):
         inputs = {"body_hash": "original", "head": "abc"}
         job = {"retry_input": inputs}
