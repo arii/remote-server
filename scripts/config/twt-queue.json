@@ -1,5 +1,5 @@
 {
-  "_comment": "Host queue configuration for S5 twt-queue service. Secret-free.",
+  "_comment": "S5 container queue configuration. Secret-free.",
   "issues_file": "/srv/remote-server/scripts/config/twt-queue-issues.json",
   "state_dir": "/srv/repos/.twt-queue",
   "runtime_state_dir": "/srv/repos/.twt-queue",
@@ -31,5 +31,5 @@
     "TWT_UDS": "/run/twt/gateway.sock",
     "CODER_STRONG_MODEL": "route:strong"
   },
-  "ledger_stamp_heartbeat": "/root/twt/queue/ledger-stamp.heartbeat"
+  "ledger_stamp_heartbeat": "/var/lib/ledger-stamp/ledger-stamp.heartbeat"
 }

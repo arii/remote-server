@@ -20,7 +20,7 @@ Env contract:
   S5_LOCAL_ONLY=1 (Ollama only; reject cloud models and remote overrides),
   OLLAMA_NUM_CTX (optional Ollama context window; server default when unset),
   TWT_BASE_URL (default http://127.0.0.1:8000/v1); local calls use
-  the sibling /local native-Ollama endpoint of twt_service.py,
+  the TwT gateway's sibling /local native-Ollama endpoint,
   NEBIUS_MODEL (default zai-org/GLM-5.3-Flash),
   NEBIUS_BASE_URL (default https://api.tokenfactory.nebius.com/v1),
   NEBIUS_API_KEY (required for the nebius path),
