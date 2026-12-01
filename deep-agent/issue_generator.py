@@ -28,7 +28,7 @@ from threading import Lock
 import skills_registry
 import literal_checks
 from coder import DEFAULT_TOOL_OUTPUT_LIMIT, _truncate_tool_output, plan_path_hints
-from backend.shared.s5tools import active_checkout_path, verification_guidance
+from backend.shared.s5tools import active_checkout_path
 
 REQUIRED_SECTIONS = (
     "Problem Statement",
@@ -692,8 +692,8 @@ class IssueGeneratorGraph:
             "as its path and describe it as new, not as "
             "evidence of current behavior. If the evidence does not show "
             "the implementation, say so and ask any blocking questions "
-            "in a trailing bulleted list.\n\n"
-            f"{verification_guidance()}\n\n"
+            "in a trailing bulleted list. Use existing integration checks; "
+            "do not invent verification commands or plan new unit tests.\n\n"
             f"Task: {brief}\n\n"
             "Relevant tracked paths in the active checkout:\n"
             f"{tracked_paths or '(no matching tracked files)'}\n\n"

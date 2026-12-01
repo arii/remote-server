@@ -424,10 +424,14 @@ def marked_plan_files(plan):
     return files_named(*re.findall(r"\[files:\s*([^\]]+)\]", plan, re.I))
 
 
-def plan_path_hints(worktree, brief):
+def plan_path_hints(worktree, brief, *, scope=None):
     """Show paths that actually exist, without sending a repository-wide listing."""
     subject = brief.split("### Grounded Code Context (RAG):", 1)[0]
     terms = set(re.findall(r"[a-z]{4,}", subject.lower()))
+    if scope is not None:
+        scope = {(os.path.dirname(path), os.path.splitext(path)[1]) for path in scope}
+        if not scope:
+            return ""
     listing = subprocess.run(
         ["git", "-C", worktree, "ls-files", "-z"],
         capture_output=True,
@@ -438,6 +442,11 @@ def plan_path_hints(worktree, brief):
         return ""
     matches = []
     for path in listing.stdout.split("\0"):
+        if (
+            scope is not None
+            and (os.path.dirname(path), os.path.splitext(path)[1]) not in scope
+        ):
+            continue
         words = set(re.findall(r"[a-z]{4,}", path.lower()))
         score = len(words & terms)
         if score:
@@ -515,17 +524,25 @@ def _default_plan_fn(brief, worktree_root, context):
         else None
     )
     model, spec = build_model(model_override=model_override)
+    request = {"reasoning_effort": "low"} if spec.get("provider") == "twt" else {}
     skills = (context.get("skills") or "").strip()
     skills_block = "\n\n---\n\nSkills:\n" + skills if skills else ""
     path_hints = (
-        plan_path_hints(worktree_root, brief) if context.get("first_edit_plan") else ""
+        plan_path_hints(
+            worktree_root,
+            brief,
+            scope=context.get("allowed_files")
+            or files_named(brief.split("### Grounded Code Context (RAG):", 1)[0]),
+        )
+        if context.get("first_edit_plan")
+        else ""
     )
     paths_block = (
         "\n\nName concrete repo-relative implementation files, not symbols or the "
         "already-written spec. Use real paths from context; only name a missing "
         "file if you intend to create it in an existing directory."
         f"\n\nRelevant tracked paths:\n{path_hints}"
-        if context.get("first_edit_plan")
+        if path_hints
         else ""
     )
     prompt = (
@@ -534,8 +551,8 @@ def _default_plan_fn(brief, worktree_root, context):
         "naming edit targets like [files: path1, path2]. "
         "Put files used only for verification in [verify_only: path1, path2], "
         "not in [files: ...]. Stay within Allowed Files for edits. "
+        "Use existing verification coverage; do not plan new unit tests. "
         "Keep it to the brief; no questions."
-        f"\n\n{verification_guidance(context.get('repo') or None)}"
         f"{skills_block}"
         f"{paths_block}"
         f"\n\nBrief:\n{brief}\n\nErrors so far:\n{context.get('errors', [])}"
@@ -556,7 +573,7 @@ def _default_plan_fn(brief, worktree_root, context):
         recorder.run_start("coder.py", thread, spec["model"])
         recorder.model_request(1)
     try:
-        reply = model.invoke(prompt)
+        reply = model.invoke(prompt, **request)
     except Exception as exc:
         error = exc
         raise
@@ -3165,6 +3182,7 @@ def _run_coder_attempt(
 
     started = time.time()
     deadline = time.monotonic() + timeout if deadline is None else deadline
+    system = f"{system}\n\n{verification_guidance(repo)}"
     override = model_override or tier_model(model_tier, brief=brief, catalog=catalog)
     model, spec = build_model(override)
     recorder = observe.TraceRecorder(observe.default_trace_path("coder", thread))
