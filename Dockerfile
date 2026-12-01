@@ -28,7 +28,7 @@ RUN mkdir -p /tscheck && cp -rL /build/frontend/node_modules/typescript/lib /tsc
 
 # ---- Runtime ----
 FROM python:3.11-slim
-ARG BOOMTICK_CLI_REF=90a5d3a4bd5e70519b834ee1d429e9a278abe1aa
+ARG BOOMTICK_CLI_REF=3f7dfe961e258901f561c217c6bbcb0899dbb365
 ARG DOCKER_VERSION=27.4.1
 ARG COMPOSE_VERSION=v2.32.4
 ARG NODE_VERSION=24.16.0

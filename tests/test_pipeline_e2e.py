@@ -52,7 +52,9 @@ class ScriptedPipeline(pipeline_mod.Pipeline):
     def stage_spec(self):
         return True, {}, "scripted spec"
 
-    def stage_code(self, brief, worktree_root=None, repair_notes=""):
+    def stage_code(
+        self, brief, worktree_root=None, repair_notes="", *, parent_files=None
+    ):
         self.calls.append((worktree_root, bool(repair_notes)))
         if getattr(self, "scripted_checks", None) is not None:
             self.verification_evidence = list(self.scripted_checks)
@@ -200,7 +202,18 @@ class TestRouting(AgentControlTestCase):
 
             def git(cwd, *args):
                 subprocess.run(
-                    ["git", "-C", str(cwd), *args], check=True, capture_output=True
+                    [
+                        "git",
+                        "-c",
+                        "user.name=Test",
+                        "-c",
+                        "user.email=test@example.invalid",
+                        "-C",
+                        str(cwd),
+                        *args,
+                    ],
+                    check=True,
+                    capture_output=True,
                 )
 
             repo.mkdir()
@@ -218,6 +231,10 @@ class TestRouting(AgentControlTestCase):
                 "initial",
             )
             git(repo, "worktree", "add", "-b", "agent/issue-1814", str(worktree))
+            (worktree / "target.py").write_text("ISSUE = True\n")
+            git(worktree, "add", "target.py")
+            git(worktree, "commit", "-m", "issue implementation")
+            git(worktree, "branch", "published-issue")
             kwargs = dict(
                 repo=str(repo),
                 issue_id=1814,
@@ -225,11 +242,24 @@ class TestRouting(AgentControlTestCase):
                 keep_worktree=True,
             )
             with (
-                mock.patch.dict(os.environ, {"DEEP_AGENT_STATE_DIR": str(state)}),
+                mock.patch.dict(
+                    os.environ,
+                    {
+                        "DEEP_AGENT_STATE_DIR": str(state),
+                        "GIT_AUTHOR_NAME": "Test",
+                        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+                        "GIT_COMMITTER_NAME": "Test",
+                        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+                    },
+                ),
                 mock.patch.object(ScriptedPipeline, "_save_budget"),
             ):
                 original = ScriptedPipeline([], **kwargs)
                 original._save_checkpoint(stage="spec", spec="validated spec")
+                (repo / "upstream.py").write_text("UPSTREAM = True\n")
+                git(repo, "add", "upstream.py")
+                git(repo, "commit", "-m", "upstream")
+                git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
                 artifact = worktree / original.spec_path
                 artifact.parent.mkdir(parents=True)
                 artifact.write_text("first sub-brief")
@@ -238,6 +268,41 @@ class TestRouting(AgentControlTestCase):
                 result = retry._run(0)
                 self.assertEqual(result["status"], pipeline_mod.APPROVED)
                 self.assertEqual(retry.calls, [(str(worktree), False)])
+                git(worktree, "merge-base", "--is-ancestor", "origin/main", "HEAD")
+                git(worktree, "merge-base", "--is-ancestor", "published-issue", "HEAD")
+                self.assertTrue((worktree / "upstream.py").is_file())
+                self.assertEqual(artifact.read_text(), "first sub-brief")
+                baseline = subprocess.check_output(
+                    ["git", "-C", str(worktree), "rev-parse", "HEAD"], text=True
+                ).strip()
+                later_file = worktree / "later.py"
+                later_file.write_text("LATER = True\n")
+                parent = {"target.py", "later.py"}
+                args = (
+                    str(worktree),
+                    baseline,
+                    parent,
+                    ["later.py"],
+                    original.spec_path,
+                )
+                self.assertEqual(
+                    pipeline_mod.subbrief_scope(*args),
+                    {"passed": True, "modified_files": ["later.py"], "violations": []},
+                )
+                self.assertEqual(
+                    pipeline_mod.subbrief_scope(*args[:2], {"later.py"}, *args[3:])[
+                        "violations"
+                    ],
+                    ["target.py"],
+                )
+                (worktree / "target.py").write_text("ISSUE = False\n")
+                git(worktree, "add", "target.py")
+                (worktree / "target.py").write_text("ISSUE = True\n")
+                self.assertEqual(
+                    pipeline_mod.subbrief_scope(*args)["violations"], ["target.py"]
+                )
+                git(worktree, "add", "target.py")
+                later_file.unlink()
                 self.assertEqual(
                     result["events"][:2],
                     [
@@ -246,10 +311,60 @@ class TestRouting(AgentControlTestCase):
                     ],
                 )
 
+                unchanged = ScriptedPipeline([], **kwargs)
+                unchanged._load_checkpoint()
+                self.assertEqual(unchanged.checkpoint["spec"], "validated spec")
                 (worktree / "target.py").write_text("OLD = False\n")
                 changed = ScriptedPipeline([], **kwargs)
                 changed._load_checkpoint()
                 self.assertFalse(changed.checkpoint)
+
+                import coder
+
+                git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+                git(worktree, "add", "target.py")
+                git(
+                    worktree,
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "-m",
+                    "implementation",
+                )
+                (worktree / "uncommitted.py").write_text("PASS = True\n")
+                original._save_checkpoint(stage="spec", spec="validated spec")
+                resumed = pipeline_mod.Pipeline(
+                    **kwargs,
+                    intent="test intent",
+                    plan_fn=lambda *_: {
+                        "plan": "1. Verify implementation [files: target.py, uncommitted.py]"
+                    },
+                )
+                resumed._load_checkpoint()
+                brief = "## Allowed Files\n- `target.py`\n- `uncommitted.py`"
+                graph = resumed.make_coder(brief, str(worktree))
+                plan = graph.plan_fn(brief, str(worktree), {})["plan"]
+                with (
+                    mock.patch.object(
+                        coder,
+                        "run_coder",
+                        return_value=(
+                            "DONE #1814",
+                            {},
+                            [],
+                            0,
+                            "twt:route:strong",
+                            None,
+                            True,
+                            0,
+                        ),
+                    ) as run,
+                    mock.patch.object(ledger, "record"),
+                ):
+                    graph.implement_fn(brief, plan, str(worktree), [])
+                self.assertEqual(run.call_args.kwargs["prior_files"], {"target.py"})
 
     def test_history_records_final_outcomes_and_verification_for_each_run(self):
         for status, submit_url, test_status in (
@@ -550,6 +665,15 @@ class TestCliCommands(unittest.TestCase):
 
 
 class TestSubmitArgv(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(
+            mock.patch.object(
+                pipeline_mod,
+                "prepare_worktree_for_submit",
+                return_value=pipeline_mod.PrepareResult(True),
+            )
+        )
+
     def test_failed_json_submit_keeps_findings_and_process_diagnostics(self):
         import json
 
@@ -758,6 +882,7 @@ class TestClaimAndReceiptGates(unittest.TestCase):
         )
         pipe.scripted_checks = [{"command": "pytest", "passed": True}]
         with (
+            mock.patch.dict(os.environ, {"NEBIUS_SPEND_CAP_USD": "5.0"}),
             mock.patch.object(
                 pipe,
                 "stage_submit",
@@ -769,12 +894,12 @@ class TestClaimAndReceiptGates(unittest.TestCase):
             ),
             mock.patch(
                 "backend.shared.runs.total_metered_spend",
-                return_value={"spent": 1.50, "unknown": 0},
+                return_value={"spent": 5.01, "unknown": 0},
             ),
         ):
             result = pipe.run()
         self.assertEqual(result["status"], pipeline_mod.BLOCKED)
-        self.assertIn("reconciled TwT cost receipt within $1.00 cap", result["detail"])
+        self.assertIn("reconciled TwT cost receipt within $5.00 cap", result["detail"])
 
     def test_receipt_gate_blocks_when_canonical_ledger_entry_missing(self):
         pipe = ScriptedPipeline(
@@ -806,6 +931,7 @@ class TestClaimAndReceiptGates(unittest.TestCase):
         )
         pipe.scripted_checks = [{"command": "pytest", "passed": True}]
         with (
+            mock.patch.dict(os.environ, {"NEBIUS_SPEND_CAP_USD": "5.0"}),
             mock.patch.object(
                 pipe,
                 "stage_submit",
@@ -817,7 +943,7 @@ class TestClaimAndReceiptGates(unittest.TestCase):
             ),
             mock.patch(
                 "backend.shared.runs.total_metered_spend",
-                return_value={"spent": 0.05, "unknown": 0},
+                return_value={"spent": 1.50, "unknown": 0},
             ),
         ):
             result = pipe.run()

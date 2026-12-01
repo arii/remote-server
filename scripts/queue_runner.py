@@ -553,6 +553,12 @@ print(json.dumps({
             timeout=30,
         )
     )
+    fingerprint["pipeline_revision"] = subprocess.check_output(
+        config.get("runtime_command", [])
+        + ["git", "-C", config["pipeline_checkout"], "rev-parse", "HEAD"],
+        text=True,
+        timeout=30,
+    ).strip()
     for key, name in (
         ("worker_image", config.get("worker_container")),
         ("twt_image", config.get("twt_container")),
@@ -603,21 +609,13 @@ def issue_body_hash(issue):
     return hashlib.sha256((issue.get("body") or "").encode()).hexdigest()
 
 
-def queue_retry_count(directory, job, summary, inputs):
+def queue_retry_count(job, summary, inputs):
     """Return the next retry count or raise with the saved terminal cause."""
     result = summary["result"]
     reason = str(result.get("detail") or result.get("status") or "unknown failure")
-    previous = job.get("retry_input")
-    if previous is None:
-        checkpoint = directory / "state" / "pipeline-checkpoint.json"
-        previous = {
-            "body_hash": issue_body_hash(job["issue"]),
-            "head": read_json(checkpoint)["inputs"]["head"]
-            if checkpoint.exists()
-            else inputs["head"],
-        }
-    if any(previous[key] != inputs[key] for key in ("body_hash", "head")) or (
-        "environment" in previous and previous["environment"] != inputs["environment"]
+    previous = job.get("retry_input") or {}
+    if any(
+        previous.get(key) != inputs[key] for key in ("body_hash", "head", "environment")
     ):
         return 0
     attempts = job.get("transient_retries", 0)
@@ -627,12 +625,9 @@ def queue_retry_count(directory, job, summary, inputs):
         return attempts
     if transient_queue_failure(result) and attempts < 1:
         return attempts + 1
-    scope = (
-        "unchanged issue body, HEAD and environment"
-        if "environment" in previous
-        else "unchanged issue body and HEAD (no saved environment)"
+    raise SafetyStop(
+        f"retry refused on unchanged issue body, HEAD and environment: {reason}"
     )
-    raise SafetyStop(f"retry refused on {scope}: {reason}")
 
 
 def transient_queue_failure(result):
@@ -1405,7 +1400,6 @@ def retry_issue(config_path, key):
             )
         )
         queue_retry_count(
-            directory,
             job,
             summary,
             retry_input(config, {**issue, "body": fresh.get("body")}),
@@ -1733,7 +1727,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                         ):
                             try:
                                 retry_count = queue_retry_count(
-                                    directory, previous_job, last, inputs
+                                    previous_job, last, inputs
                                 )
                             except SafetyStop as error:
                                 status.setdefault("skipped", {})[key] = str(error)
@@ -1869,7 +1863,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                     )
                     status["blocker"] = blocker
                     try:
-                        queue_retry_count(directory, job, summary, job["retry_input"])
+                        queue_retry_count(job, summary, job["retry_input"])
                     except SafetyStop as error:
                         parked = str(error)
                         status.setdefault("skipped", {})[key] = parked

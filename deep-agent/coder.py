@@ -3024,6 +3024,7 @@ def run_coder(
     stage="code",
     cli_verify_fn=None,
     verify_stalls=False,
+    prior_files=(),
 ):
     """Run one coding turn and surface terminal failures without another model turn."""
     from backend.shared import model_router
@@ -3040,6 +3041,7 @@ def run_coder(
         meter=meter,
         first_edit=first_edit,
         verify_only=verify_only,
+        prior_files=prior_files,
     )
     issue_ref = re.search(r"#\d+\b", issue or brief)
     if issue_ref:
@@ -3268,6 +3270,14 @@ def _run_coder_attempt(
         )
 
     try:
+        if prior_files:
+            brief = (
+                "This worktree already has committed changes to these planned files: "
+                + ", ".join(sorted(prior_files))
+                + ". Inspect and verify them against the brief. Edit only what still "
+                "needs changing; if the existing changes satisfy the brief, run the "
+                "targeted checks and report DONE without rewriting them.\n\n" + brief
+            )
         if (
             first_edit is not None
             and not prior_files
@@ -3471,17 +3481,22 @@ def _run_coder_attempt(
         raise
 
 
-def existing_implementation_files(worktree, allowed_files):
+def existing_implementation_files(worktree, allowed_files, *, committed=False):
     allowed = set()
     for path in allowed_files:
         key = os.path.normpath(worktree_file_key(worktree, path))
         assert_inside(worktree, key)
         allowed.add(key)
     changed = set()
-    for args in (
-        ["diff", "--name-only", "--no-renames", "-z", "HEAD", "--"],
-        ["ls-files", "--others", "--exclude-standard", "-z"],
-    ):
+    commands = (
+        (["diff", "--name-only", "--no-renames", "-z", "origin/main...HEAD", "--"],)
+        if committed
+        else (
+            ["diff", "--name-only", "--no-renames", "-z", "HEAD", "--"],
+            ["ls-files", "--others", "--exclude-standard", "-z"],
+        )
+    )
+    for args in commands:
         try:
             output = subprocess.run(
                 ["git", "-C", worktree, *args],
@@ -4099,6 +4114,7 @@ class InitCoderGraph:
         max_fix_loops=3,
         max_replans=1,
         thread_id=None,
+        scope_check=None,
     ):
         from backend.shared import s5tools  # noqa: E402  (stdlib-only module)
 
@@ -4119,6 +4135,7 @@ class InitCoderGraph:
         self.max_replans = max_replans
         self.thread_id = thread_id or f"coder-{issue_id}-{int(time.time())}"
         self.last_model_spec = {}
+        self.scope_check = scope_check
 
     @staticmethod
     def _default_td_runner(args, cwd):
@@ -4157,15 +4174,18 @@ class InitCoderGraph:
         import tempfile
 
         errors = []
-        spec_text = gate_spec_markdown(self.brief, allowed_files)
-        handle = tempfile.NamedTemporaryFile(
-            mode="w", suffix=".md", delete=False, encoding="utf-8"
-        )
         commands_out = []
-        try:
-            handle.write(spec_text)
-            handle.close()
+        if self.scope_check is not None:
+            scope = self.scope_check(worktree_root, allowed_files)
+            errors.extend(f"scope violation: {path}" for path in scope["violations"])
+        else:
+            spec_text = gate_spec_markdown(self.brief, allowed_files)
+            handle = tempfile.NamedTemporaryFile(
+                mode="w", suffix=".md", delete=False, encoding="utf-8"
+            )
             try:
+                handle.write(spec_text)
+                handle.close()
                 code, out = self.td_runner(
                     [
                         "verify-scope",
@@ -4184,6 +4204,9 @@ class InitCoderGraph:
                     "commands": [],
                     "errors": [f"verify-scope failed: {exc}"],
                 }
+            finally:
+                handle.close()
+                os.unlink(handle.name)
             try:
                 scope = json.loads(out) if out else {}
             except ValueError:
@@ -4193,49 +4216,43 @@ class InitCoderGraph:
                     errors.append(f"scope violation: {violation}")
                 if not errors:
                     errors.append(f"verify-scope exited {code}")
-            try:
-                code, out = self.td_runner(
-                    ["audit-code", "--worktree", worktree_root], worktree_root
+        try:
+            code, out = self.td_runner(
+                ["audit-code", "--worktree", worktree_root], worktree_root
+            )
+        except Exception as exc:
+            return {
+                "passed": False,
+                "scope": scope,
+                "audit": {},
+                "commands": [],
+                "errors": errors + [f"audit-code failed: {exc}"],
+            }
+        try:
+            audit = json.loads(out) if out else {}
+        except ValueError:
+            audit = {}
+        if code != 0 or not audit.get("passed", False):
+            for item in audit.get("ast_violations", []):
+                errors.append(
+                    f"audit: {item.get('file')}:{item.get('line')}: "
+                    f"{item.get('rule')}: {item.get('message')}"
                 )
-            except Exception as exc:
-                return {
-                    "passed": False,
-                    "scope": scope,
-                    "audit": {},
-                    "commands": [],
-                    "errors": errors + [f"audit-code failed: {exc}"],
-                }
-            try:
-                audit = json.loads(out) if out else {}
-            except ValueError:
-                audit = {}
-            if code != 0 or not audit.get("passed", False):
-                for item in audit.get("ast_violations", []):
-                    errors.append(
-                        f"audit: {item.get('file')}:{item.get('line')}: "
-                        f"{item.get('rule')}: {item.get('message')}"
-                    )
-                for item in audit.get("slop_findings", []):
-                    errors.append(
-                        f"slop: {item.get('script')}: "
-                        f"{str(item.get('summary', ''))[:200]}"
-                    )
-                if code != 0 and not errors:
-                    errors.append(f"audit-code exited {code}")
-            for command in verification_commands or []:
-                result = self.cmd_runner(worktree_root, command)
-                match = re.match(r"exit=(\d+)", result or "")
-                exit_code = int(match.group(1)) if match else -1
-                commands_out.append({"command": command, "exit": exit_code})
-                if exit_code != 0:
-                    errors.append(
-                        f"command failed (exit={exit_code}): {command} {result[-300:]}"
-                    )
-        finally:
-            try:
-                os.unlink(handle.name)
-            except OSError:
-                pass
+            for item in audit.get("slop_findings", []):
+                errors.append(
+                    f"slop: {item.get('script')}: {str(item.get('summary', ''))[:200]}"
+                )
+            if code != 0 and not errors:
+                errors.append(f"audit-code exited {code}")
+        for command in verification_commands or []:
+            result = self.cmd_runner(worktree_root, command)
+            match = re.match(r"exit=(\d+)", result or "")
+            exit_code = int(match.group(1)) if match else -1
+            commands_out.append({"command": command, "exit": exit_code})
+            if exit_code != 0:
+                errors.append(
+                    f"command failed (exit={exit_code}): {command} {result[-300:]}"
+                )
         return {
             "passed": not errors,
             "scope": scope,
@@ -4411,7 +4428,11 @@ class InitCoderGraph:
             calls = [
                 {"name": "td worktree create", "args": f"--issue {outer.issue_id}"},
                 {
-                    "name": "td verify-scope + td audit-code",
+                    "name": (
+                        "sub-brief scope + td audit-code"
+                        if outer.scope_check is not None
+                        else "td verify-scope + td audit-code"
+                    ),
                     "args": f"attempts={state.get('fix_attempts', 0)}",
                 },
             ]

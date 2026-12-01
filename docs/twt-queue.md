@@ -66,8 +66,8 @@ remains fail-closed and completed-issue state is preserved.
 For Docker deployments set `worker_container` and `twt_container` to the actual
 container names; the supervisor needs access to their Docker daemon. Retry
 checks record the container image IDs and TwT's image revision label (older
-unlabeled TwT builds are identified by image ID), plus the installed `td` pin
-and `rg` version in the configured worker runtime.
+unlabeled TwT builds are identified by image ID), plus the installed `td` pin,
+`rg` version, and pipeline checkout's Git revision in the configured worker runtime.
 
 For a container, `runtime_command` can be
 `["docker", "exec", "-i", "CONTAINER"]`, with `worker_python` set to the
@@ -151,7 +151,7 @@ Closed issues are marked completed without dispatch.
 - An incomplete, valid `upper_bound` receipt reserves that amount. It counts
   against the cap and passes reconciliation without being called an actual bill.
   Missing hosted receipts and unbounded or malformed costs still halt the queue.
-- The cap defaults to **$1.00 per issue** and must be positive and at most $1.00.
+- The cap defaults to **$1.00 per issue** when omitted and must be positive and at most $5.00. The worker passes the configured ceiling to the pipeline receipt check.
   Checks happen before each subsequent model call: the last dispatched call can
   cross the cap. This is a
   recorded-spend gate, not a prediction of the next call's eventual charge.
@@ -225,9 +225,9 @@ the issue ahead of the normal manifest order. A terminal failure parks immediate
 unless it is a timeout, connection error, HTTP 429 or 5xx. These transient failures
 allow one retry per issue body, issue-branch HEAD and environment. For other
 failures, fix the environment, update the issue body or commit a fix before
-running `--retry`; it reports the saved cause when it refuses. Failures saved
-before environment tracking have no baseline: an environment change alone
-cannot unpark them. An explicit operator stop or pause may be resumed without
+running `--retry`; it reports the saved cause when it refuses. A failure with no
+saved environment fingerprint allows one attempt, which records the current
+fingerprint. An explicit operator stop or pause may be resumed without
 counting it as a transient retry. Both redispatch and `--retry` keep
 the issue's job directory, logs, receipt journals, branch and worktree in place.
 The stable task key is `owner/repo#N`; each attempt has its own receipt ID.
