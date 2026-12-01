@@ -97,6 +97,7 @@ class QueueAudit:
         self.failed_tools = 0
         self.worktree = None
         self.targets = set()
+        self.cleanup_paths = set()
         self.directories = set()
         subprocess.run(self.reader, check=True, capture_output=True, timeout=10)
 
@@ -340,7 +341,11 @@ class QueueAudit:
                     "already_resolved with evidence, or needs_clarification with a concrete question.\n\n"
                     f"Earlier result:\n{earlier}"
                 )
-        elif name in MUTATIONS and not self.in_scope(path):
+        elif (
+            name in MUTATIONS
+            and not self.in_scope(path)
+            and not (name == "delete" and path in self.cleanup_paths)
+        ):
             reason = f"write outside brief scope: {name} {path or raw_path}"
         elif (
             name in MUTATIONS - {"delete"}

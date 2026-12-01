@@ -1110,6 +1110,7 @@ def worker(job_dir):
         def capture_result(instance):
             instance.stall_reason = job.get("stall_reason")
             instance.review_feedback = job.get("review_feedback")
+            instance.reviewed_head = job.get("reviewed_head")
             instance.prior_coder_models = prior_coder_models(directory)
             value = original_run(instance)
             result.update(value)
@@ -2312,6 +2313,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     "tier_reason": tier_reason,
                     "stall_reason": stall.get("reason") if retry_stall else None,
                     "review_feedback": review_feedback,
+                    "reviewed_head": pr_review.get("head") if review_feedback else None,
                     "stalled_models": stalled_models(directory, stall["attempt_id"])
                     if retry_stall
                     else [],

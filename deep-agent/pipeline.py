@@ -173,6 +173,7 @@ class Pipeline:
         self.submit_url = ""
         self.stall_reason = None
         self.review_feedback = None
+        self.reviewed_head = None
         self.prior_coder_models = set()
         self.already_resolved = None
         self.needs_clarification = None
@@ -485,7 +486,7 @@ class Pipeline:
                 "--name-only",
                 "--no-renames",
                 "-z",
-                self._merge_base(),
+                self.reviewed_head or self._merge_base(),
                 "HEAD",
             ]
         )
@@ -729,6 +730,27 @@ class Pipeline:
         audit = queue_audit.current.get()
         if audit:
             audit.bind(self.worktree, files_named(self.intent))
+            if self.reviewed_head:
+                git = ["git", "-C", self.worktree]
+                subprocess.run(
+                    [*git, "merge-base", "--is-ancestor", self.reviewed_head, "HEAD"],
+                    check=True,
+                )
+                added = subprocess.check_output(
+                    [
+                        *git,
+                        "diff",
+                        "--no-renames",
+                        "--diff-filter=A",
+                        "--name-only",
+                        "-z",
+                        self._merge_base(),
+                        self.reviewed_head,
+                    ]
+                )
+                audit.cleanup_paths.update(
+                    os.fsdecode(path) for path in added.split(b"\0") if path
+                )
         repo = s5tools.repo_for_checkout(self.repo)
         self._prepare_dependencies(repo)
         tracker = WriteTracker()
