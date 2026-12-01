@@ -66,7 +66,11 @@ def is_unit_test_path(path):
     directories = set(candidate.parts[:-1])
     if directories & {"unit", "__mocks__", "__tests__"}:
         return True
-    return ".test." in candidate.name and not directories & {"integration", "e2e"}
+    return (
+        ".test." in candidate.name
+        or candidate.suffix == ".py"
+        and (candidate.stem.startswith("test_") or candidate.stem.endswith("_test"))
+    ) and not directories & {"integration", "e2e"}
 
 
 class QueueAudit:
@@ -83,6 +87,8 @@ class QueueAudit:
         ]
         self.tool_results = {}
         self.trace_ids = set()
+        self.coder_models = set()
+        self.reviewing = False
         self.repeat_replayed = False
         self.tool_lock = threading.Lock()
         self.hold_reason = None
@@ -253,7 +259,12 @@ class QueueAudit:
             charges.append(
                 attempt.get("cost_upper_bound_usd") if charge is None else charge
             )
-        self.emit("model", **row, request_ceiling=ceiling)
+        self.emit(
+            "model",
+            **row,
+            request_ceiling=ceiling,
+            phase="review" if self.reviewing else "coder",
+        )
         self.trace_ids.add(row["trace_id"])
         if row["model"] != "route:strong" or any(
             not a["strong_eligible"] for a in attempts
@@ -274,6 +285,11 @@ class QueueAudit:
                 self.block(
                     "paid request exceeded or could not prove its request ceiling"
                 )
+        if self.reviewing:
+            return
+        self.coder_models.update(
+            (a["provider"], a["model"]) for a in attempts if a["http_status"] == 200
+        )
         if any(call["function"]["name"] in PROGRESS_TOOLS for call in calls):
             self.no_progress_turns = 0
         else:

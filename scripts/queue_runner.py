@@ -580,8 +580,24 @@ class QueueLedger:
                     waiting = True
                     continue
                 head = view["headRefOid"]
-                if entry.get("merge_hold_head") == head:
-                    waiting = True
+                review = entry.get("review", {})
+                if (
+                    review.get("head") != head
+                    or review.get("base") != view["baseRefOid"]
+                ):
+                    if self.status.get("current"):
+                        waiting = True
+                        continue
+                    review = review_pr(config, key, entry, view)
+                    entry["review"] = review
+                    if review["verdict"]["unmet"]:
+                        if key in self.status["completed"]:
+                            self.status["completed"].remove(key)
+                        if key not in self.status.setdefault("resume", []):
+                            self.status["resume"].append(key)
+                    write_json(self.status_path, self.status)
+                    print(review["line"], flush=True)
+                if review["verdict"]["unmet"]:
                     continue
                 checked_command(
                     self.gh
@@ -988,23 +1004,28 @@ def sync_to_canonical_ledger(directory, summary):
         )
 
 
-def worker(job_dir):
-    directory = Path(job_dir).resolve()
-    job = read_json(directory / "job.json")
-    cap = checked_cap(job["cap_usd"])
-    owner = (directory.stat().st_uid, directory.stat().st_gid)
-    repo = Path(job["checkout"]).resolve()
+def configure_worker(directory, job):
     state = directory / "state"
     state.mkdir(mode=0o700, exist_ok=True)
     os.environ.update(job.get("environment", {}))
     os.environ.update(
         EVAL_LEDGER=str(directory / "ledger.jsonl"),
         DEEP_AGENT_STATE_DIR=str(state),
-        S5_CHECKOUT=str(repo),
+        S5_CHECKOUT=str(Path(job["checkout"]).resolve()),
         S5_ISSUE_PROVIDER="twt",
         S5_LOCAL_ONLY="0",
         OLLAMA_STRICT="0",
     )
+    return state
+
+
+def worker(job_dir):
+    directory = Path(job_dir).resolve()
+    job = read_json(directory / "job.json")
+    cap = checked_cap(job["cap_usd"])
+    owner = (directory.stat().st_uid, directory.stat().st_gid)
+    repo = Path(job["checkout"]).resolve()
+    state = configure_worker(directory, job)
     tier = "strong"
     os.chdir(repo)
     result = {}
@@ -1088,6 +1109,8 @@ def worker(job_dir):
         @functools.wraps(original_run)
         def capture_result(instance):
             instance.stall_reason = job.get("stall_reason")
+            instance.review_feedback = job.get("review_feedback")
+            instance.prior_coder_models = prior_coder_models(directory)
             value = original_run(instance)
             result.update(value)
             save("pipeline-result.json", value)
@@ -1235,6 +1258,93 @@ def worker_command(config, mode, directory):
     ]
 
 
+def review_worker(directory):
+    from backend.shared import done_review, queue_audit, twt_receipts
+
+    request = read_json(directory / "review-request.json")
+    state = configure_worker(directory, request)
+    audit = queue_audit.QueueAudit(
+        directory,
+        request["attempt_id"],
+        os.environ.get("TWT_AUDIT_CONTAINER", "remote-twt-1"),
+    )
+    install_budget_guard(request["cap_usd"], directory, [], audit=audit)
+    git = ["git", "-C", request["checkout"]]
+    head, base = request["head"], request["base"]
+    checked_command(
+        [*git, "fetch", "--no-tags", "origin", head, base], "fetch PR review revisions"
+    )
+    merge_base = checked_command(
+        [*git, "merge-base", base, head], "find PR merge base"
+    ).strip()
+    patch = done_review.diff(request["checkout"], merge_base, head)
+    with twt_receipts.run(request["attempt_id"]):
+        verdict = done_review.review(
+            request["key"],
+            request["body"],
+            request["comments"],
+            patch,
+            prior_coder_models(directory),
+            audit,
+        )
+    if not coverage(state)["reconciled"]:
+        raise SafetyStop("PR review receipts did not reconcile")
+    for finding in done_review.mock_findings(patch):
+        if not any(
+            (item["file"], item["line"]) == (finding["file"], finding["line"])
+            for item in verdict["unmet"]
+        ):
+            verdict["unmet"].append(finding)
+    audit.emit("merge_review", head=head, base=base, verdict=verdict)
+    write_json(
+        directory / "review-result.json",
+        {
+            "head": head,
+            "base": base,
+            "verdict": verdict,
+            "line": done_review.log_line(request["key"], verdict),
+        },
+    )
+    return 0
+
+
+def review_pr(config, key, entry, view):
+    repo, number = key.rsplit("#", 1)
+    name = repo.replace("/", "_") + "-" + number
+    directory = Path(config["state_dir"]) / name
+    issue = issue_view(config, key, "title,body,comments")
+    write_json(
+        directory / "review-request.json",
+        {
+            "attempt_id": "review-" + uuid.uuid4().hex,
+            "key": key,
+            "checkout": config["repo_paths"][repo],
+            "cap_usd": checked_cap(config["cap_usd"]),
+            "environment": config.get("environment", {}),
+            "head": view["headRefOid"],
+            "base": view["baseRefOid"],
+            "body": issue["title"] + "\n\n" + (issue.get("body") or ""),
+            "comments": issue_comments(config, key, issue),
+        },
+    )
+    output = directory / "review-result.json"
+    output.unlink(missing_ok=True)
+    with (directory / "review.log").open("a") as log:
+        process = subprocess.run(
+            worker_command(
+                config, "--review", Path(config["runtime_state_dir"]) / name
+            ),
+            input=Path(__file__).read_text(),
+            text=True,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+    if process.returncode:
+        raise SafetyStop(f"PR review failed for {key}; see {directory / 'review.log'}")
+    return read_json(output)
+
+
 def reconcile_job(config, source, directory, runtime_directory):
     recovery = directory / "recovery.json"
     recovery.unlink(missing_ok=True)
@@ -1269,6 +1379,25 @@ def issue_view(config, key, fields="state"):
             f"inspect {key}",
         )
     )
+
+
+def issue_comments(config, key, issue):
+    if not issue.get("comments"):
+        return []
+    repo, number = key.rsplit("#", 1)
+    pages = json.loads(
+        checked_command(
+            config.get("gh_command", ["gh"])
+            + [
+                "api",
+                "--paginate",
+                "--slurp",
+                f"repos/{repo}/issues/{number}/comments",
+            ],
+            f"fetch comments for {key}",
+        )
+    )
+    return [comment["body"] for page in pages for comment in page]
 
 
 def drop_closed_issue(config, root, status, key):
@@ -1509,7 +1638,7 @@ def pr_head(config, repo, url):
                     repo,
                     "--json",
                     "url,state,headRefOid,isCrossRepository,statusCheckRollup,"
-                    "headRefName,isDraft,mergeStateStatus,mergeCommit,body",
+                    "headRefName,isDraft,mergeStateStatus,mergeCommit,body,baseRefOid",
                 ],
                 text=True,
                 timeout=30,
@@ -1524,6 +1653,7 @@ def pr_head(config, repo, url):
         or pr.get("isCrossRepository") is not False
         or not isinstance(pr.get("headRefOid"), str)
         or not re.fullmatch(r"[a-f0-9]{40}", pr["headRefOid"])
+        or not re.fullmatch(r"[a-f0-9]{40}", str(pr.get("baseRefOid")))
         or not isinstance(pr.get("statusCheckRollup"), list)
         or not all(isinstance(check, dict) for check in pr["statusCheckRollup"])
         or not isinstance(pr.get("headRefName"), str)
@@ -1655,18 +1785,30 @@ def require_retryable(config, summary, job, *, automatic=False):
         require_failed_pr_head(config, job, url)
 
 
-def stalled_models(directory, attempt_id):
+def coder_models(log):
     models = set()
-    with (directory / f"audit-{attempt_id}.jsonl").open() as handle:
+    with log.open() as handle:
         for line in handle:
             row = json.loads(line)
-            if row["type"] == "model" and row["model"] == "route:strong":
+            if (
+                row["type"] == "model"
+                and row["model"] == "route:strong"
+                and row.get("phase") != "review"
+            ):
                 models.update(
                     (attempt["provider"], attempt["model"])
                     for attempt in row["attempts"]
                     if attempt["http_status"] == 200 and attempt["reason"] == "success"
                 )
-    return sorted(models)
+    return models
+
+
+def prior_coder_models(directory):
+    return set().union(*(coder_models(log) for log in directory.glob("audit-*.jsonl")))
+
+
+def stalled_models(directory, attempt_id):
+    return sorted(coder_models(directory / f"audit-{attempt_id}.jsonl"))
 
 
 def stall_reason(summary):
@@ -2073,33 +2215,15 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 if "hold" in labels:
                     print(f"SKIP {key} operator hold label", flush=True)
                     continue
-                comments = []
-                if fresh.get("comments"):
-                    try:
-                        pages = json.loads(
-                            subprocess.check_output(
-                                config.get("gh_command", ["gh"])
-                                + [
-                                    "api",
-                                    "--paginate",
-                                    "--slurp",
-                                    f"repos/{issue['repo']}/issues/{issue['number']}/comments",
-                                ],
-                                text=True,
-                                timeout=30,
-                            )
-                        )
-                        comments = [
-                            comment["body"] for page in pages for comment in page
-                        ]
-                    except (
-                        subprocess.SubprocessError,
-                        OSError,
-                        ValueError,
-                        KeyError,
-                    ) as e:
-                        print(f"SKIP {key} comments refresh failed: {e}", flush=True)
-                        continue
+                try:
+                    comments = issue_comments(config, key, fresh)
+                except (SafetyStop, OSError, ValueError, KeyError) as e:
+                    print(f"SKIP {key} comments refresh failed: {e}", flush=True)
+                    continue
+                pr_review = (
+                    status.get("ledger_open_prs", {}).get(key, {}).get("review", {})
+                )
+                review_feedback = pr_review.get("verdict", {}).get("unmet")
                 name = issue["repo"].replace("/", "_") + "-" + str(issue["number"])
                 directory = root / name
                 if (directory / "job.json").exists():
@@ -2116,9 +2240,14 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                             read_json(summary_path) if summary_path.exists() else {}
                         )
                         try:
-                            require_retryable(
-                                config, summary, previous_job, automatic=not resume
-                            )
+                            if not (
+                                resume
+                                and review_feedback
+                                and summary.get("exit_code") == 0
+                            ):
+                                require_retryable(
+                                    config, summary, previous_job, automatic=not resume
+                                )
                         except SafetyStop as error:
                             if resume:
                                 raise
@@ -2182,6 +2311,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     "model_tier": tier,
                     "tier_reason": tier_reason,
                     "stall_reason": stall.get("reason") if retry_stall else None,
+                    "review_feedback": review_feedback,
                     "stalled_models": stalled_models(directory, stall["attempt_id"])
                     if retry_stall
                     else [],
@@ -2541,6 +2671,7 @@ def main():
     )
     group.add_argument("--worker", type=Path)
     group.add_argument("--reconcile", type=Path)
+    group.add_argument("--review", type=Path)
     parser.add_argument(
         "--retry",
         metavar="REPO#ISSUE",
@@ -2574,6 +2705,8 @@ def main():
         help="acknowledge saved halts after successful reconciliation and resume",
     )
     args = parser.parse_args()
+    if args.review:
+        return review_worker(args.review)
     if args.stop:
         if (
             args.worker

@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-from backend.shared import ledger, queue_audit, s5tools, twt_receipts
+from backend.shared import done_review, ledger, queue_audit, s5tools, twt_receipts
 
 APPROVED = "APPROVED"
 BLOCKED = "BLOCKED"
@@ -172,6 +172,8 @@ class Pipeline:
         self.base_branch = ""
         self.submit_url = ""
         self.stall_reason = None
+        self.review_feedback = None
+        self.prior_coder_models = set()
         self.already_resolved = None
         self.needs_clarification = None
         self.conflicted_diff = ""
@@ -346,6 +348,10 @@ class Pipeline:
 
     def _coder_brief(self, repo):
         issue = f"Issue #{self.issue_id}\n\n{self.intent}"
+        if self.review_feedback:
+            issue += "\n\nCurrent PR review findings:\n" + json.dumps(
+                self.review_feedback
+            )
         if self.stall_reason:
             issue += (
                 f"\n\nThe prior coder attempt stalled: {self.stall_reason}\n"
@@ -577,6 +583,41 @@ class Pipeline:
         self._save()
         return True, url
 
+    def _verify_submission(self, check, repo, audit):
+        if not audit or not self.submit_pr:
+            return self.stage_verify(check, repo)
+        self._enforce_commit_scope(audit)
+        base = self._merge_base()
+        patch = done_review.diff(self.worktree, base)
+        if not patch:
+            return (
+                False,
+                "No audited coder changes remain after removing generated files.",
+            )
+        if findings := done_review.mock_findings(patch):
+            audit.emit("mock_guard", unmet=findings)
+            return False, json.dumps({"unmet": findings})
+        ok, detail = self.stage_verify(check, repo)
+        if not ok:
+            return ok, detail
+        self._enforce_commit_scope(audit)
+        if done_review.diff(self.worktree, base) != patch:
+            return (
+                False,
+                "Verification changed the audited patch. Review those changes before DONE.",
+            )
+        key = f"{repo}#{self.issue_id}"
+        verdict = done_review.review(
+            key,
+            self.intent,
+            self.issue_comments,
+            patch,
+            audit.coder_models | self.prior_coder_models,
+            audit,
+        )
+        print(done_review.log_line(key, verdict), flush=True)
+        return not verdict["unmet"], json.dumps(verdict)
+
     def _resolution(self, claim, audit):
         if audit is None:
             return "already_resolved requires a queue audit."
@@ -739,6 +780,22 @@ class Pipeline:
             ],
         )
         messages = [("user", self._coder_brief(repo))]
+        if (
+            audit
+            and self.submit_pr
+            and not self.review_feedback
+            and not self.submit_url
+        ):
+            base = self._merge_base()
+            committed = done_review.diff(self.worktree, base, "HEAD")
+            if committed and committed == done_review.diff(self.worktree, base):
+                ok, detail = self._verify_submission(check, repo, audit)
+                if ok:
+                    ok, url = self.stage_submit()
+                    return (APPROVED if ok else BLOCKED), url
+                messages.append(
+                    ("user", f"Saved changes did not pass verification.\n\n{detail}")
+                )
         while True:
             _, reply, messages = self.stage_code(agent, messages, recorder)
             contract = terminal_contract(reply)
@@ -759,13 +816,9 @@ class Pipeline:
             elif audit and not self._changed_files(f"origin/{self.base_branch}"):
                 detail = "No changes found. If the issue is already satisfied, use the already_resolved DONE format with evidence; otherwise implement the missing change."
             else:
-                ok, detail = self.stage_verify(check, repo)
+                ok, detail = self._verify_submission(check, repo, audit)
                 if ok:
-                    if audit and self.submit_pr:
-                        self._enforce_commit_scope(audit)
-                    if not audit or self._changed_files(self._merge_base()):
-                        break
-                    detail = "No audited coder changes remain after removing generated files."
+                    break
             self.events.append({"stage": "verify", "message": detail})
             messages = [
                 *messages,
