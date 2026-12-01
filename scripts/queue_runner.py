@@ -506,6 +506,7 @@ class QueueLedger:
         if not isinstance(self.stale_hours, (int, float)) or self.stale_hours <= 0:
             raise ValueError("ledger_stale_hours must be positive")
         self.gh = config.get("gh_command", ["gh"])
+        self.session_base_url = config.get("session_base_url")
         self.status, self.status_path = status, status_path
         self.run_id = uuid.uuid4().hex[:12]
 
@@ -658,6 +659,68 @@ class QueueLedger:
             write_json(self.status_path, self.status)
         return pr
 
+    def complete_issue(self, key, summary):
+        from backend.shared import runs
+
+        result = summary["result"]
+        evidence = result.get("already_resolved")
+        if result.get("status") != "NO_CHANGES_NEEDED" or not evidence:
+            return self.track_pr(key, summary)
+        if not self.session_base_url:
+            raise SafetyStop("already_resolved requires a configured session_base_url")
+        ledger = os.environ.get(
+            "CANONICAL_LEDGER_PATH", "/var/lib/buttons/deep-agent/ledger.jsonl"
+        )
+        session = next(
+            (
+                run["id"]
+                for run in runs.list_runs(100, ledger_path=ledger)
+                if run["thread"] == summary["attempt_id"]
+            ),
+            None,
+        )
+        if not session:
+            raise SafetyStop(f"no canonical run for already resolved issue {key}")
+        session_url = f"{self.session_base_url.rstrip('/')}/api/agents/runs/{session}"
+        bullets = [
+            f"- {call['name']} {json.dumps(call['args'], sort_keys=True)} ({call['status']})"
+            for call in evidence["calls"]
+        ]
+        body = "\n".join(
+            [
+                "Already satisfied on the default branch; no changes required.",
+                "",
+                evidence["summary"],
+                "",
+                "Evidence (executed in this attempt):",
+                *bullets,
+                "",
+                f"[Session]({session_url})",
+            ]
+        )
+        url = self.url(key)
+        view = json.loads(
+            checked_command(
+                self.gh
+                + ["issue", "view", url, "--json", "state,stateReason,comments"],
+                f"inspect resolution for {key}",
+            )
+        )
+        posted = any(comment["body"] == body for comment in view["comments"])
+        if view["state"] == "OPEN":
+            if not posted:
+                checked_command(
+                    self.gh + ["issue", "comment", url, "--body", body],
+                    f"comment evidence for {key}",
+                )
+            checked_command(
+                self.gh + ["issue", "close", url, "--reason", "not planned"],
+                f"close already resolved issue {key}",
+            )
+        elif view["stateReason"] != "NOT_PLANNED" or not posted:
+            raise SafetyStop(f"{key} closed outside the already_resolved path")
+        print(f"RESOLVED {key}: already satisfied", flush=True)
+
     def result(self, key, summary):
         link = self.url(key)
         run = f"queue run {self.run_id}"
@@ -667,6 +730,8 @@ class QueueLedger:
         code = str(result.get("status") or "UNKNOWN")
         code = code if STATUS_CODE.fullmatch(code) else "UNKNOWN"
         recon = summary.get("reconciliation") or {}
+        if summary["exit_code"] == 0 and result.get("already_resolved"):
+            return self.post(f"Already satisfied, {run}", "Done", link)
         if pr := self.track_pr(key, summary):
             cost = recon.get("cost_usd")
             spend = f"${cost:.4f}" if type(cost) in (int, float) else "unknown"
@@ -1644,7 +1709,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     and summary.get("exit_code") == 0
                     and current not in status["completed"]
                 ):
-                    ledger.track_pr(current, summary)
+                    ledger.complete_issue(current, summary)
                     status["completed"].append(current)
                 if retry:
                     require_retryable(config, summary, job)
@@ -1982,7 +2047,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         key, summary if is_spend_cap(summary["result"]) else None
                     )
                     return 2
-                ledger.track_pr(key, summary)
+                if summary["exit_code"] == 0:
+                    ledger.complete_issue(key, summary)
                 status.update(last=summary, current=None)
                 if summary["exit_code"] == 0:
                     status["completed"].append(key)

@@ -102,6 +102,46 @@ class QueueAudit:
         with os.fdopen(fd, "a") as handle:
             handle.write(line + "\n")
 
+    @staticmethod
+    def redact(value):
+        return SECRETS.sub("[REDACTED SECRET]", value)
+
+    def resolution_evidence(self, calls):
+        if not self.log.exists():
+            return []
+        with self.log.open() as handle:
+            rows = [json.loads(line) for line in handle]
+        verified = []
+        for call in calls:
+            if (
+                not isinstance(call, dict)
+                or call.get("name")
+                not in (
+                    "grep",
+                    "read_file",
+                    "ls",
+                )
+                or not isinstance(call.get("args"), dict)
+            ):
+                return []
+            matched = next(
+                (
+                    row
+                    for row in rows
+                    if row["type"] == "tool"
+                    and row.get("status") in ("success", "not_found")
+                    and row.get("name") == call["name"]
+                    and row.get("args") == call["args"]
+                ),
+                None,
+            )
+            if matched is None:
+                return []
+            evidence = {key: matched[key] for key in ("name", "args", "status")}
+            if evidence not in verified:
+                verified.append(evidence)
+        return verified
+
     def block(self, reason):
         self.halt_reason = reason
         self.stop.touch(mode=0o600)

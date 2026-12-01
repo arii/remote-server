@@ -3,6 +3,7 @@
   "state_dir": "/srv/repos/.twt-queue",
   "runtime_state_dir": "/srv/repos/.twt-queue",
   "pipeline_checkout": "/srv/remote-server",
+  "session_base_url": "https://dev-onasafari.ddns.net:8443/buttons",
   "repo_paths": {
     "arii/remote-server": "/srv/remote-server",
     "arii/boomtick": "/srv/repos/boomtick",

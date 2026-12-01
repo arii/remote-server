@@ -136,6 +136,7 @@ class Pipeline:
         self.base_branch = ""
         self.submit_url = ""
         self.stall_reason = None
+        self.already_resolved = None
 
     def _default_branch(self):
         git = ["git", "-C", self.repo]
@@ -326,11 +327,6 @@ class Pipeline:
                     "\n\nEarlier coder check results (historical; rerun the configured "
                     f"checks on the current worktree):\n{prior_checks}"
                 )
-        issue += (
-            "\n\nIf main already satisfies the issue, do not make unnecessary "
-            "edits. Give concrete evidence and end with "
-            f"DONE #{self.issue_id}."
-        )
         if patch:
             prefix = "\n\nSaved worktree diff:\n\n"
             if (
@@ -460,6 +456,40 @@ class Pipeline:
         self._save()
         return True, url
 
+    def _resolution(self, claim, audit):
+        if audit is None:
+            return "already_resolved requires a queue audit."
+        try:
+            value = json.loads(claim.removeprefix("already_resolved ").strip())
+        except ValueError:
+            return "Use already_resolved followed by one JSON object with summary and calls."
+        if not isinstance(value, dict):
+            return "Provide a JSON object with summary and calls."
+        summary, calls = value.get("summary"), value.get("calls")
+        if not isinstance(summary, str) or not 0 < len(summary.strip()) <= 800:
+            return "Provide a concise summary of how the results satisfy the issue."
+        if not isinstance(calls, list) or not 1 <= len(calls) <= 6:
+            return (
+                "Cite one to six real grep, read_file, or ls calls from this attempt."
+            )
+        if not (verified := audit.resolution_evidence(calls)):
+            return "Evidence did not match executed calls. Copy the exact tool names and arguments."
+        subprocess.run(
+            ["git", "-C", self.worktree, "fetch", "origin", self.base_branch],
+            capture_output=True,
+            check=True,
+            timeout=60,
+        )
+        if self._changed_files(f"origin/{self.base_branch}"):
+            return (
+                "already_resolved requires no worktree diff against the default branch."
+            )
+        self.already_resolved = {
+            "summary": audit.redact(summary.strip()),
+            "calls": verified,
+        }
+        return ""
+
     def stage_cleanup(self, worktree_root):
         """Remove the worktree. Returns (ok, error-or-empty)."""
         code, out = self.td_run(
@@ -492,7 +522,8 @@ class Pipeline:
         ok, detail = self.stage_init()
         if not ok:
             return BLOCKED, detail
-        if audit := queue_audit.current.get():
+        audit = queue_audit.current.get()
+        if audit:
             audit.bind(self.worktree, files_named(self.intent))
         repo = s5tools.repo_for_checkout(self.repo)
         self._prepare_dependencies(repo)
@@ -508,6 +539,11 @@ class Pipeline:
             model=model,
             system_prompt=build_system(
                 self.worktree, s5tools.verification_guidance(repo)
+            )
+            + (
+                '\n- If the default branch already satisfies the issue, make no edits and put `already_resolved {"summary":"why it is satisfied","calls":[{"name":"grep","args":{"query":"...","path":"..."}}]}` on the line before DONE, citing exact grep, read_file, or ls calls you actually ran.'
+                if audit
+                else ""
             ),
             tools=[
                 build_grep_tool(self.worktree),
@@ -532,15 +568,24 @@ class Pipeline:
             contract = terminal_contract(reply)
             if contract is None or contract.group(0) != f"DONE #{self.issue_id}":
                 return BLOCKED, reply or "coder returned no completion"
-            ok, detail = self.stage_verify(check, repo)
-            if ok:
-                break
+            lines = reply.rstrip().splitlines()
+            claim = lines[-2].strip() if len(lines) > 1 else ""
+            if claim.startswith("already_resolved"):
+                detail = self._resolution(claim, audit)
+                if not detail:
+                    return NO_CHANGES_NEEDED, self.already_resolved["summary"]
+            elif audit and not self._changed_files(f"origin/{self.base_branch}"):
+                detail = "No changes found. If the issue is already satisfied, use the already_resolved DONE format with evidence; otherwise implement the missing change."
+            else:
+                ok, detail = self.stage_verify(check, repo)
+                if ok:
+                    break
             self.events.append({"stage": "verify", "message": detail})
             messages = [
                 *messages,
                 (
                     "user",
-                    f"Fix the targeted check failures, then report DONE again.\n\n{detail}",
+                    f"DONE was rejected. Address this feedback before reporting DONE again.\n\n{detail}",
                 ),
             ]
         if not self._changed_files(self._merge_base()):
@@ -572,6 +617,11 @@ class Pipeline:
             "detail": detail,
             "worktree": self.worktree,
             "submit_url": self.submit_url,
+            **(
+                {"already_resolved": self.already_resolved}
+                if self.already_resolved
+                else {}
+            ),
             "cleaned": cleaned,
             "events": self.events,
             "elapsed_s": round(time.time() - started, 2),
