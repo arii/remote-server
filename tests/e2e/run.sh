@@ -29,7 +29,7 @@ fi
 # The backend shells out to td; use the same revision as the Dockerfiles.
 if ! command -v td >/dev/null 2>&1; then
   echo "==> installing pinned boomtick td CLI" >&2
-  pip install "git+https://github.com/arii/boomtick.git@39b35ff068cc7f3fc056d94c28d5cf6ee7b228c5#subdirectory=cli"
+  pip install "git+https://github.com/arii/boomtick.git@90a5d3a4bd5e70519b834ee1d429e9a278abe1aa#subdirectory=cli"
 fi
 
 echo "==> ensuring chromium" >&2

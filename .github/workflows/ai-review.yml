@@ -37,13 +37,13 @@ jobs:
           python-version: '3.11'
 
       - name: install boomtick td CLI
-        run: pip install "git+https://github.com/arii/boomtick.git@39b35ff068cc7f3fc056d94c28d5cf6ee7b228c5#subdirectory=cli"
+        run: pip install "git+https://github.com/arii/boomtick.git@90a5d3a4bd5e70519b834ee1d429e9a278abe1aa#subdirectory=cli"
 
       - name: Verify review dependency
         run: command -v td
 
       - name: Automated AI Code Review
-        uses: arii/boomtick@39b35ff068cc7f3fc056d94c28d5cf6ee7b228c5
+        uses: arii/boomtick@90a5d3a4bd5e70519b834ee1d429e9a278abe1aa
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         with:
