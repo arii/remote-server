@@ -16,9 +16,12 @@ BLOCKED = "BLOCKED"
 NO_CHANGES_NEEDED = "NO_CHANGES_NEEDED"
 MAX_CODER_BRIEF_CHARS = 24_000
 MAX_INLINE_DIFF_CHARS = 8_000
+DECISION_AFTER_TURNS = 5
 DECISION_NUDGE = (
     "You have enough context. Your next turn must be an edit, run_check, or DONE: "
     '`DONE`, `already_resolved {...}`, or `needs_clarification {"question": "..."}`.'
+    " If a required decision, access, or prerequisite is missing, ask one concrete "
+    "question rather than continuing to search. Do not include credential values."
 )
 
 
@@ -671,7 +674,10 @@ class Pipeline:
             or not question.endswith("?")
         ):
             return "Provide one concrete question about what is missing or ambiguous."
-        if self._diff_against_default():
+        if self.reviewed_head and self.submit_url:
+            if self._changed_files(self.reviewed_head):
+                return "needs_clarification requires no unpublished changes to the reviewed PR."
+        elif self._diff_against_default():
             return "needs_clarification requires no worktree diff against the default branch."
         evidence = []
         if audit.log.exists():
@@ -720,7 +726,7 @@ class Pipeline:
         )
         from deepagents.middleware.filesystem import FilesystemMiddleware
         from langchain.agents import create_agent
-        from langchain.agents.middleware import before_model
+        from langchain.agents.middleware import before_model, wrap_model_call
         from langchain_core.messages import HumanMessage
         from observe import TraceRecorder, default_trace_path, trace_middleware
 
@@ -766,9 +772,22 @@ class Pipeline:
         @before_model
         def decision_nudge(state, runtime):
             nonlocal nudged
-            if audit and audit.no_progress_turns == 5 and not nudged:
+            if audit and audit.no_progress_turns >= DECISION_AFTER_TURNS and not nudged:
                 nudged = True
                 return {"messages": [HumanMessage(content=DECISION_NUDGE)]}
+
+        @wrap_model_call
+        def decision_tools(request, handler):
+            if audit and audit.no_progress_turns >= DECISION_AFTER_TURNS:
+                request = request.override(
+                    tools=[
+                        tool
+                        for tool in request.tools
+                        if tool.name in queue_audit.PROGRESS_TOOLS
+                    ],
+                    tool_choice="auto",
+                )
+            return handler(request)
 
         agent = create_agent(
             model=model,
@@ -789,6 +808,7 @@ class Pipeline:
             ],
             middleware=[
                 decision_nudge,
+                decision_tools,
                 *trace_middleware(recorder),
                 FilesystemMiddleware(
                     backend=backend,
@@ -848,6 +868,8 @@ class Pipeline:
                 ok, detail = self._verify_submission(check, repo, audit)
                 if ok:
                     break
+            if audit:
+                audit.require_progress()
             self.events.append({"stage": "verify", "message": detail})
             messages = [
                 *messages,

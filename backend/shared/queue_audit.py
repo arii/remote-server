@@ -286,7 +286,7 @@ class QueueAudit:
                 self.block(
                     "paid request exceeded or could not prove its request ceiling"
                 )
-        if self.reviewing:
+        if self.reviewing or not any(a["http_status"] == 200 for a in attempts):
             return
         self.coder_models.update(
             (a["provider"], a["model"]) for a in attempts if a["http_status"] == 200
@@ -295,10 +295,14 @@ class QueueAudit:
             self.no_progress_turns = 0
         else:
             self.no_progress_turns += 1
-            if self.no_progress_turns >= 10:
-                self.hold(
-                    "10 consecutive turns without an edit, write, delete or run_check"
-                )
+            if calls:
+                self.require_progress()
+
+    def require_progress(self):
+        if self.no_progress_turns >= 10:
+            self.hold(
+                "10 consecutive turns without an edit, write, delete or run_check"
+            )
 
     def before_tool(self, name, args):
         raw_path = args.get("file_path", args.get("path"))

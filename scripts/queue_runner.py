@@ -556,6 +556,8 @@ class QueueLedger:
             if view["headRefName"] != f"agent/issue-{number}":
                 raise SafetyStop(f"unexpected issue branch for {url}")
             if view["state"] == "OPEN":
+                if entry.get("needs_clarification"):
+                    continue
                 if not worktree:
                     raise SafetyStop(f"missing issue worktree for {url}")
                 if view["isDraft"]:
@@ -1499,6 +1501,8 @@ def finish_clarification(config, root, status, key, summary):
             f"remove clarification worktree for {key}",
         )
     drop_issue_job(config, root, status, key)
+    if entry := status.get("ledger_open_prs", {}).get(key):
+        entry["needs_clarification"] = True
     status["completed"].remove(key)
     print(f"CLARIFY {key}: {result['needs_clarification']['question']}", flush=True)
 
