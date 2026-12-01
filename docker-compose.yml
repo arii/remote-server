@@ -555,9 +555,9 @@ services:
 
   twt:
     build:
-      context: https://github.com/arii/boomtick.git#e9806aa4c8cf3c3c013f5db1bbf2e714839733bf:tokens-with-taste
+      context: https://github.com/arii/boomtick.git#0503c0c20bcb92b5eb5a9cf94e6207fb71187a2a:tokens-with-taste
       labels:
-        org.opencontainers.image.revision: e9806aa4c8cf3c3c013f5db1bbf2e714839733bf
+        org.opencontainers.image.revision: 0503c0c20bcb92b5eb5a9cf94e6207fb71187a2a
       dockerfile: Dockerfile
     image: remote-twt:local
     user: "1000:1000"
