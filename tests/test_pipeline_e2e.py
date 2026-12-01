@@ -227,6 +227,98 @@ class TestPreviewUrlThreading(unittest.TestCase):
 
 
 class TestRouting(AgentControlTestCase):
+    @unittest.skipUnless(HAS_AGENT_DEPS, "agent deps not installed")
+    def test_already_satisfied_coder_runs_targeted_check_without_writing(self):
+        import coder
+        import deep_chat
+        import observe
+        from langchain_core.messages import AIMessage, ToolMessage
+
+        for outcome in ("pass", "fail", "no evidence"):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as root:
+                target = Path(root, "target.py")
+                target.write_text("READY = True\n")
+                tests = Path(root, "tests")
+                tests.mkdir()
+                (tests / "__init__.py").touch()
+                (tests / "test_target.py").write_text(
+                    "from unittest import TestCase\n"
+                    "from target import READY\n"
+                    "class TargetTest(TestCase):\n"
+                    f"    def test_ready(self): self.assertIs(READY, {outcome != 'fail'})\n"
+                )
+                trace = str(Path(root, "coder.jsonl"))
+
+                def agent(_root, _system, *, written_files, **_kwargs):
+                    def invoke(*_args, **_kw):
+                        if outcome != "no evidence":
+                            middleware = coder.worktree_file_middleware(
+                                root, written_files
+                            )
+                            request = mock.Mock(
+                                tool_call={
+                                    "id": "read",
+                                    "name": "read_file",
+                                    "args": {"file_path": "target.py"},
+                                }
+                            )
+                            middleware.wrap_tool_call(
+                                request,
+                                lambda request: ToolMessage(
+                                    content=target.read_text(), tool_call_id="read"
+                                ),
+                            )
+                        return {
+                            "messages": [
+                                AIMessage(
+                                    content="Already satisfied: target.py defines READY.\nDONE #1"
+                                )
+                            ]
+                        }
+
+                    return mock.Mock(invoke=invoke)
+
+                with (
+                    mock.patch.object(
+                        coder,
+                        "build_model",
+                        return_value=(None, {"provider": "twt", "model": "test"}),
+                    ),
+                    mock.patch.object(coder, "build_agent", side_effect=agent),
+                    mock.patch.object(
+                        deep_chat, "open_checkpointer", return_value=(None, False, None)
+                    ),
+                    mock.patch.object(
+                        observe, "default_trace_path", return_value=trace
+                    ),
+                    mock.patch.object(ledger, "record"),
+                ):
+                    args = (root, "Verify readiness", "", "test", 15)
+                    kwargs = {
+                        "repo": "arii/remote-server",
+                        "first_edit": {"target.py": True},
+                        "issue": "arii/remote-server#1",
+                        "allow_already_satisfied": True,
+                    }
+                    if outcome == "pass":
+                        self.assertTrue(coder.run_coder(*args, **kwargs)[6])
+                    else:
+                        with self.assertRaisesRegex(
+                            coder.StalledVerificationFailed,
+                            "requires grep or read_file evidence"
+                            if outcome == "no evidence"
+                            else "targeted verification failed",
+                        ):
+                            coder.run_coder(*args, **kwargs)
+                checks = coder.trace_verification_evidence(trace, "arii/remote-server")
+                self.assertEqual(
+                    [(check["command"], check["passed"]) for check in checks],
+                    []
+                    if outcome == "no evidence"
+                    else [("python3 -m unittest tests.test_target", outcome == "pass")],
+                )
+                self.assertEqual(target.read_text(), "READY = True\n")
+
     def test_retry_skips_init_and_spec_after_subbrief_materialization(self):
         with tempfile.TemporaryDirectory() as root:
             repo, worktree, state = (

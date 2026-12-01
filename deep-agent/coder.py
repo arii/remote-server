@@ -1645,6 +1645,7 @@ class WriteTracker(set):
         self.checks = {}
         self.failed_checks = {}
         self.check_timeouts = set()
+        self.inspected_source = False
         self.verification_lock = threading.Lock()
 
     def record_check(self, argv, passed, generation):
@@ -1845,6 +1846,13 @@ def worktree_file_middleware(
             call = {**call, "args": args}
             request = request.override(tool_call=call)
         result = handler(request)
+        if (
+            isinstance(written_files, WriteTracker)
+            and call["name"] in {"read_file", "grep"}
+            and getattr(result, "status", None) == "success"
+            and getattr(result, "content", None)
+        ):
+            written_files.inspected_source = True
         if (
             call["name"] == "grep"
             and path
@@ -2246,7 +2254,9 @@ def _deleted_in_worktree(worktree, path):
         return False
 
 
-def verify_stalled_edits(worktree, written_files, repo, recorder, deadline, brief=None):
+def run_targeted_verification(
+    worktree, written_files, repo, recorder, deadline, brief=None
+):
     if brief is None:
         brief = getattr(written_files, "brief", None) or ""
     elif getattr(written_files, "brief", None) is None:
@@ -2258,6 +2268,10 @@ def verify_stalled_edits(worktree, written_files, repo, recorder, deadline, brie
             raise StalledVerificationFailed(
                 "BLOCKED: no targeted verification for edited files: "
                 + ", ".join(uncovered)
+            )
+        if not commands:
+            raise StalledVerificationFailed(
+                "BLOCKED: no targeted verification commands"
             )
         if written_files.check_generation == written_files.mutations:
             commands.update(
@@ -3028,6 +3042,7 @@ def run_coder(
     cli_verify_fn=None,
     verify_stalls=False,
     prior_files=(),
+    allow_already_satisfied=False,
 ):
     """Run one coding turn and surface terminal failures without another model turn."""
     from backend.shared import model_router
@@ -3045,6 +3060,7 @@ def run_coder(
         first_edit=first_edit,
         verify_only=verify_only,
         prior_files=prior_files,
+        allow_already_satisfied=allow_already_satisfied,
     )
     issue_ref = re.search(r"#\d+\b", issue or brief)
     if issue_ref:
@@ -3171,6 +3187,7 @@ def _run_coder_attempt(
     issue_ref="",
     verify_stalls=False,
     correction=False,
+    allow_already_satisfied=False,
 ):
     """Invoke the coder with a verify gate.
 
@@ -3296,11 +3313,10 @@ def _run_coder_attempt(
                 for path, exists in first_edit.items()
             )
             brief = (
-                "First edit: for files up to 400 lines, read the whole file in pages. "
+                "For files up to 400 lines, read the whole file in pages. "
                 "For larger files, grep for the target symbol first and read the region "
-                "you will edit with 30 lines on each side. If grep shows the requested "
-                "target is already absent, report that evidence in BLOCKED; do not make "
-                "an unrelated edit. Apply one change with edit_file (one exact "
+                "you would edit with 30 lines on each side. Do not make an unrelated "
+                "edit if the requested behavior is already present. To change code, use edit_file (one exact "
                 "old_string/new_string replacement), replace_lines (whole "
                 "lines, 1-based inclusive) or write_file (new file). A "
                 "correct first edit beats a fast one: re-read any region "
@@ -3312,6 +3328,15 @@ def _run_coder_attempt(
             hints = symbol_hints(worktree, brief, first_edit)
             if hints:
                 brief += "\n\nSymbol locations (use grep to confirm):\n" + hints
+        if allow_already_satisfied and not (repair or correction):
+            brief = (
+                "First check whether the current worktree already satisfies all acceptance "
+                "criteria. If so, do not edit anything. Use grep or read_file to gather "
+                "evidence, reply 'Already satisfied: <specific paths and findings>', and "
+                f"end with DONE {issue_ref or '#<issue>'}. Targeted verification and audit "
+                "will still run. If the criteria are not already met, implement them.\n\n"
+                + brief
+            )
         saver, _persistent, holder = deep_chat.open_checkpointer(CODER_DB)
         agent = build_agent(
             worktree,
@@ -3340,17 +3365,26 @@ def _run_coder_attempt(
             )
 
         declared_blocked = False
+        already_satisfied = False
 
         def invoke_bounded(message):
-            nonlocal declared_blocked
+            nonlocal declared_blocked, already_satisfied
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(f"timed out after {timeout}s")
             result = run_bounded(
                 lambda: _invoke([HumanMessage(content=message)]), remaining
             )
-            contract = terminal_contract(extract_reply(result))
+            reply = extract_reply(result)
+            contract = terminal_contract(reply)
             declared_blocked = contract is not None and contract.group(1) == "BLOCKED"
+            already_satisfied = (
+                allow_already_satisfied
+                and not (repair or correction or written_files.mutations)
+                and contract is not None
+                and contract.group(1) == "DONE"
+                and re.search(r"(?im)^already satisfied:[ \t]*\S", reply) is not None
+            )
             return result
 
         def latest_failed_check():
@@ -3414,13 +3448,27 @@ def _run_coder_attempt(
                 result, rounds, verified = run_with_verify(
                     lambda: invoke_bounded(brief),
                     retry_verification,
-                    lambda: declared_blocked or written_files.verified(worktree, repo),
+                    lambda: (
+                        declared_blocked
+                        or already_satisfied
+                        or written_files.verified(worktree, repo)
+                    ),
                     max_rounds,
                     dithered=lambda: trace_has_dither(recorder.path),
                     check_stagnant=is_stagnant,
                 )
                 reply = extract_reply(result)
                 verified = verified and not declared_blocked
+                if already_satisfied:
+                    if not written_files.inspected_source:
+                        raise StalledVerificationFailed(
+                            "BLOCKED: already-satisfied claim requires grep or read_file evidence"
+                        )
+                    run_targeted_verification(
+                        worktree, written_files, repo, recorder, deadline, brief=brief
+                    )
+                    verified = True
+                    recorder.event("coder_verdict", ok=True, already_satisfied=True)
                 if terminal_contract(reply) is None and verified:
                     reply = extract_reply(invoke_bounded(TERMINAL_NUDGE))
                     verified = written_files.verified(worktree, repo)
@@ -3447,7 +3495,7 @@ def _run_coder_attempt(
         if stall_reason:
             completion = "" if correction else verified_completion(stall_reason)
             if not completion and verify_stalls and written_files:
-                verify_stalled_edits(
+                run_targeted_verification(
                     worktree, written_files, repo, recorder, deadline, brief=brief
                 )
                 completion = verified_completion(stall_reason)
@@ -3461,7 +3509,9 @@ def _run_coder_attempt(
         _ = holder
         if verified and repair_files:
             written_files.update(existing_implementation_files(worktree, repair_files))
-        reason = implementation_failure(reply, written_files, verified)
+        reason = implementation_failure(
+            reply, written_files, verified, already_satisfied=already_satisfied
+        )
         if reason:
             recorder.event("coder_verdict", ok=False, reason=reason)
             recorder.termination(
@@ -3521,7 +3571,9 @@ def terminal_contract(reply):
     return re.fullmatch(r"(DONE|BLOCKED) #\d+", lines[-1].strip()) if lines else None
 
 
-def implementation_failure(reply, written_files, verified=False):
+def implementation_failure(
+    reply, written_files, verified=False, *, already_satisfied=False
+):
     """Why the coder's reply fails its contract, or "" when it holds.
 
     A reply missing the terminal DONE/BLOCKED line still counts as done
@@ -3536,7 +3588,7 @@ def implementation_failure(reply, written_files, verified=False):
         return "coder reported " + reply.strip()
     if not verified:
         reasons.append("planned edits or targeted verification incomplete")
-    if not written_files:
+    if not written_files and not already_satisfied:
         reasons.append(NO_WRITES)
     return "; ".join(reasons)
 

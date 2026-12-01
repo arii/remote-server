@@ -1327,6 +1327,7 @@ class Pipeline:
                     stage="code",
                     cli_verify_fn=self.pre_audit_check,
                     verify_stalls=True,
+                    allow_already_satisfied=parent_files is not None,
                     **kwargs,
                 )
             except Exception as exc:
@@ -1480,6 +1481,8 @@ class Pipeline:
     def stage_code(
         self, brief, worktree_root=None, repair_notes="", *, parent_files=None
     ):
+        from coder import StalledVerificationFailed
+
         graph = self.make_coder(
             brief, worktree_root, repair_notes, parent_files=parent_files
         )
@@ -1487,7 +1490,7 @@ class Pipeline:
             state = drive_to_settled(
                 graph.run, graph.run, self._plan_policy, limit=self.drive_limit
             )
-        except InvalidPlan as exc:
+        except (InvalidPlan, StalledVerificationFailed) as exc:
             return False, {"fatal": str(exc)}, worktree_root
         if not isinstance(state, dict) or state.get("drive_exhausted"):
             return False, state, "coder drive exhausted"
