@@ -2055,23 +2055,18 @@ def print_queue_proof(config, issue_key=None, reader=None, provenance=None):
     env = config.get("environment", {})
     base_url = env.get("TWT_BASE_URL", os.environ.get("TWT_BASE_URL", "http://twt/v1"))
     uds = env.get("TWT_UDS", os.environ.get("TWT_UDS", "/run/twt/gateway.sock"))
-    prov = provenance
-    if prov is None:
-        try:
+    try:
+        if provenance is None:
             from backend.shared import twt_provenance
 
-            prov = twt_provenance
-        except ImportError:
-            prov = None
-    if prov is not None:
-        try:
-            prov.require_gateway_feature(CEILING_FEATURE, base_url, uds)
-        except Exception as error:
-            print(
-                f"PROOF FAILED: gateway does not support {CEILING_FEATURE}: {error}",
-                file=sys.stderr,
-            )
-            return 1
+            provenance = twt_provenance
+        provenance.require_gateway_feature(CEILING_FEATURE, base_url, uds)
+    except Exception as error:
+        print(
+            f"PROOF FAILED: cannot verify gateway feature {CEILING_FEATURE}: {error}",
+            file=sys.stderr,
+        )
+        return 1
 
     root = Path(config["state_dir"]).resolve()
     status_path = root / "status.json"
