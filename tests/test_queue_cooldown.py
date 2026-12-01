@@ -72,6 +72,49 @@ class DefaultQueueModel(model_router._BoundedHistory, DefaultGatewayModel):
     pass
 
 
+class QueueRetryPolicyTest(unittest.TestCase):
+    def test_unchanged_terminal_failure_is_parked(self):
+        inputs = {"body_hash": "original", "head": "abc"}
+        job = {"retry_input": inputs}
+        with tempfile.TemporaryDirectory() as directory:
+            for detail in (
+                "missing planned verification file: tests/test_old.py",
+                "coder model-call budget exhausted after 40 calls",
+                "gateway tier exhausted: upstream HTTP 403 payment required",
+            ):
+                with self.subTest(detail=detail):
+                    summary = {"result": {"status": "LIMITED", "detail": detail}}
+                    with self.assertRaisesRegex(queue_runner.SafetyStop, detail):
+                        queue_runner.queue_retry_count(
+                            Path(directory), job, summary, inputs
+                        )
+                    self.assertEqual(
+                        queue_runner.queue_retry_count(
+                            Path(directory), job, summary, {**inputs, "head": "def"}
+                        ),
+                        0,
+                    )
+
+    def test_transient_failure_can_be_retried_exactly_once(self):
+        inputs = {"body_hash": "original", "head": "abc"}
+        job = {"retry_input": inputs}
+        summary = {"result": {"status": "LIMITED", "detail": "upstream HTTP 429"}}
+        with tempfile.TemporaryDirectory() as directory:
+            count = queue_runner.queue_retry_count(
+                Path(directory), job, summary, inputs
+            )
+            self.assertEqual(count, 1)
+            job["transient_retries"] = count
+            with self.assertRaisesRegex(queue_runner.SafetyStop, "HTTP 429"):
+                queue_runner.queue_retry_count(Path(directory), job, summary, inputs)
+            summary["result"]["detail"] = (
+                "pipeline error: queue stop requested before dispatch"
+            )
+            self.assertEqual(
+                queue_runner.queue_retry_count(Path(directory), job, summary, inputs), 1
+            )
+
+
 class QueueGuardTest(unittest.TestCase):
     model_class = QueueModel
 
