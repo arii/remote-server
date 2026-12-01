@@ -882,13 +882,36 @@ def run_lint_gate(repo_root, worktree_root, base_ref="origin/main", log_fn=None)
     return PrepareResult(False, f"ruff check failed: {err_output}", evidence=ev)
 
 
+def merge_worktree_base(worktree_root, base_ref):
+    def git(*args):
+        return subprocess.run(
+            ["git", "-C", worktree_root, *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    if git("rev-parse", "--verify", "MERGE_HEAD").returncode == 0:
+        return PrepareResult(
+            False, "cannot update worktree: a merge is already in progress"
+        )
+    merge = git("merge", "--no-edit", "--no-autostash", base_ref)
+    if merge.returncode == 0:
+        return PrepareResult(True)
+    detail = f"git merge {base_ref} failed: {(merge.stderr or merge.stdout).strip()}"
+    if git("rev-parse", "--verify", "MERGE_HEAD").returncode == 0:
+        abort = git("merge", "--abort")
+        if abort.returncode:
+            detail += f"; git merge --abort failed: {abort.stderr.strip()}"
+    return PrepareResult(False, detail)
+
+
 def prepare_worktree_for_submit(
     repo_root, worktree_root, base_ref="origin/main", log_fn=None, evidence_fn=None
 ):
     """Prepare worktree for PR submission (#1394, #1744, #1872).
 
-    1. Rebases the worktree cleanly onto origin/main (with --autostash and
-       aborting on conflict so worktree is never left broken).
+    1. Merges origin/main into the worktree without rewriting branch commits.
     2. Atomically mirrors .agent_tool_receipt.json from repo root into worktree
        root if present so td agent submit-pr finds it without failing
        mandatory tool receipts check.
@@ -905,32 +928,19 @@ def prepare_worktree_for_submit(
         if log_fn:
             log_fn(msg)
 
-    # 1. Fetch origin/main and rebase worktree branch
-    try:
-        subprocess.run(
-            ["git", "-C", worktree_root, "fetch", "origin", "main"],
-            capture_output=True,
-            text=True,
-            check=False,
+    fetch = subprocess.run(
+        ["git", "-C", worktree_root, "fetch", "origin", "main"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if fetch.returncode:
+        return PrepareResult(
+            False, f"git fetch origin main failed: {fetch.stderr.strip()}"
         )
-        rebase = subprocess.run(
-            ["git", "-C", worktree_root, "rebase", "--autostash", base_ref],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if rebase.returncode != 0:
-            subprocess.run(
-                ["git", "-C", worktree_root, "rebase", "--abort"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            _log(
-                f"warning: auto-rebase onto {base_ref} failed: {rebase.stderr.strip()}"
-            )
-    except Exception as exc:
-        _log(f"warning: auto-rebase error: {exc}")
+    merged = merge_worktree_base(worktree_root, base_ref)
+    if not merged:
+        return merged
 
     # 2. Mirror .agent_tool_receipt.json from repo root into worktree root
     try:
@@ -1683,7 +1693,7 @@ class Pipeline:
             evidence_fn=self._record_format_evidence,
         )
         if not prep:
-            return False, f"format gate failed: {prep.detail}"
+            return False, f"submit preparation failed: {prep.detail}"
         argv = [
             "--json",
             "agent",
@@ -1871,6 +1881,12 @@ class Pipeline:
 
         worktree = self.checkpoint.get("inputs", {}).get("worktree", "")
         completed = self.checkpoint.get("stage")
+        if worktree and completed in ("init", "spec"):
+            merged = merge_worktree_base(worktree, "origin/main")
+            if not merged:
+                self.log("code", f"BLOCKED: {merged.detail}")
+                return self._result(BLOCKED, worktree, merged.detail, 0, started)
+            self._save_checkpoint()
         audit_cycles = 0
         repair_cycles = 0
         detail = self.checkpoint.get("repair_notes", "")
@@ -2077,7 +2093,7 @@ class Pipeline:
                 ):
                     evidence = (
                         "No changes to submit (branch matches base): verified changes "
-                        "already present on base branch after auto-rebase"
+                        "already present on base branch after merging main"
                     )
                     self.log("submit", f"ALREADY_MERGED: {evidence}")
                     detail = (

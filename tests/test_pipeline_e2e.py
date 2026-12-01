@@ -200,7 +200,18 @@ class TestRouting(AgentControlTestCase):
 
             def git(cwd, *args):
                 subprocess.run(
-                    ["git", "-C", str(cwd), *args], check=True, capture_output=True
+                    [
+                        "git",
+                        "-c",
+                        "user.name=Test",
+                        "-c",
+                        "user.email=test@example.invalid",
+                        "-C",
+                        str(cwd),
+                        *args,
+                    ],
+                    check=True,
+                    capture_output=True,
                 )
 
             repo.mkdir()
@@ -218,6 +229,10 @@ class TestRouting(AgentControlTestCase):
                 "initial",
             )
             git(repo, "worktree", "add", "-b", "agent/issue-1814", str(worktree))
+            (worktree / "target.py").write_text("ISSUE = True\n")
+            git(worktree, "add", "target.py")
+            git(worktree, "commit", "-m", "issue implementation")
+            git(worktree, "branch", "published-issue")
             kwargs = dict(
                 repo=str(repo),
                 issue_id=1814,
@@ -225,11 +240,24 @@ class TestRouting(AgentControlTestCase):
                 keep_worktree=True,
             )
             with (
-                mock.patch.dict(os.environ, {"DEEP_AGENT_STATE_DIR": str(state)}),
+                mock.patch.dict(
+                    os.environ,
+                    {
+                        "DEEP_AGENT_STATE_DIR": str(state),
+                        "GIT_AUTHOR_NAME": "Test",
+                        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+                        "GIT_COMMITTER_NAME": "Test",
+                        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+                    },
+                ),
                 mock.patch.object(ScriptedPipeline, "_save_budget"),
             ):
                 original = ScriptedPipeline([], **kwargs)
                 original._save_checkpoint(stage="spec", spec="validated spec")
+                (repo / "upstream.py").write_text("UPSTREAM = True\n")
+                git(repo, "add", "upstream.py")
+                git(repo, "commit", "-m", "upstream")
+                git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
                 artifact = worktree / original.spec_path
                 artifact.parent.mkdir(parents=True)
                 artifact.write_text("first sub-brief")
@@ -238,6 +266,10 @@ class TestRouting(AgentControlTestCase):
                 result = retry._run(0)
                 self.assertEqual(result["status"], pipeline_mod.APPROVED)
                 self.assertEqual(retry.calls, [(str(worktree), False)])
+                git(worktree, "merge-base", "--is-ancestor", "origin/main", "HEAD")
+                git(worktree, "merge-base", "--is-ancestor", "published-issue", "HEAD")
+                self.assertTrue((worktree / "upstream.py").is_file())
+                self.assertEqual(artifact.read_text(), "first sub-brief")
                 self.assertEqual(
                     result["events"][:2],
                     [
@@ -246,6 +278,9 @@ class TestRouting(AgentControlTestCase):
                     ],
                 )
 
+                unchanged = ScriptedPipeline([], **kwargs)
+                unchanged._load_checkpoint()
+                self.assertEqual(unchanged.checkpoint["spec"], "validated spec")
                 (worktree / "target.py").write_text("OLD = False\n")
                 changed = ScriptedPipeline([], **kwargs)
                 changed._load_checkpoint()
