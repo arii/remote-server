@@ -483,20 +483,9 @@ class Pipeline:
     def _enforce_commit_scope(self, audit):
         git = ["git", "-C", self.worktree, "--literal-pathspecs"]
         allowed = audit.coder_paths(audit.log.parent)
-        committed = subprocess.check_output(
-            [
-                *git,
-                "diff",
-                "--name-only",
-                "--no-renames",
-                "-z",
-                self.reviewed_head or self._merge_base(),
-                "HEAD",
-            ]
+        unexpected = audit.unaudited_commit_paths(
+            self.worktree, self._merge_base(), "HEAD", allowed
         )
-        unexpected = {
-            os.fsdecode(path) for path in committed.split(b"\0") if path
-        } - allowed
         if unexpected:
             raise RuntimeError(
                 "Saved commit includes paths without coder audit evidence: "
@@ -562,6 +551,8 @@ class Pipeline:
         return not failures, "\n\n".join(failures)
 
     def stage_submit(self):
+        if audit := queue_audit.current.get():
+            self._enforce_commit_scope(audit)
         title = self.intent.splitlines()[0][:70]
         payload = self._td(
             "agent",

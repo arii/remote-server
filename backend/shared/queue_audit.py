@@ -165,6 +165,24 @@ class QueueAudit:
                         paths.add(row["path"])
         return paths
 
+    @staticmethod
+    def unaudited_commit_paths(worktree, base, head, allowed):
+        changed = subprocess.check_output(
+            [
+                "git",
+                "-C",
+                worktree,
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                base,
+                head,
+                "--",
+            ]
+        )
+        return {os.fsdecode(path) for path in changed.split(b"\0") if path} - allowed
+
     def block(self, reason):
         self.halt_reason = reason
         self.stop.touch(mode=0o600)

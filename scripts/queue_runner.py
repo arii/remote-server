@@ -611,6 +611,11 @@ class QueueLedger:
                     print(review["line"], flush=True)
                 if review["verdict"]["unmet"]:
                     continue
+                if configured_hold(config, repo, number) or any(
+                    label["name"] == "hold"
+                    for label in issue_view(config, key, "labels")["labels"]
+                ):
+                    continue
                 checked_command(
                     self.gh
                     + [
@@ -1301,6 +1306,18 @@ def review_worker(directory):
         [*git, "merge-base", base, head], "find PR merge base"
     ).strip()
     patch = done_review.diff(request["checkout"], merge_base, head)
+    scope_findings = [
+        {
+            "item": "Remove this path: no successful coder mutation authorized it.",
+            "file": path,
+            "line": 1,
+        }
+        for path in sorted(
+            audit.unaudited_commit_paths(
+                request["checkout"], merge_base, head, audit.coder_paths(directory)
+            )
+        )
+    ]
     unavailable = None
     with twt_receipts.run(request["attempt_id"]):
         try:
@@ -1325,7 +1342,7 @@ def review_worker(directory):
             },
         )
         return 0
-    for finding in done_review.mock_findings(patch):
+    for finding in scope_findings + done_review.mock_findings(patch):
         if not any(
             (item["file"], item["line"]) == (finding["file"], finding["line"])
             for item in verdict["unmet"]
