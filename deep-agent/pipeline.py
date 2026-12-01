@@ -675,7 +675,9 @@ class Pipeline:
                     tools=["ls", "read_file", "delete"],
                     custom_tool_descriptions=CODER_FILE_TOOL_DESCRIPTIONS,
                 ),
-                worktree_file_middleware(self.worktree, tracker, repo=repo),
+                worktree_file_middleware(
+                    self.worktree, tracker, repo=repo, checkout=self.repo
+                ),
                 provider_retry_middleware(),
             ],
         )

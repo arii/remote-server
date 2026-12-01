@@ -601,9 +601,6 @@ class QueueLedger:
                         f"GitHub did not confirm the squash merge of {url}"
                     )
             if view.get("state") == "MERGED":
-                feedback = entry.get("coding_feedback")
-                if feedback and feedback["head"] == view["headRefOid"]:
-                    report_coding_outcome(config, feedback, "merged")
                 if worktree:
                     remove_merged_worktree(config["repo_paths"][repo], worktree, view)
                 sha = str((view.get("mergeCommit") or {}).get("oid") or "")[:7]
@@ -638,12 +635,14 @@ class QueueLedger:
             raise SafetyStop(
                 f"approved issue {key} did not record its PR URL and worktree"
             )
-        entry = {"issue": self.url(key), "pr": pr, "worktree": worktree}
+        entry = {
+            "issue": self.url(key),
+            "pr": pr,
+            "worktree": worktree,
+            "attempt_id": summary["attempt_id"],
+        }
         entries = self.status.setdefault("ledger_open_prs", {})
-        feedback = coding_feedback(summary)
-        if entries.get(key, {}).get("coding_feedback", {}).get(
-            "attempt_id"
-        ) != feedback["attempt_id"] or any(
+        if any(
             entries.get(key, {}).get(field) != value for field, value in entry.items()
         ):
             view = pr_head({"gh_command": self.gh}, repo, pr)
@@ -654,7 +653,6 @@ class QueueLedger:
                 or view["headRefName"] != f"agent/issue-{number}"
             ):
                 raise SafetyStop(f"PR does not match approved issue {key}: {pr}")
-            entry["coding_feedback"] = {**feedback, "head": view["headRefOid"]}
             entries[key] = entry
             write_json(self.status_path, self.status)
         return pr
@@ -1019,7 +1017,7 @@ def worker(job_dir):
         write_json(directory / name, value, owner)
 
     try:
-        from backend.shared import cli
+        from backend.shared import cli, twt_receipts
         import pipeline
         from openai import APIConnectionError
         from backend.shared import queue_audit, runs, s5tools
@@ -1036,6 +1034,13 @@ def worker(job_dir):
             os.environ.get("TWT_AUDIT_CONTAINER", "remote-twt-1"),
         )
         queue_audit.current.set(audit)
+        if models := job.get("stalled_models"):
+            twt_receipts.routing_decision.set(
+                {
+                    "issue": job["issue"]["repo"] + "#" + str(job["issue"]["number"]),
+                    "stalled_models": models,
+                }
+            )
         install_budget_guard(cap, directory, fatal, stops, audit)
         print(
             f"tier={tier} reason={job.get('tier_reason', 'default')}",
@@ -1647,33 +1652,18 @@ def require_retryable(config, summary, job, *, automatic=False):
         require_failed_pr_head(config, job, url)
 
 
-def coding_feedback(summary):
-    traces = summary.get("coding_trace_ids", [])
-    if not set(traces).issubset(summary["reconciliation"]["trace_ids"]):
-        raise SafetyStop("coding outcome includes unreconciled traces")
-    return {
-        "attempt_id": summary["attempt_id"],
-        "trace_ids": traces,
-    }
-
-
-def report_coding_outcome(config, feedback, outcome):
-    source = (
-        "import json, sys\n"
-        "from twt.store import Store\n"
-        "data=json.load(sys.stdin)\n"
-        "store=Store()\n"
-        "print(json.dumps(store.record_coding_outcome("
-        "data['attempt_id'],data['outcome'],data['trace_ids'])))\n"
-    )
-    container = config.get("environment", {}).get("TWT_AUDIT_CONTAINER", "remote-twt-1")
-    output = subprocess.check_output(
-        ["docker", "exec", "-i", container, "/app/venv/bin/python", "-c", source],
-        input=json.dumps({**feedback, "outcome": outcome}),
-        text=True,
-        timeout=15,
-    )
-    return json.loads(output)
+def stalled_models(directory, attempt_id):
+    models = set()
+    with (directory / f"audit-{attempt_id}.jsonl").open() as handle:
+        for line in handle:
+            row = json.loads(line)
+            if row["type"] == "model" and row["model"] == "route:strong":
+                models.update(
+                    (attempt["provider"], attempt["model"])
+                    for attempt in row["attempts"]
+                    if attempt["http_status"] == 200 and attempt["reason"] == "success"
+                )
+    return sorted(models)
 
 
 def stall_reason(summary):
@@ -1693,7 +1683,7 @@ def stall_reason(summary):
     return None
 
 
-def record_issue_hold(config, status, key, summary):
+def record_issue_hold(status, key, summary):
     result = summary.get("result", {})
     stall = stall_reason(summary)
     if result.get("status") != "HELD_ISSUE" and not stall:
@@ -1708,16 +1698,16 @@ def record_issue_hold(config, status, key, summary):
     status.get("deferred", {}).pop(key, None)
     skipped = status.setdefault("skipped", {})
     if stall:
-        models = report_coding_outcome(config, coding_feedback(summary), "stalled")
         retries = status.setdefault("stall_retries", {})
         first = retries.get(key)
         if not first or first["attempt_id"] == summary["attempt_id"]:
-            retries[key] = {"attempt_id": summary["attempt_id"], "reason": reason}
+            if not first:
+                retries[key] = {"attempt_id": summary["attempt_id"], "reason": reason}
             skipped.pop(key, None)
             if key not in status.setdefault("resume", []):
                 status["resume"].append(key)
             if not first:
-                print(f"ESCALATE {key}: {reason}; demoted={models}", flush=True)
+                print(f"ESCALATE {key}: {reason}", flush=True)
             return True
     skipped[key] = reason
     return True
@@ -1921,7 +1911,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     require_retryable(config, summary, job)
                 status.update(current=None, last_recovery=recovery)
                 if (
-                    record_issue_hold(config, status, current, summary)
+                    record_issue_hold(status, current, summary)
                     or record_provider_deferral(status, current, summary)
                     or summary.get("result", {}).get("status") == "INTERRUPTED"
                 ):
@@ -2160,6 +2150,16 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 directory.mkdir(mode=0o700, exist_ok=True)
                 runtime_directory = runtime_root / name
                 tier, tier_reason = "strong", "coding route"
+                stall = status.get("stall_retries", {}).get(key, {})
+                previous = status.get("attempts", {}).get(key, [])
+                retry_stall = bool(
+                    stall
+                    and not stall.get("retry_attempt_id")
+                    and (
+                        not previous
+                        or previous[-1]["attempt_id"] == stall["attempt_id"]
+                    )
+                )
                 job = {
                     "attempt_id": uuid.uuid4().hex,
                     "issue": {
@@ -2178,11 +2178,14 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     "environment": config.get("environment", {}),
                     "model_tier": tier,
                     "tier_reason": tier_reason,
-                    "stall_reason": status.get("stall_retries", {})
-                    .get(key, {})
-                    .get("reason"),
+                    "stall_reason": stall.get("reason") if retry_stall else None,
+                    "stalled_models": stalled_models(directory, stall["attempt_id"])
+                    if retry_stall
+                    else [],
                 }
                 write_json(directory / "job.json", job)
+                if retry_stall:
+                    stall["retry_attempt_id"] = job["attempt_id"]
                 status.update(current=key, started_at=time.time())
                 if status.get("retry") == key:
                     status.pop("retry")
@@ -2270,7 +2273,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         "exit_code": summary["exit_code"],
                     }
                 )
-                was_held = record_issue_hold(config, status, key, summary)
+                was_held = record_issue_hold(status, key, summary)
                 was_deferred = record_provider_deferral(status, key, summary)
                 if not was_deferred:
                     deferred.pop(key, None)

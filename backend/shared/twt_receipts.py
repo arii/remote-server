@@ -23,6 +23,7 @@ latest = contextvars.ContextVar("twt_request", default=None)
 # Per-call spend ceiling: a callable returning the X-Max-Cost-Usd value for the
 # next hosted request. Set by the queue's budget guard around each model call.
 ceiling = contextvars.ContextVar("twt_cost_ceiling", default=None)
+routing_decision = contextvars.ContextVar("twt_routing_decision", default=None)
 
 
 def capture(request):
@@ -30,6 +31,10 @@ def capture(request):
         limit = ceiling.get()
         if limit is not None:
             request.headers["X-Max-Cost-Usd"] = limit()
+        if decision := routing_decision.get():
+            request.headers["X-Routing-Decision"] = json.dumps(
+                decision, separators=(",", ":")
+            )
     scope = current.get()
     if scope is None or not request.url.path.endswith(
         ("/chat/completions", "/api/chat")

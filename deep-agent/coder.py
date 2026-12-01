@@ -1295,7 +1295,9 @@ class WriteTracker(set):
         return bool(commands) and all(self.checks.get(argv) for argv in commands)
 
 
-def worktree_file_middleware(worktree, written_files, *, repo=None, edit_scope=None):
+def worktree_file_middleware(
+    worktree, written_files, *, repo=None, edit_scope=None, checkout=None
+):
     from langchain.agents.middleware import wrap_tool_call
     from langchain_core.messages import ToolMessage
 
@@ -1323,6 +1325,14 @@ def worktree_file_middleware(worktree, written_files, *, repo=None, edit_scope=N
                     continue
                 try:
                     relative = worktree_file_key(worktree, path)
+                    if (
+                        checkout
+                        and call["name"] not in MUTATING_TOOLS
+                        and os.path.isabs(path)
+                        and relative == path.lstrip("/")
+                        and Path(path).is_relative_to(checkout)
+                    ):
+                        relative = str(Path(path).relative_to(checkout))
                     target = active_checkout_path(worktree, relative)
                     if (
                         os.path.isabs(path)
