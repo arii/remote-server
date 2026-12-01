@@ -1613,12 +1613,7 @@ def provider_retry_middleware():
 
     class RetryProviderTurn(AgentMiddleware):
         def wrap_model_call(self, request, handler):
-            try:
-                return handler(request)
-            except APIStatusError as error:
-                if not twt_receipts.retryable_provider_failure(error):
-                    raise
-                return handler(request)
+            return twt_receipts.retry_provider_turn(lambda: handler(request))
 
         async def awrap_model_call(self, request, handler):
             try:

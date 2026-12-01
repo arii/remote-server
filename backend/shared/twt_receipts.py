@@ -87,6 +87,22 @@ def retryable_provider_failure(error):
     return error.response.headers.get("X-Trace-Id") in current.get().ids
 
 
+def retry_provider_turn(call, *, require_healthy=False):
+    from openai import APIStatusError
+
+    try:
+        return call()
+    except APIStatusError as error:
+        if not retryable_provider_failure(error):
+            raise
+        if (
+            require_healthy
+            and error.body.get("error", error.body).get("healthy_candidate") is not True
+        ):
+            raise
+        return call()
+
+
 def tag(result):
     trace_id = latest.get()
     if trace_id:

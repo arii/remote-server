@@ -587,10 +587,20 @@ class QueueLedger:
                     review.get("head") != head
                     or review.get("base") != view["baseRefOid"]
                 ):
+                    if entry.get("review_retry_at", 0) > time.time():
+                        waiting = True
+                        continue
                     if self.status.get("current"):
                         waiting = True
                         continue
                     review = review_pr(config, key, entry, view)
+                    if "retry_at" in review:
+                        entry["review_retry_at"] = review["retry_at"]
+                        write_json(self.status_path, self.status)
+                        print(review["line"], flush=True)
+                        waiting = True
+                        continue
+                    entry.pop("review_retry_at", None)
                     entry["review"] = review
                     if review["verdict"]["unmet"]:
                         if key in self.status["completed"]:
@@ -1112,6 +1122,7 @@ def worker(job_dir):
         def capture_result(instance):
             instance.stall_reason = job.get("stall_reason")
             instance.review_feedback = job.get("review_feedback")
+            instance.resume_review = job.get("resume_review", False)
             instance.reviewed_head = job.get("reviewed_head")
             instance.prior_coder_models = prior_coder_models(directory)
             value = original_run(instance)
@@ -1160,6 +1171,17 @@ def worker(job_dir):
     if not fatal and not stops:
         if audit is not None and audit.hold_reason:
             result.update(status="HELD_ISSUE", hold_reason=audit.hold_reason)
+        elif result.get("status") == "REVIEW_UNAVAILABLE":
+            deadline = next(
+                event.get("retry_at")
+                for event in reversed(result["events"])
+                if event["stage"] == "review"
+            )
+            result.update(
+                status="DEFERRED_PROVIDER",
+                retry_at=review_retry_at(deadline),
+                resume_review=True,
+            )
         elif deferred_until is not None:
             result.update(status="DEFERRED_PROVIDER", retry_at=deferred_until)
         elif resume_provider:
@@ -1281,17 +1303,30 @@ def review_worker(directory):
         [*git, "merge-base", base, head], "find PR merge base"
     ).strip()
     patch = done_review.diff(request["checkout"], merge_base, head)
+    unavailable = None
     with twt_receipts.run(request["attempt_id"]):
-        verdict = done_review.review(
-            request["key"],
-            request["body"],
-            request["comments"],
-            patch,
-            prior_coder_models(directory),
-            audit,
-        )
+        try:
+            verdict = done_review.review(
+                request["key"],
+                request["body"],
+                request["comments"],
+                patch,
+                prior_coder_models(directory),
+                audit,
+            )
+        except done_review.ReviewUnavailable as error:
+            unavailable = error
     if not coverage(state)["reconciled"]:
         raise SafetyStop("PR review receipts did not reconcile")
+    if unavailable is not None:
+        write_json(
+            directory / "review-result.json",
+            {
+                "retry_at": review_retry_at(unavailable.retry_at),
+                "line": f"REVIEW {request['key']}: infrastructure failure: {unavailable}",
+            },
+        )
+        return 0
     for finding in done_review.mock_findings(patch):
         if not any(
             (item["file"], item["line"]) == (finding["file"], finding["line"])
@@ -1790,6 +1825,29 @@ def require_retryable(config, summary, job, *, automatic=False):
         require_failed_pr_head(config, job, url)
 
 
+def saved_review_pending(directory, summary, job):
+    result = summary.get("result") or {}
+    if result.get("resume_review") is True:
+        return True
+    if result.get("status") == "INTERRUPTED":
+        return job.get("resume_review") is True
+    if not (
+        result.get("status") == "BLOCKED"
+        and summary.get("attempt_id") == job["attempt_id"]
+    ):
+        return False
+    log = directory / f"audit-{job['attempt_id']}.jsonl"
+    if not log.exists():
+        return False
+    with log.open() as handle:
+        last = None
+        for line in handle:
+            last = json.loads(line)
+    return (
+        last is not None and last["type"] == "model" and last.get("phase") == "review"
+    )
+
+
 def coder_models(log):
     models = set()
     with log.open() as handle:
@@ -1944,6 +2002,13 @@ def halt_queue(root, status_path, status, reason):
 
 
 PR_RECONCILE_INTERVAL_SECONDS = 30
+
+
+def review_retry_at(deadline):
+    minimum = time.time() + PR_RECONCILE_INTERVAL_SECONDS
+    if type(deadline) in (int, float) and math.isfinite(deadline):
+        return max(minimum, deadline)
+    return minimum
 
 
 def wait_for_worker(process, source, reconcile):
@@ -2231,8 +2296,14 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 review_feedback = pr_review.get("verdict", {}).get("unmet")
                 name = issue["repo"].replace("/", "_") + "-" + str(issue["number"])
                 directory = root / name
+                resume_review = False
                 if (directory / "job.json").exists():
                     previous_job = read_json(directory / "job.json")
+                    summary_path = directory / "summary.json"
+                    summary = read_json(summary_path) if summary_path.exists() else {}
+                    resume_review = saved_review_pending(
+                        directory, summary, previous_job
+                    )
                     saved = previous_job["issue"]
                     if (saved["repo"], saved["number"]) != (
                         issue["repo"],
@@ -2240,10 +2311,6 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     ):
                         raise SafetyStop("issue differs from saved job")
                     if status.get("retry") != key:
-                        summary_path = directory / "summary.json"
-                        summary = (
-                            read_json(summary_path) if summary_path.exists() else {}
-                        )
                         try:
                             if not (
                                 resume
@@ -2317,6 +2384,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     "tier_reason": tier_reason,
                     "stall_reason": stall.get("reason") if retry_stall else None,
                     "review_feedback": review_feedback,
+                    "resume_review": resume_review,
                     "reviewed_head": pr_review.get("head") if review_feedback else None,
                     "stalled_models": stalled_models(directory, stall["attempt_id"])
                     if retry_stall

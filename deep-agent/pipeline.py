@@ -176,6 +176,7 @@ class Pipeline:
         self.submit_url = ""
         self.stall_reason = None
         self.review_feedback = None
+        self.resume_review = False
         self.reviewed_head = None
         self.prior_coder_models = set()
         self.already_resolved = None
@@ -828,12 +829,15 @@ class Pipeline:
         if (
             audit
             and self.submit_pr
-            and not self.review_feedback
-            and not self.submit_url
+            and (
+                self.resume_review or (not self.review_feedback and not self.submit_url)
+            )
         ):
             base = self._merge_base()
             committed = done_review.diff(self.worktree, base, "HEAD")
-            if committed and committed == done_review.diff(self.worktree, base):
+            if self.resume_review or (
+                committed and committed == done_review.diff(self.worktree, base)
+            ):
                 ok, detail = self._verify_submission(check, repo, audit)
                 if ok:
                     ok, url = self.stage_submit()
@@ -841,7 +845,7 @@ class Pipeline:
                 messages.append(
                     (
                         "user",
-                        "Verification failed on the saved changes. Keep the saved "
+                        "Verification or review failed on the saved changes. Keep the saved "
                         "work and address the exact errors below. Do not rediscover "
                         "the issue or rerun a failing check before addressing its "
                         "errors.\n\n"
@@ -903,6 +907,9 @@ class Pipeline:
                 cleaned, cleanup_detail = self.stage_cleanup(self.worktree)
                 if not cleaned:
                     self.events.append({"stage": "cleanup", "message": cleanup_detail})
+        except done_review.ReviewUnavailable as error:
+            status, detail = "REVIEW_UNAVAILABLE", str(error)
+            self.events.append({"stage": "review", "retry_at": error.retry_at})
         except Exception as error:
             status, detail = BLOCKED, f"{type(error).__name__}: {error}"
         return {
