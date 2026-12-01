@@ -52,7 +52,9 @@ class ScriptedPipeline(pipeline_mod.Pipeline):
     def stage_spec(self):
         return True, {}, "scripted spec"
 
-    def stage_code(self, brief, worktree_root=None, repair_notes=""):
+    def stage_code(
+        self, brief, worktree_root=None, repair_notes="", *, parent_files=None
+    ):
         self.calls.append((worktree_root, bool(repair_notes)))
         if getattr(self, "scripted_checks", None) is not None:
             self.verification_evidence = list(self.scripted_checks)
@@ -270,6 +272,37 @@ class TestRouting(AgentControlTestCase):
                 git(worktree, "merge-base", "--is-ancestor", "published-issue", "HEAD")
                 self.assertTrue((worktree / "upstream.py").is_file())
                 self.assertEqual(artifact.read_text(), "first sub-brief")
+                baseline = subprocess.check_output(
+                    ["git", "-C", str(worktree), "rev-parse", "HEAD"], text=True
+                ).strip()
+                later_file = worktree / "later.py"
+                later_file.write_text("LATER = True\n")
+                parent = {"target.py", "later.py"}
+                args = (
+                    str(worktree),
+                    baseline,
+                    parent,
+                    ["later.py"],
+                    original.spec_path,
+                )
+                self.assertEqual(
+                    pipeline_mod.subbrief_scope(*args),
+                    {"passed": True, "modified_files": ["later.py"], "violations": []},
+                )
+                self.assertEqual(
+                    pipeline_mod.subbrief_scope(*args[:2], {"later.py"}, *args[3:])[
+                        "violations"
+                    ],
+                    ["target.py"],
+                )
+                (worktree / "target.py").write_text("ISSUE = False\n")
+                git(worktree, "add", "target.py")
+                (worktree / "target.py").write_text("ISSUE = True\n")
+                self.assertEqual(
+                    pipeline_mod.subbrief_scope(*args)["violations"], ["target.py"]
+                )
+                git(worktree, "add", "target.py")
+                later_file.unlink()
                 self.assertEqual(
                     result["events"][:2],
                     [
@@ -849,6 +882,7 @@ class TestClaimAndReceiptGates(unittest.TestCase):
         )
         pipe.scripted_checks = [{"command": "pytest", "passed": True}]
         with (
+            mock.patch.dict(os.environ, {"NEBIUS_SPEND_CAP_USD": "5.0"}),
             mock.patch.object(
                 pipe,
                 "stage_submit",
@@ -860,12 +894,12 @@ class TestClaimAndReceiptGates(unittest.TestCase):
             ),
             mock.patch(
                 "backend.shared.runs.total_metered_spend",
-                return_value={"spent": 1.50, "unknown": 0},
+                return_value={"spent": 5.01, "unknown": 0},
             ),
         ):
             result = pipe.run()
         self.assertEqual(result["status"], pipeline_mod.BLOCKED)
-        self.assertIn("reconciled TwT cost receipt within $1.00 cap", result["detail"])
+        self.assertIn("reconciled TwT cost receipt within $5.00 cap", result["detail"])
 
     def test_receipt_gate_blocks_when_canonical_ledger_entry_missing(self):
         pipe = ScriptedPipeline(
@@ -897,6 +931,7 @@ class TestClaimAndReceiptGates(unittest.TestCase):
         )
         pipe.scripted_checks = [{"command": "pytest", "passed": True}]
         with (
+            mock.patch.dict(os.environ, {"NEBIUS_SPEND_CAP_USD": "5.0"}),
             mock.patch.object(
                 pipe,
                 "stage_submit",
@@ -908,7 +943,7 @@ class TestClaimAndReceiptGates(unittest.TestCase):
             ),
             mock.patch(
                 "backend.shared.runs.total_metered_spend",
-                return_value={"spent": 0.05, "unknown": 0},
+                return_value={"spent": 1.50, "unknown": 0},
             ),
         ):
             result = pipe.run()

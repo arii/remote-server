@@ -151,7 +151,7 @@ Closed issues are marked completed without dispatch.
 - An incomplete, valid `upper_bound` receipt reserves that amount. It counts
   against the cap and passes reconciliation without being called an actual bill.
   Missing hosted receipts and unbounded or malformed costs still halt the queue.
-- The cap defaults to **$1.00 per issue** and must be positive and at most $1.00.
+- The cap defaults to **$1.00 per issue** when omitted and must be positive and at most $5.00. The worker passes the configured ceiling to the pipeline receipt check.
   Checks happen before each subsequent model call: the last dispatched call can
   cross the cap. This is a
   recorded-spend gate, not a prediction of the next call's eventual charge.

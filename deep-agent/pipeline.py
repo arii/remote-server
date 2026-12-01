@@ -109,6 +109,29 @@ def planned_scope(root, plan, allowed, spec_path):
     return edits, verify_only
 
 
+def subbrief_scope(root, baseline, parent_files, planned_files, spec_path):
+    def paths(*args):
+        output = subprocess.check_output(["git", "-C", root, *args])
+        return {os.fsdecode(path) for path in output.split(b"\0") if path}
+
+    diff = ("diff", "--name-only", "--no-renames", "-z")
+    committed = paths(*diff, f"origin/main...{baseline}", "--")
+    edits = (
+        paths(*diff, baseline, "--")
+        | paths(*diff, "--cached", baseline, "--")
+        | paths("ls-files", "--others", "--exclude-standard", "-z")
+    )
+    edits.discard(spec_path)
+    violations = (committed - parent_files) | (
+        edits - (set(planned_files) & parent_files)
+    )
+    return {
+        "passed": not violations,
+        "modified_files": sorted(edits),
+        "violations": sorted(violations),
+    }
+
+
 def _count_run_rows(thread_id: str, trace_ids: set[str]):
     thread_prefix = json.dumps(thread_id)[:-1]
     exact_ids = [json.dumps(trace) for trace in trace_ids]
@@ -1233,7 +1256,9 @@ class Pipeline:
         payload = final_interrupt(interrupts)
         return {"decision": "approve", "plan": payload.get("plan", "")}
 
-    def make_coder(self, brief, worktree_root=None, repair_notes=""):
+    def make_coder(
+        self, brief, worktree_root=None, repair_notes="", *, parent_files=None
+    ):
         """Build an InitCoderGraph; repair cycles reuse worktree_root."""
         import coder
         import issue_generator
@@ -1244,6 +1269,7 @@ class Pipeline:
             for path, create in issue_generator.allowed_file_entries(brief).items()
         }
         scopes = {}
+        baseline = None
 
         def implement(task, plan, root, errors):
             edit_files, verify_only = scopes[plan]
@@ -1259,7 +1285,7 @@ class Pipeline:
             if errors or repair_notes:
                 kwargs["repair"] = True
                 kwargs["repair_files"] = tuple(edit_files)
-            elif root == self.checkpoint.get("inputs", {}).get("worktree"):
+            elif baseline or root == self.checkpoint.get("inputs", {}).get("worktree"):
                 kwargs["prior_files"] = coder.existing_implementation_files(
                     root, edit_files, committed=True
                 )
@@ -1402,6 +1428,13 @@ class Pipeline:
             thread_id=f"{self.thread_id}-coder-{int(time.time())}",
             max_fix_loops=0,
             max_replans=0,
+            scope_check=(
+                lambda root, planned: subbrief_scope(
+                    root, baseline, parent_files, planned, spec_path
+                )
+            )
+            if parent_files is not None
+            else None,
         )
         if worktree_root:
             # Same-worktree repair: skip provisioning, reuse the root
@@ -1411,7 +1444,12 @@ class Pipeline:
         provision = graph.provision_worktree
 
         def provision_with_spec():
+            nonlocal baseline
             root, error = provision()
+            if not error and parent_files is not None:
+                baseline = subprocess.check_output(
+                    ["git", "-C", root, "rev-parse", "HEAD"], text=True
+                ).strip()
             if not error and (not worktree_root or self.task_id):
                 issue_generator.write_spec(os.path.join(root, spec_path), brief)
             return root, error
@@ -1420,8 +1458,12 @@ class Pipeline:
         graph._pipeline_context = context
         return graph
 
-    def stage_code(self, brief, worktree_root=None, repair_notes=""):
-        graph = self.make_coder(brief, worktree_root, repair_notes)
+    def stage_code(
+        self, brief, worktree_root=None, repair_notes="", *, parent_files=None
+    ):
+        graph = self.make_coder(
+            brief, worktree_root, repair_notes, parent_files=parent_files
+        )
         try:
             state = drive_to_settled(
                 graph.run, graph.run, self._plan_policy, limit=self.drive_limit
@@ -1924,6 +1966,12 @@ class Pipeline:
         approved = completed in ("audit", "submit")
         precoded = completed == "code"
         if split and not (precoded or approved):
+            import issue_generator
+
+            parent_files = {
+                os.path.normpath(path)
+                for path in issue_generator.allowed_file_entries(spec)
+            }
             self.log("split", f"{len(subs)} sub-briefs")
             for sub, record in zip(subs, self.budget["sub_briefs"]):
                 if record["status"] == "done":
@@ -1936,7 +1984,9 @@ class Pipeline:
                     )
                 self._begin_stage(record)
                 ok, _code_state, root = self.stage_code(
-                    sub["brief"], worktree_root=worktree or None
+                    sub["brief"],
+                    worktree_root=worktree or None,
+                    parent_files=parent_files,
                 )
                 self._end_stage(record)
                 if not ok:
@@ -1959,7 +2009,9 @@ class Pipeline:
                     return self._coder_stopped(
                         record,
                         reason,
-                        root if isinstance(root, str) else worktree,
+                        (_code_state.get("worktree_root") or worktree)
+                        if isinstance(_code_state, dict)
+                        else worktree,
                         0,
                         started,
                     )
@@ -1978,12 +2030,36 @@ class Pipeline:
                         started,
                         partial=self._partial(),
                     )
+                edits = _code_state["gate"]["scope"]["modified_files"]
+                if edits:
+                    for args in (
+                        ["add", "-A", "--", *edits],
+                        [
+                            "commit",
+                            "--only",
+                            "-m",
+                            f"Complete sub-brief {record['id']}",
+                            "--",
+                            *edits,
+                        ],
+                    ):
+                        proc = subprocess.run(
+                            ["git", "--literal-pathspecs", "-C", worktree, *args],
+                            capture_output=True,
+                            text=True,
+                        )
+                        if proc.returncode:
+                            return self._coder_stopped(
+                                record,
+                                f"git {args[0]} failed: {proc.stderr or proc.stdout}",
+                                worktree,
+                                0,
+                                started,
+                            )
                 self._mark(record, "done", "run_check passed; pre-audit passed")
                 self.log("code", f"part {record['id']} done worktree={worktree}")
                 self._save_checkpoint()
             # The auditor reads the spec file: restore the whole brief.
-            import issue_generator
-
             issue_generator.write_spec(os.path.join(worktree, self.spec_path), spec)
             precoded = not detail
             if precoded:
@@ -2142,15 +2218,16 @@ class Pipeline:
             trace_ids = self.prior_trace_ids | (
                 receipts.ids if receipts is not None else set()
             )
-            if receipts is not None and not receipts.error:
-                spend = runs.total_metered_spend(ledger.LEDGER)
-                cost_usd = spend.get("spent", 0.0)
-                if cost_usd > 1.00:
-                    missing_receipts.append(
-                        "reconciled TwT cost receipt within $1.00 cap"
-                    )
-            else:
+            if receipts is None or receipts.error:
                 missing_receipts.append("reconciled TwT cost receipt")
+            elif (ceiling := os.environ.get("NEBIUS_SPEND_CAP_USD")) is not None:
+                cap = float(ceiling)
+                if not math.isfinite(cap) or cap <= 0:
+                    raise ValueError("NEBIUS_SPEND_CAP_USD must be finite and positive")
+                if runs.total_metered_spend(ledger.LEDGER)["spent"] > cap:
+                    missing_receipts.append(
+                        f"reconciled TwT cost receipt within ${cap:.2f} cap"
+                    )
 
             ledger_rows = _count_run_rows(self.thread_id, trace_ids)
             if ledger_rows is None or ledger_rows < 1:
