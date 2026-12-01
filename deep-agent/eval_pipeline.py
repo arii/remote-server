@@ -336,86 +336,43 @@ def eval_full_bugfix():
 
 
 def eval_coder_replan():
-    """Eval 2: first implement writes nothing -> gate fails ->
-    fix_loop retries with errors -> passes on the next turn."""
+    """A failed gate does not dispatch another implementation."""
     fixture = build_fixture()
     td = FixtureTd(fixture["repo"])
     attempts = []
 
-    def implement_flaky(brief, plan, worktree_root, errors):
+    def implement_noop(brief, plan, worktree_root, errors):
         attempts.append(list(errors))
-        if not errors:
-            return "no-op first attempt (simulated model miss)"
-        return _implement_ok(brief, plan, worktree_root, errors)
+        return "no-op (simulated model miss)"
 
-    pipe, result = _run_pipeline(fixture, td_run=td, implement_fn=implement_flaky)
-    retried = len(attempts) >= 2 and bool(attempts[1])
-    passed = result["status"] == pipeline_mod.APPROVED and retried
+    _, result = _run_pipeline(fixture, td_run=td, implement_fn=implement_noop)
     return {
         "name": "coder_replan",
-        "passed": passed,
-        "detail": f"status={result['status']} "
-        f"implement_attempts={len(attempts)} "
-        f"second_saw_errors={retried}",
+        "passed": result["status"] == pipeline_mod.BLOCKED and len(attempts) == 1,
+        "detail": f"status={result['status']} implement_attempts={len(attempts)}",
     }
 
 
 def eval_auditor_reject():
-    """Eval 3: coder passes gates but misses the requirement ->
-    AuditorGraph CHANGES_REQUESTED -> repair in the SAME worktree ->
-    APPROVED on audit cycle 2."""
+    """An audit rejection returns its cause without a repair run."""
     fixture = build_fixture()
     td = FixtureTd(fixture["repo"])
-
     reviews = []
+    note = "acceptance evidence missing for add()"
 
     def review_strict(payload, state):
         reviews.append(1)
-        if len(reviews) == 1:
-            return {
-                "decision": "reject",
-                "notes": "acceptance evidence missing for add()",
-            }
-        return {"decision": "approve"}
+        return {"decision": "reject", "notes": note}
 
-    seen_worktrees = []
-
-    real_make_coder = pipeline_mod.Pipeline.make_coder
-
-    def spy_make_coder(self, brief, worktree_root=None, repair_notes=""):
-        graph = real_make_coder(self, brief, worktree_root, repair_notes)
-        orig_run = graph.run
-
-        def spy_run(resume=None):
-            state = orig_run(resume)
-            if (
-                isinstance(state, dict)
-                and state.get("worktree_root")
-                and not state.get("__interrupt__")
-            ):
-                seen_worktrees.append(state["worktree_root"])
-            return state
-
-        graph.run = spy_run
-        return graph
-
-    pipeline_mod.Pipeline.make_coder = spy_make_coder
-    try:
-        _, result = _run_pipeline(fixture, review_fn=review_strict, td_run=td)
-    finally:
-        pipeline_mod.Pipeline.make_coder = real_make_coder
-    same_worktree = len(seen_worktrees) >= 2 and len(set(seen_worktrees)) == 1
-    passed = (
-        result["status"] == pipeline_mod.APPROVED
-        and result.get("audit_cycles", 0) >= 1
-        and same_worktree
-    )
+    _, result = _run_pipeline(fixture, review_fn=review_strict, td_run=td)
     return {
         "name": "auditor_reject",
-        "passed": passed,
-        "detail": f"status={result['status']} "
-        f"audit_cycles={result.get('audit_cycles')} "
-        f"same_worktree={same_worktree}",
+        "passed": (
+            result["status"] == pipeline_mod.CHANGES_REQUESTED
+            and len(reviews) == 1
+            and note in result["detail"]
+        ),
+        "detail": f"status={result['status']} reviews={len(reviews)}",
     }
 
 

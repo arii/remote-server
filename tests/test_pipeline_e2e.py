@@ -388,22 +388,23 @@ class TestRouting(AgentControlTestCase):
         self.assertIn("submit", stages)
         self.assertIn("cleanup", stages)
 
-    def test_reject_routes_repair_same_worktree(self):
+    def test_reject_stops_and_retains_worktree(self):
         pipe = ScriptedPipeline(
             [pipeline_mod.CHANGES_REQUESTED, pipeline_mod.APPROVED], submit_pr=False
         )
         result = pipe.run()
-        self.assertEqual(result["status"], pipeline_mod.APPROVED)
+        self.assertEqual(result["status"], pipeline_mod.CHANGES_REQUESTED)
         self.assertEqual(result["audit_cycles"], 1)
-        self.assertEqual(pipe.calls, [(None, False), ("/tmp/wt-1", True)])
+        self.assertEqual(result["worktree"], "/tmp/wt-1")
+        self.assertEqual(pipe.calls, [(None, False)])
 
-    def test_reject_exhausts_cycles(self):
+    def test_reject_does_not_use_prior_repair_limit(self):
         pipe = ScriptedPipeline(
             [pipeline_mod.CHANGES_REQUESTED] * 4, max_audit_cycles=2
         )
         result = pipe.run()
         self.assertEqual(result["status"], pipeline_mod.CHANGES_REQUESTED)
-        self.assertEqual(result["audit_cycles"], 2)
+        self.assertEqual(result["audit_cycles"], 1)
 
 
 @unittest.skipUnless(HAS_AGENT_DEPS, "needs deep-agent venv (langgraph)")

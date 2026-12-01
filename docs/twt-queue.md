@@ -218,7 +218,12 @@ systemctl --user start twt-queue.service
 `--retry` is a state-only operator command: it never launches a pipeline. It takes
 the supervisor lock, requires exactly one eligible manifest entry and a failed
 summary without a saved worker halt, and reconciles receipts before prioritizing
-the issue ahead of the normal manifest order. Both redispatch and `--retry` keep
+the issue ahead of the normal manifest order. A terminal failure parks immediately
+unless it is a timeout, connection error, HTTP 429 or 5xx. These transient failures
+allow one retry per issue body and issue-branch HEAD. For other failures, change
+the issue body or commit a fix before running `--retry`; it reports the saved cause
+when it refuses. An explicit operator stop or pause may be resumed without
+counting it as a transient retry. Both redispatch and `--retry` keep
 the issue's job directory, logs, receipt journals, branch and worktree in place.
 The stable task key is `owner/repo#N`; each attempt has its own receipt ID.
 No manifest edit is needed. A live supervisor,

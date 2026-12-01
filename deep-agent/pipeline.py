@@ -2,10 +2,8 @@
 
 Stage 1 runs ``td init``; Stage 2 drives ``IssueGeneratorGraph`` to a
 validated spec; Stage 3 drives ``InitCoderGraph`` in an isolated
-worktree; Stage 4 drives ``AuditorGraph``. Auditor rejections
-(``CHANGES_REQUESTED``) and deterministic blocks route the repair plan
-back into a repair ``InitCoderGraph`` bound to the SAME worktree (up to
-``max_audit_cycles``); ``APPROVED`` optionally submits via
+worktree; Stage 4 drives ``AuditorGraph``. Rejections stop the run
+with the recorded cause; ``APPROVED`` optionally submits via
 ``td submit-pr`` and then removes the worktree.
 
 Stdlib-only at import; langgraph loads lazily inside the graph
@@ -1266,12 +1264,6 @@ class Pipeline:
                     f"{self.thread_id}-edit-{time.time_ns()}",
                     coder._timeout(),
                     repo=self._repo_slug(),
-                    continuations=max(
-                        0,
-                        MAX_CONTINUATIONS_PER_SUBBRIEF
-                        - self._sub_continuations()
-                        - self.stage_continuations,
-                    ),
                     call_budget=self.calls_left(),
                     meter=meter,
                     cli_fallback=self.cli_fallback,
@@ -1309,9 +1301,6 @@ class Pipeline:
             finally:
                 self.stage_calls += meter.get("calls", 0)
                 self.stage_continuations += meter.get("continuations", 0)
-                # Out-of-band strong corrections (verify-fix) consume the same
-                # escalation budget as tier selection.
-                self.escalations_used += meter.get("strong_escalations", 0)
             summary, usage, calls, started, label, trace, verified, _ = result
             self.verification_evidence = coder.turn_verification_evidence(
                 meter, self._repo_slug(), trace
@@ -1354,19 +1343,7 @@ class Pipeline:
             planner = self.plan_fn or coder._default_plan_fn
             result = dict(planner(task, root, context))
             if not coder.marked_plan_files(result.get("plan", "")):
-                paths = ", ".join(path for path in allowed if path != spec_path)
-                retry = (
-                    "The previous reply did not name files in [files: ...] markers. "
-                    "Return numbered implementation steps with [files: path1, path2] "
-                    "on each step, not a bare file list. "
-                    f"Spec Allowed Files (excluding its artifact): {paths or '(none)'}."
-                )
-                context["errors"] = [*context.get("errors", []), retry]
-                result = dict(planner(task, root, context))
-                if not coder.marked_plan_files(result.get("plan", "")):
-                    raise coder.CoderBudgetExceeded(
-                        "BLOCKED: coder plan still has no [files: ...] markers after one retry"
-                    )
+                raise InvalidPlan("coder plan has no [files: ...] markers")
             plan_text = result["plan"]
             edit_files, verify_only = scopes[plan_text] = planned_scope(
                 root, plan_text, allowed, spec_path
@@ -1414,7 +1391,8 @@ class Pipeline:
             implement_fn=self.implement_fn or implement,
             td_runner=lambda args, cwd: self.td_run(list(args), cwd or self.repo),
             thread_id=f"{self.thread_id}-coder-{int(time.time())}",
-            **({"max_fix_loops": 0, "max_replans": 0} if repair_notes else {}),
+            max_fix_loops=0,
+            max_replans=0,
         )
         if worktree_root:
             # Same-worktree repair: skip provisioning, reuse the root
@@ -1518,6 +1496,9 @@ class Pipeline:
                 "key limit",
                 "timeout",
                 "timed out",
+                "connection error",
+                "connection refused",
+                "connection reset",
                 "no synced eligible",
                 "run twt sync",
                 "catalog",
@@ -1540,8 +1521,7 @@ class Pipeline:
             status = BUDGET_EXHAUSTED
             reason = (
                 f"{reason}; {self.budget['parent']['calls_used']}/"
-                f"{MAX_CALLS_PER_PARENT} calls used. Needs operator approval: "
-                "retry with --retry to start a fresh parent budget"
+                f"{MAX_CALLS_PER_PARENT} calls used; update the issue or branch before retrying"
             )
         else:
             self._mark(sub, "failed", str(reason)[:200])
@@ -1668,9 +1648,7 @@ class Pipeline:
             worktree_root,
             audit_fn=self.audit_fn,
             td_runner=lambda args: self.td_run(list(args), worktree_root),
-            # Single review pass: a rejection ends the stage as
-            # CHANGES_REQUESTED so the pipeline (not the auditor's
-            # internal loop) owns the repair cycle.
+            # A rejection ends the stage and the run.
             max_loops=1,
             preview_url=self.preview_url,
             spec_file=self.spec_path,
@@ -1686,13 +1664,15 @@ class Pipeline:
             return BLOCKED, state, (state.get("errors") or ["gate failed"])
         verdict = state.get("verdict", {}) or gen.build_verdict(dict(state))
         status = verdict.get("status", CHANGES_REQUESTED)
-        detail = verdict.get("findings", "") or "; ".join(verdict.get("errors", []))
+        detail = verdict.get("findings", "")
         try:
             semantic = json.loads(detail)
         except (ValueError, TypeError):
             semantic = {}
         if isinstance(semantic, dict) and semantic.get("truncated") is True:
             return BLOCKED, state, detail
+        if status != APPROVED:
+            detail = "; ".join(verdict.get("errors", [])) or detail or "audit rejected"
         return status, state, detail
 
     def stage_submit(self, worktree_root, title, body=""):
@@ -2047,23 +2027,14 @@ class Pipeline:
                 # Deterministic pre-audit gate (#1403)
                 pre_ok, failure_class, reason = self.pre_audit_check(worktree)
                 if not pre_ok:
-                    repair_cycles += 1
                     self.log("pre_audit", f"FAILED ({failure_class}): {reason[:200]}")
-                    detail = f"Pre-audit {failure_class} failure:\n{reason}"
-                    self._save_checkpoint(stage="spec", repair_notes=detail)
-                    if repair_cycles >= self.max_repair_cycles:
-                        return self._result(
-                            CHANGES_REQUESTED,
-                            worktree,
-                            f"repair cycles exhausted ({repair_cycles}/{self.max_repair_cycles}): pre-audit {failure_class}: {reason}",
-                            audit_cycles,
-                            started,
-                            repair_cycles=repair_cycles,
-                        )
-                    self.current_model_tier, self.escalations_used = self._next_tier(
-                        repair_cycles + 1, failure_class
+                    return self._result(
+                        BLOCKED,
+                        worktree,
+                        f"pre-audit {failure_class}: {reason}",
+                        audit_cycles,
+                        started,
                     )
-                    continue
                 self._save_checkpoint(stage="code", repair_notes="")
 
             status, _audit_state, detail = self.stage_audit(worktree)
@@ -2077,33 +2048,8 @@ class Pipeline:
                 self._save_checkpoint(stage="audit", repair_notes="")
                 break
             self.log("audit", f"{status}: {detail[:200]}")
-            if status == BLOCKED:
-                return self._result(
-                    BLOCKED,
-                    worktree,
-                    detail,
-                    audit_cycles,
-                    started,
-                    repair_cycles=repair_cycles,
-                )
-            self._save_checkpoint(stage="spec", repair_notes=detail)
-            audit_cycles += 1
-            repair_cycles += 1
-            if (
-                repair_cycles >= self.max_repair_cycles
-                or audit_cycles > self.max_audit_cycles
-            ):
-                return self._result(
-                    CHANGES_REQUESTED,
-                    worktree,
-                    detail,
-                    audit_cycles,
-                    started,
-                    repair_cycles=repair_cycles,
-                )
-            self.current_model_tier, self.escalations_used = self._next_tier(
-                repair_cycles + 1, "audit_semantic"
-            )
+            reason = "; ".join(map(str, detail)) if isinstance(detail, list) else detail
+            return self._result(status, worktree, reason, audit_cycles + 1, started)
 
         receipts = twt_receipts.current.get()
         if receipts is not None:

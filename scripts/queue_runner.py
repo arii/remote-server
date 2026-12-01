@@ -13,6 +13,7 @@ import datetime
 from decimal import Decimal, ROUND_FLOOR
 import fcntl
 import functools
+import hashlib
 import importlib
 import json
 import math
@@ -523,40 +524,65 @@ def skip_reason(issue):
     return issue.get("skip_reason")
 
 
-def failure_class(detail):
-    """Normalize a terminal failure into a repeatable class, or None.
+def retry_input(config, issue):
+    checkout = config["repo_paths"][issue["repo"]]
+    git = ["git", "-C", checkout]
+    branch = f"refs/heads/agent/issue-{issue['number']}"
+    head = subprocess.check_output(
+        git + ["for-each-ref", "--format=%(objectname)", branch], text=True, timeout=30
+    ).strip()
+    if not head:
+        head = subprocess.check_output(
+            git + ["rev-parse", "HEAD"], text=True, timeout=30
+        ).strip()
+    return {"body_hash": issue_body_hash(issue), "head": head}
 
-    Cosmetic details (counts, filenames, exact commands) differ run to
-    run while the root cause repeats; counting raw strings let 55 jobs
-    burn on the same few classes without ever tripping the common
-    blocker. Capacity and unknown failures return None: they stay on
-    the exact-match halt path instead of parking.
-    """
-    text = str(detail or "").lower()
-    if any(
-        term in text
-        for term in (
-            "repeated unchanged",
-            "dithered",
-            "repeated identical",
-            "stalled after",
+
+def issue_body_hash(issue):
+    return hashlib.sha256((issue.get("body") or "").encode()).hexdigest()
+
+
+def queue_retry_count(directory, job, summary, inputs):
+    """Return the next retry count or raise with the saved terminal cause."""
+    result = summary["result"]
+    reason = str(result.get("detail") or result.get("status") or "unknown failure")
+    previous = job.get("retry_input")
+    if previous is None:
+        checkpoint = directory / "state" / "pipeline-checkpoint.json"
+        previous = {
+            "body_hash": issue_body_hash(job["issue"]),
+            "head": read_json(checkpoint)["inputs"]["head"]
+            if checkpoint.exists()
+            else inputs["head"],
+        }
+    if previous != inputs:
+        return 0
+    attempts = job.get("transient_retries", 0)
+    if result.get("status") == "PAUSED_BY_USER" or reason == (
+        "pipeline error: queue stop requested before dispatch"
+    ):
+        return attempts
+    if transient_queue_failure(result) and attempts < 1:
+        return attempts + 1
+    raise SafetyStop(f"retry refused on unchanged issue body and HEAD: {reason}")
+
+
+def transient_queue_failure(result):
+    if result.get("status") not in {"LIMITED", "RUNNER_ERROR"}:
+        return False
+    reason = str(result.get("detail", "")).lower()
+    statuses = re.findall(r"\b(?:http|error code:)\s+(\d{3})\b", reason)
+    if "no provider available" in reason:
+        reason = reason.split("no provider available", 1)[1]
+        statuses = re.findall(r"\bhttp\s+(\d{3})\b", reason)
+    if statuses:
+        return all(code == "429" or code.startswith("5") for code in statuses)
+    return bool(
+        re.search(
+            r"\b(?:timed out|timeout(?:expired|error)?|connection(?:error| (?:error|reset|refused|aborted)))\b",
+            reason,
         )
-    ):
-        return "spin-repeat"
-    if "budget exhausted" in text or "call budget" in text:
-        return "budget-exhausted"
-    if (
-        "targeted verification failed" in text
-        or "no targeted verification" in text
-        or "targeted checks did not verify" in text
-        or "verification failed" in text
-    ):
-        return "verification-failed"
-    if "recursion limit" in text:
-        return "recursion-limit"
-    if "timed out" in text:
-        return "timeout"
-    return None
+    )
 
 
 def only_issue_keys(value):
@@ -1302,7 +1328,8 @@ def retry_issue(config_path, key):
         status = read_json(status_path)
         if status.get("current") or status.get("retry"):
             raise SafetyStop("resolve the current or pending retry before retrying")
-        saved = read_json(directory / "job.json")["issue"]
+        job = read_json(directory / "job.json")
+        saved = job["issue"]
         if (saved["repo"], saved["number"]) != (repo, issue["number"]):
             raise SafetyStop("retry issue differs from saved job")
         summary = read_json(directory / "summary.json")
@@ -1310,10 +1337,25 @@ def retry_issue(config_path, key):
             type(summary.get("exit_code")) is not int
             or summary["exit_code"] == 0
             or summary.get("halt_queue") is not False
+            or summary.get("attempt_id") != job.get("attempt_id")
         ):
             raise SafetyStop(
                 "retry requires a finished failed run without a saved halt"
             )
+        fresh = json.loads(
+            subprocess.check_output(
+                config.get("gh_command", ["gh"])
+                + ["api", f"repos/{repo}/issues/{number}"],
+                text=True,
+                timeout=30,
+            )
+        )
+        queue_retry_count(
+            directory,
+            job,
+            summary,
+            retry_input(config, {**issue, "body": fresh.get("body")}),
+        )
         runtime = Path(config["runtime_state_dir"])
         if not runtime.is_absolute():
             raise ValueError("runtime_state_dir must be absolute")
@@ -1529,9 +1571,17 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                 i
                 for i in issues
                 if f"{i['repo']}#{i['number']}" not in status["completed"]
+                and (
+                    f"{i['repo']}#{i['number']}" not in status.get("skipped", {})
+                    or f"{i['repo']}#{i['number']}" == status.get("retry")
+                )
                 and not skip_reason(i)
             ]
             if not pending:
+                if only is not None:
+                    key = next(iter(only))
+                    if key in status.get("skipped", {}):
+                        raise SafetyStop(status["skipped"][key])
                 if not is_standing:
                     status.update(done=True, current=None)
                     write_json(status_path, status)
@@ -1558,6 +1608,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                 if key in status["completed"]:
                     continue
                 if key in status.get("skipped", {}) and status.get("retry") != key:
+                    if only is not None:
+                        raise SafetyStop(status["skipped"][key])
                     continue
                 if status.get("retry") == key and key in status.get("skipped", {}):
                     # --retry unparks a pattern-parked issue; manifest holds
@@ -1608,13 +1660,34 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                     continue
                 name = issue["repo"].replace("/", "_") + "-" + str(issue["number"])
                 directory = root / name
+                inputs = retry_input(config, {**issue, "body": fresh.get("body")})
+                retry_count = 0
                 if directory.exists():
-                    saved = read_json(directory / "job.json")["issue"]
+                    previous_job = read_json(directory / "job.json")
+                    saved = previous_job["issue"]
                     if (saved["repo"], saved["number"]) != (
                         issue["repo"],
                         issue["number"],
                     ):
                         raise SafetyStop("issue differs from saved job")
+                    previous_summary = directory / "summary.json"
+                    if previous_summary.exists():
+                        last = read_json(previous_summary)
+                        if (
+                            last.get("attempt_id") == previous_job["attempt_id"]
+                            and last["exit_code"]
+                        ):
+                            try:
+                                retry_count = queue_retry_count(
+                                    directory, previous_job, last, inputs
+                                )
+                            except SafetyStop as error:
+                                status.setdefault("skipped", {})[key] = str(error)
+                                if status.get("retry") == key:
+                                    status.pop("retry")
+                                write_json(status_path, status)
+                                print(f"PARK {key} {error}", flush=True)
+                                continue
                 ledger.boundary()
                 held = ledger.claimed_elsewhere(key)
                 if held:
@@ -1640,6 +1713,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                 )
                 job = {
                     "attempt_id": uuid.uuid4().hex,
+                    "retry_input": inputs,
+                    "transient_retries": retry_count,
                     "issue": {
                         "repo": issue["repo"],
                         "number": issue["number"],
@@ -1726,6 +1801,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                 )
                 parked = None
                 if summary["exit_code"]:
+                    job["retry_input"] = retry_input(config, job["issue"])
+                    write_json(directory / "job.json", job)
                     blocker = {
                         key: summary["result"].get(key) for key in ("status", "detail")
                     }
@@ -1735,20 +1812,10 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                         else 1
                     )
                     status["blocker"] = blocker
-                    fclass = failure_class(summary["result"].get("detail"))
-                    parked = None
-                    if fclass is not None:
-                        # Deterministic failures repeat identically, so one
-                        # strike parks the issue instead of burning two more
-                        # full runs first. --retry still unparks.
-                        classes = status.setdefault("failure_classes", {}).setdefault(
-                            key, {}
-                        )
-                        classes[fclass] = classes.get(fclass, 0) + 1
-                        parked = (
-                            f"parked: {fclass} x{classes[fclass]} "
-                            f"(latest: {str(summary['result'].get('detail', ''))[:120]})"
-                        )
+                    try:
+                        queue_retry_count(directory, job, summary, job["retry_input"])
+                    except SafetyStop as error:
+                        parked = str(error)
                         status.setdefault("skipped", {})[key] = parked
                         status.update(consecutive_failures=0, blocker=None)
                 else:
@@ -1770,7 +1837,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                     write_json(status_path, status)
                     return 2
                 if parked is not None:
-                    print(f"PARK {key} {parked} --retry to unpark", flush=True)
+                    print(f"PARK {key} {parked}", flush=True)
                     write_json(status_path, status)
                     continue
                 if only is None:
