@@ -115,27 +115,18 @@ def _option(argv, *names):
     return None, rest
 
 
-def main(argv=None, *, task_id=None, attempt_id=None, prior_trace_ids=()):
-    """Subcommands: run-pipeline | eval-pipeline. Returns exit code."""
+def main(argv=None, *, task_id=None, attempt_id=None, issue_comments=()):
+    """Run the issue pipeline. Returns exit code."""
     args = list(argv if argv is not None else sys.argv[1:])
     if not args:
         return usage_error(
             "usage: python3 -m backend.shared.cli run-pipeline --intent <text> --repo <path>",
             "                                              [--issue <id>] [--submit-pr] [--local-only]",
             "                                              [--keep-worktree] [--qna-file PATH]",
-            "       python3 -m backend.shared.cli eval-pipeline",
         )
     command, args = args[0], args[1:]
-    if command == "eval-pipeline":
-        if args:
-            return usage_error("usage: python3 -m backend.shared.cli eval-pipeline")
-        import eval_pipeline
-
-        return eval_pipeline.main()
     if command != "run-pipeline":
-        return usage_error(
-            f"unknown command: {command}", "want: run-pipeline | eval-pipeline"
-        )
+        return usage_error(f"unknown command: {command}", "want: run-pipeline")
     intent, args = _option(args, "--intent")
     repo, args = _option(args, "--repo")
     issue, args = _option(args, "--issue")
@@ -175,11 +166,15 @@ def main(argv=None, *, task_id=None, attempt_id=None, prior_trace_ids=()):
         keep_worktree=keep,
         task_id=task_id,
         thread_id=attempt_id,
-        prior_trace_ids=prior_trace_ids,
+        issue_comments=issue_comments,
     )
     result = pipe.run()
     print(json_dumps(result))
-    return 0 if result["status"] == pipeline_mod.APPROVED else 1
+    return (
+        0
+        if result["status"] in {pipeline_mod.APPROVED, pipeline_mod.NO_CHANGES_NEEDED}
+        else 1
+    )
 
 
 def json_dumps(payload):

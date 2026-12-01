@@ -1,6 +1,4 @@
 {
-  "_comment": "Operator holds #2, #23 and #26 did not name a repository, so the runner conservatively holds those numbers in every repo. Human-decision hold #1377 applies only to arii/remote-server.",
-  "issues_file": "/absolute/remote-server/scripts/config/twt-queue-issues.json",
   "state_dir": "/absolute/queue-state",
   "runtime_state_dir": "/absolute/queue-state",
   "ledger_stamp_heartbeat": "/var/lib/ledger-stamp/ledger-stamp.heartbeat",
@@ -9,12 +7,11 @@
     "arii/remote-server": "/absolute/remote-server",
     "arii/boomtick": "/absolute/boomtick"
   },
-  "discover_repos": ["arii/remote-server", "arii/boomtick"],
+  "holds": {},
+  "repo_integration_commands": {},
   "runtime_command": [],
   "worker_python": "/opt/venvs/td/bin/python",
   "cap_usd": 5.0,
-  "max_common_failures": 3,
-  "strong_after_failures": 2,
   "inter_issue_delay_seconds": 60,
   "standing": true,
   "idle_poll_seconds": 60,

@@ -27,6 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from contextlib import contextmanager
+from contextvars import ContextVar
 
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 CHECKOUTS = {"arii/remote-server": "/srv/remote-server"}
@@ -60,12 +61,9 @@ CHECK_PREFIXES = (
 FRONTEND_VITEST_PREFIX = ("pnpm", "--filter", "frontend", "exec", "vitest", "run")
 REPO_CHECK_PREFIXES = {
     "arii/remote-server": (FRONTEND_VITEST_PREFIX,),
-    "arii/portfolio": (
-        ("pnpm", "run", "test"),
-        ("pnpm", "run", "build"),
-        ("pnpm", "run", "audit:fallow"),
-    ),
 }
+INTEGRATION_COMMANDS = ContextVar("integration_commands", default=(None, ()))
+PNPM_FROZEN_INSTALL = ("pnpm", "install", "--frozen-lockfile")
 CHECK_TIMEOUT = 300
 CHECK_OUTPUT_LIMIT = 4000
 TEST_FILE_RE = re.compile(r"^tests/test_[A-Za-z0-9_]+\.py$")
@@ -103,11 +101,33 @@ def check_prefixes(repo=None):
     return CHECK_PREFIXES
 
 
+def load_integration_commands(commands):
+    if not isinstance(commands, list) or any(
+        not isinstance(command, str) or not command.strip() or "\n" in command
+        for command in commands
+    ):
+        raise ValueError("integration commands must be nonempty single-line strings")
+    return tuple(tuple(shlex.split(command)) for command in commands)
+
+
+def integration_commands(repo):
+    configured_repo, commands = INTEGRATION_COMMANDS.get()
+    return commands if repo == configured_repo else ()
+
+
+def pnpm_configured(repo):
+    return PNPM_FROZEN_INSTALL in integration_commands(repo)
+
+
 def check_allowed(argv, repo=None):
     """True when argv starts with an allowlisted verify prefix, or
     runs one repo test file directly (python3 tests/test_x.py).
     repo adds that repo's profile prefixes (REPO_CHECK_PREFIXES)."""
     tupled = tuple(argv)
+    if tupled[:2] == ("pnpm", "install") and "--lockfile-only" in tupled[2:]:
+        return False
+    if tupled in integration_commands(repo):
+        return True
     unittest_argv = tupled[1:] if tupled[:1] == ("PYTHONPATH=./deep-agent",) else tupled
     if unittest_argv[:3] == UNITTEST_PREFIX:
         return len(unittest_argv) > 3 and all(
@@ -328,46 +348,51 @@ def _check_args_safe(prefix, args):
 
 
 def allowed_commands_text(repo=None):
-    """Human list of the allowlisted command heads (tool prompts)."""
-    return ", ".join(" ".join(p) for p in check_prefixes(repo)) + (
-        ", pnpm install --frozen-lockfile"
+    """Human list of the allowed command heads and exact integration commands."""
+    commands = (
+        *check_prefixes(repo),
+        *(argv for argv in integration_commands(repo) if check_allowed(argv, repo)),
+        PNPM_FROZEN_INSTALL,
+    )
+    return ", ".join(map(shlex.join, dict.fromkeys(commands))) + (
+        ", python3 tests/test_<module>.py"
         ", python3 -m unittest tests.test_<module>"
         ", PYTHONPATH=./deep-agent python3 -m unittest tests.test_<module>"
     )
 
 
 def verification_guidance(repo=None):
-    heads = ", ".join(" ".join(p) for p in check_prefixes(repo))
-    extra = ""
-    if repo == "arii/portfolio":
-        extra = (
-            f"This repo ({repo}) is not Python-first: use its own pnpm scripts "
-            "from the allowed heads instead of pytest/unittest. "
-        )
-    if repo == "arii/remote-server":
-        extra = (
-            f"For a frontend test use {' '.join(FRONTEND_VITEST_PREFIX)} "
-            "<path relative to frontend>, not root pnpm exec vitest. "
-        )
     return (
-        "Verification policy for run_check (overrides commands suggested in the issue):\n"
-        f"Allowed command heads: {heads}; python3 tests/test_NAME.py; "
-        "python3 -m unittest tests.test_NAME[.<TestCase>[.<test_method>]] "
-        "(optionally prefixed with PYTHONPATH=./deep-agent); "
-        "python3 -m pytest tests/test_pipeline_e2e.py for the integration remainder.\n"
-        "Replace NAME with an existing test module; read the repository's tests first. "
-        "Unit suites were removed from CI (issue #1827): verify Python changes "
-        "through the integration suite (console-e2e) plus targeted runs of the "
-        "remaining tests, never by adding new unit tests. "
-        "Run one command per call, without shell operators. "
-        f"{extra}"
-        "Do not use arbitrary npm scripts or dependency installs. "
-        "Git inspection alone does not verify an implementation."
+        f"Verification is the configured commands: {configured_checks_text(repo)}; "
+        "Verify lines in the issue that name other tests or commands don't apply."
     )
 
 
+def configured_checks_text(repo):
+    return ", ".join(map(shlex.join, integration_commands(repo))) or "none"
+
+
+def parse_configured_check(command, repo):
+    try:
+        argv = shlex.split(command)
+    except ValueError as exc:
+        raise ValueError(
+            f"{exc}. Allowed commands: {configured_checks_text(repo)}"
+        ) from exc
+    if tuple(argv) not in integration_commands(repo):
+        raise ValueError(
+            "command must exactly match one of: " + configured_checks_text(repo)
+        )
+    return argv
+
+
 def parse_check_command(command, repo=None):
-    argv = shlex.split(command)
+    try:
+        argv = shlex.split(command)
+    except ValueError as exc:
+        raise ValueError(
+            f"{exc}. Allowed commands: {allowed_commands_text(repo)}"
+        ) from exc
     if not argv or not check_allowed(argv, repo):
         raise ValueError(
             "command must start with one of: " + allowed_commands_text(repo)
@@ -417,12 +442,6 @@ def verification_env(checkout):
         if cur_bin and not path.startswith(cur_bin + os.pathsep) and path != cur_bin:
             env["PATH"] = cur_bin + os.pathsep + path
         env.pop("GIT_EXTERNAL_DIFF", None)
-        for key in (
-            "S5_BUDGET_STATE",
-            "PIPELINE_REQUIRE_CLAIM",
-            "PIPELINE_REQUIRE_RECEIPTS",
-        ):
-            env.pop(key, None)
         yield env
 
 
@@ -1049,22 +1068,3 @@ def search_web(
         return "\n".join(lines)
     except Exception as exc:
         return f"SEARCH_ERROR: {_one_line(exc)}"
-
-
-def link_worktree_node_modules(root, store):
-    """Symlink <store>/node_modules into <root>/frontend when absent (#1235).
-
-    Best-effort: returns True on link, False otherwise; never raises.
-    """
-    if not store:
-        return False
-    try:
-        store_nm = os.path.join(store, "node_modules")
-        target = os.path.join(root, "frontend", "node_modules")
-        if not os.path.isdir(store_nm) or os.path.lexists(target):
-            return False
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        os.symlink(store_nm, target, target_is_directory=True)
-        return True
-    except OSError:
-        return False

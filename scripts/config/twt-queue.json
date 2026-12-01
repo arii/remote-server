@@ -1,6 +1,5 @@
 {
   "_comment": "S5 container queue configuration. Secret-free.",
-  "issues_file": "/srv/remote-server/scripts/config/twt-queue-issues.json",
   "state_dir": "/srv/repos/.twt-queue",
   "runtime_state_dir": "/srv/repos/.twt-queue",
   "pipeline_checkout": "/srv/remote-server",
@@ -12,24 +11,60 @@
     "arii/hrm": "/srv/repos/hrm",
     "arii/sf-promises": "/srv/repos/sf-promises"
   },
-  "discover_repos": [
-    "arii/remote-server",
-    "arii/boomtick"
-  ],
+  "holds": {
+    "#2": "Operator hold (repository unspecified)",
+    "#23": "Operator hold (repository unspecified)",
+    "#26": "Operator hold (repository unspecified)",
+    "arii/boomtick#1300": "Already fixed in merged main: qualified raw scope headings",
+    "arii/boomtick#1301": "Operator/provider investigation and timeout-policy decision",
+    "arii/boomtick#1305": "Needs authoritative provider billing confirmation",
+    "arii/boomtick#1306": "Already fixed in merged main: exact allowed path precedence",
+    "arii/boomtick#1501": "Operator hold: do not retry",
+    "arii/remote-server#1356": "Merged in deadcode cleanup",
+    "arii/remote-server#1357": "Merged in deadcode cleanup",
+    "arii/remote-server#1358": "Merged in deadcode cleanup",
+    "arii/remote-server#1359": "Already merged via arii/remote-server#1381",
+    "arii/remote-server#1361": "Human/design choice: adopt or retire MCP guard",
+    "arii/remote-server#1362": "Human/design choice: wire verdict schema or remove planned public API",
+    "arii/remote-server#1364": "Operator check required: external S5 scheduler caller",
+    "arii/remote-server#1367": "Already fixed in merged main: dependency caches excluded from intent-to-add",
+    "arii/remote-server#1369": "Already fixed in merged main: billable-only receipt ownership",
+    "arii/remote-server#1370": "Branch validation restored; merged CI green",
+    "arii/remote-server#1372": "Already fixed in merged main: existing repair diffs retained",
+    "arii/remote-server#1375": "Human policy choice: literal criteria versus semantic exceptions",
+    "arii/remote-server#1377": "Explicit hold: non-remote-server pipeline generalization/design",
+    "arii/sf-promises#126": "Needs live database access unavailable in this sandbox (10 failed attempts); re-enable when an integration DB is reachable"
+  },
+  "repo_integration_commands": {
+    "arii/remote-server": ["pnpm install --frozen-lockfile"],
+    "arii/boomtick": [
+      "pnpm install --frozen-lockfile",
+      "pnpm --filter @arii/boomtick-mcp run test src/mcp/http.test.ts src/lib/session_manager.roundtrip.test.ts",
+      "pnpm --filter @arii/boomtick-workflows run test src/gateway.test.ts"
+    ],
+    "arii/portfolio": [
+      "pnpm install --frozen-lockfile",
+      "pnpm run type-check",
+      "pnpm run build",
+      "pnpm run test:smoke"
+    ],
+    "arii/tech-dancer": [
+      "pnpm install --frozen-lockfile",
+      "pnpm run build",
+      "pnpm run test:e2e"
+    ],
+    "arii/hrm": ["pnpm install --frozen-lockfile", "pnpm run test:integration"]
+  },
   "runtime_command": [],
   "worker_python": "/opt/venvs/td/bin/python",
-  "worker_container": "remote-terminal-1",
-  "twt_container": "remote-twt-1",
   "cap_usd": 5.0,
-  "max_common_failures": 3,
-  "strong_after_failures": 2,
   "inter_issue_delay_seconds": 60,
   "standing": true,
   "idle_poll_seconds": 60,
   "environment": {
+    "PLAYWRIGHT_BROWSERS_PATH": "/opt/ms-playwright",
     "TWT_BASE_URL": "http://twt/v1",
-    "TWT_UDS": "/run/twt/gateway.sock",
-    "CODER_STRONG_MODEL": "route:strong"
+    "TWT_UDS": "/run/twt/gateway.sock"
   },
   "ledger_stamp_heartbeat": "/var/lib/ledger-stamp/ledger-stamp.heartbeat"
 }

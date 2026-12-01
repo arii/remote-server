@@ -3,7 +3,7 @@
 
 Host mode reads --config. Worker mode runs in the configured Python runtime,
 which may be reached through docker exec -i with this source on stdin.
-No provider credentials belong in configuration or issue manifests.
+No provider credentials belong in queue configuration.
 """
 
 import argparse
@@ -13,7 +13,6 @@ import datetime
 from decimal import Decimal, ROUND_FLOOR
 import fcntl
 import functools
-import hashlib
 import importlib
 import json
 import math
@@ -29,7 +28,6 @@ import uuid
 import zoneinfo
 
 
-ISSUE_CAP_USD = 1.0
 MAX_ISSUE_CAP_USD = 5.0
 
 
@@ -41,14 +39,6 @@ class SafetyStop(RuntimeError):
 
 class LedgerError(SafetyStop):
     """A ledger inconsistency that should park the issue."""
-
-
-class StrongRefused(RuntimeError):
-    """A strong-tier attempt that must not start; carries the result status."""
-
-    def __init__(self, status, detail):
-        super().__init__(detail)
-        self.status = status
 
 
 class BudgetStop(RuntimeError):
@@ -71,18 +61,6 @@ def write_json(path, value, owner=None):
     if owner is not None and os.geteuid() == 0:
         os.chown(temporary, *owner)
     os.replace(temporary, path)
-
-
-def claims_pr_valid(pr):
-    # Dummy comment to trigger change
-    """Return (ok, reason) for a PR: must close an issue and touch a test file."""
-    body = (pr.get("body") or "") if isinstance(pr, dict) else ""
-    if not re.search(r"Closes\s+#\d+", body):
-        return False, "PR body lacks 'Closes #<n>'"
-    files = pr.get("files") or []
-    if not any("test" in str(f) for f in files):
-        return False, "PR diff touches no test file"
-    return True, ""
 
 
 def receipt_total(ids, local_ids, receipts):
@@ -161,76 +139,6 @@ def refresh_spend(scope):
     return total["spent"] + unowned_cost
 
 
-STRONG_LABEL = "model:strong"
-STRONG_MIN_BUDGET_USD = 0.05
-# Result statuses that count as a coder failure toward auto-escalation.
-# Everything else (CONFIG_ERROR, STRONG_BUDGET_INSUFFICIENT, PAUSED_BY_USER,
-# RUNNER_ERROR, halts, budget stops) is an operator or infrastructure event.
-# BUDGET_EXHAUSTED (coder call cap hit after continuations, #1638) counts: a
-# stronger model may finish within the cap. BUDGET_UNSPLITTABLE does not: it is
-# a scoping problem that a stronger model would not fix.
-COUNTED_STATUSES = (
-    "BLOCKED_DETERMINISTIC",
-    "CHANGES_REQUESTED",
-    "BUDGET_EXHAUSTED",
-    "LIMITED",
-)
-
-
-def start_tier(fresh, failures, threshold):
-    """Starting model tier and reason for one attempt: label, then failures."""
-    labels = {
-        label.get("name") if isinstance(label, dict) else label
-        for label in fresh.get("labels", [])
-    }
-    if STRONG_LABEL in labels:
-        return "strong", "label:" + STRONG_LABEL
-    if failures >= threshold:
-        return "strong", f"auto-escalation:{failures}"
-    return "default", "default"
-
-
-def route_start_tier(fresh, tier, tier_reason, key, requested_tier):
-    from backend.shared import task_router
-
-    routing = task_router.route_issue(fresh)
-    if routing["tier"] == "strong" and tier != "strong":
-        tier = "strong"
-        tier_reason = f"{tier_reason}+{routing['tier_rule']}"
-        print(
-            f"WARNING {key} requested tier={requested_tier} "
-            f"but serving tier={tier} ({routing['tier_rule']})",
-            file=sys.stderr,
-            flush=True,
-        )
-    return tier, tier_reason, routing
-
-
-def counts_toward_escalation(summary):
-    return (
-        summary["exit_code"] != 0
-        and not summary["halt_queue"]
-        and not summary.get("budget_stop")
-        and summary["result"].get("status") in COUNTED_STATUSES
-    )
-
-
-def check_strong_start(cap, fatal):
-    """Refuse a strong attempt without enough remaining budget."""
-    strong = (os.environ.get("CODER_STRONG_MODEL") or "").strip() or "route:strong"
-    try:
-        remaining = cap - check_budget(None, cap)
-    except BudgetStop as error:
-        raise StrongRefused("STRONG_BUDGET_INSUFFICIENT", str(error)) from error
-    if remaining < STRONG_MIN_BUDGET_USD:
-        raise StrongRefused(
-            "STRONG_BUDGET_INSUFFICIENT",
-            f"${remaining:.4f} left under the ${cap:.2f} cap; "
-            f"strong tier needs ${STRONG_MIN_BUDGET_USD:.2f}",
-        )
-    return strong
-
-
 def check_budget(scope, cap):
     paid = refresh_spend(scope)
     if paid >= checked_cap(cap):
@@ -244,9 +152,6 @@ def ceiling_text(cap, paid):
         Decimal("0.000000001"), rounding=ROUND_FLOOR
     )
     return str(headroom) if headroom > 0 else None
-
-
-CEILING_FEATURE = "request_cost_ceiling"
 
 
 def gateway_exhaustion(error):
@@ -266,7 +171,16 @@ def gateway_exhaustion(error):
     return None
 
 
-def install_budget_guard(cap, directory, fatal, stops=None):
+def provider_defer_until(error):
+    if gateway_exhaustion(error) is None:
+        return None
+    deadline = error.body.get("error", error.body).get("retry_at")
+    if type(deadline) in (int, float) and math.isfinite(deadline) and deadline > 0:
+        return deadline
+    return time.time() + 300
+
+
+def install_budget_guard(cap, directory, fatal, stops=None, audit=None):
     """Per-issue cap: recorded spend plus each call's estimated worst case stays <= cap.
 
     The worst case is TwT's heuristic upper bound (catalog prices, one token per
@@ -308,28 +222,16 @@ def install_budget_guard(cap, directory, fatal, stops=None):
 
     gate = threading.Lock()
     active = []
-    checked = set()
 
     def admit(model):
         with gate:
+            if audit is not None and twt_receipts.current.get() is None:
+                audit.block("model dispatch has no TwT receipt journal")
             if active:
                 error = "concurrent model calls are refused under the hard spend cap"
                 fatal.append(error)
                 raise SafetyStop(error)
             first = [headroom()]
-            base = getattr(model, "openai_api_base", None)
-            if base is not None and base not in checked:
-                try:
-                    from backend.shared import twt_provenance
-                    from backend.shared import twt_transport
-
-                    twt_provenance.require_gateway_features(
-                        (CEILING_FEATURE,), base, twt_transport.uds_path()
-                    )
-                except Exception as error:
-                    fatal.append(str(error))
-                    raise SafetyStop(str(error)) from error
-                checked.add(base)
             active.append(model)
 
         def limit():
@@ -337,10 +239,6 @@ def install_budget_guard(cap, directory, fatal, stops=None):
             # the same call (a retry) re-settles spend first.
             return first.pop() if first else headroom()
 
-        # No queue phase: the gateway price-ranks every eligible model
-        # (free models at $0 lead on merit, then paid) under the headroom
-        # ceiling. Named phases hardcoded a provider waterfall instead of
-        # routing, so strong tasks burned free attempts first.
         return limit
 
     def release():
@@ -371,30 +269,35 @@ def install_budget_guard(cap, directory, fatal, stops=None):
 
     def guarded(original):
         @functools.wraps(original)
-        def call(*args, **kwargs):
+        def call(provider, model, base_url):
             guard()
-            return original(*args, **kwargs)
+            return original(provider, model, base_url, check_spend=provider != "twt")
 
         return call
 
     def gated(original):
         @functools.wraps(original)
         def call(self, *args, **kwargs):
-            # No phases and no replays: the gateway already fans each request
-            # out across providers with its own cooldowns and failover, so a
-            # finished gateway error is terminal for this call. BudgetStop
-            # still converts an unaffordable ceiling into a loud stop.
             limit = admit(self)
+            scope = twt_receipts.current.get()
+            previous = set(scope.ids) if scope is not None else set()
+            completed = False
             try:
                 with attempt_ceiling(limit):
-                    return original(self, *args, **kwargs)
+                    result = original(self, *args, **kwargs)
+                    completed = True
+                    return result
             except Exception as error:
                 stop = refused(error)
                 if stop is not None:
                     raise stop from error
                 raise
             finally:
-                release()
+                try:
+                    if audit is not None and scope is not None:
+                        audit.model(scope, previous, completed=completed)
+                finally:
+                    release()
 
         return call
 
@@ -402,59 +305,45 @@ def install_budget_guard(cap, directory, fatal, stops=None):
         @functools.wraps(original)
         async def call(self, *args, **kwargs):
             limit = admit(self)
+            scope = twt_receipts.current.get()
+            previous = set(scope.ids) if scope is not None else set()
+            completed = False
             try:
                 with attempt_ceiling(limit):
-                    return await original(self, *args, **kwargs)
+                    result = await original(self, *args, **kwargs)
+                    completed = True
+                    return result
             except Exception as error:
                 stop = refused(error)
                 if stop is not None:
                     raise stop from error
                 raise
             finally:
-                release()
+                try:
+                    if audit is not None and scope is not None:
+                        audit.model(scope, previous, completed=completed)
+                finally:
+                    release()
 
         return call
 
-    twt_receipts.ceiling_required = True
     model_router._remote_spec = guarded(model_router._remote_spec)
     history = model_router._BoundedHistory
     history._generate = gated(history._generate)
     history._agenerate = agated(history._agenerate)
 
 
-def ordered_issues(issues):
-    for issue in issues:
-        if (
-            not isinstance(issue, dict)
-            or not re.fullmatch(
-                r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*",
-                issue.get("repo", ""),
-            )
-            or type(issue.get("number")) is not int
-            or issue["number"] <= 0
-        ):
-            raise ValueError("issues need an owner/repo and a positive integer number")
-    return sorted(
-        issues,
-        key=lambda issue: (
-            issue.get("group") != "code-reaper",
-            issue.get("created_at", ""),
-        ),
-    )
-
-
 DISCOVERY_LIMIT = 100
 
 
-def discover_ready(config, issues, completed):
-    """Return open `ready` issues from `discover_repos` that the manifest lacks.
+def discover_ready(config, completed=()):
+    """Return eligible open `ready` issues from all configured checkouts.
 
-    Read-only: lists with `gh`, never edits labels or the manifest. A repo whose
+    Read-only: lists with `gh` and never edits labels. A repo whose
     listing fails is logged and skipped; nothing from it is dispatched.
     """
-    known = {(issue["repo"], issue["number"]) for issue in issues}
     found = []
-    for repo in config.get("discover_repos", []):
+    for repo in config["repo_paths"]:
         try:
             listed = json.loads(
                 subprocess.check_output(
@@ -474,178 +363,37 @@ def discover_ready(config, issues, completed):
                         str(DISCOVERY_LIMIT),
                     ],
                     text=True,
+                    timeout=30,
                 )
             )
             if not isinstance(listed, list):
                 raise ValueError("gh issue list did not return a list")
-        except (subprocess.CalledProcessError, OSError, ValueError) as error:
+        except (subprocess.SubprocessError, OSError, ValueError) as error:
             print(f"DISCOVERY {repo} skipped: {error}", flush=True)
             continue
         if len(listed) >= DISCOVERY_LIMIT:
             print(f"DISCOVERY {repo} hit the {DISCOVERY_LIMIT} issue limit", flush=True)
         for item in listed:
-            if "ready" not in {label.get("name") for label in item.get("labels", [])}:
-                continue
-            issue = {
-                "repo": repo,
-                "number": item["number"],
-                "created_at": item["createdAt"],
-                # Keep labels so label-based holds filter discovered issues.
-                "labels": [
-                    {"name": label["name"]}
-                    for label in item.get("labels", [])
-                    if isinstance(label.get("name"), str)
-                ],
-            }
-            ordered_issues([issue])
-            key = (repo, issue["number"])
+            labels = {label.get("name") for label in item.get("labels", [])}
+            number = item["number"]
+            if type(number) is not int or number <= 0:
+                raise SafetyStop(f"invalid issue number from GitHub for {repo}")
             if (
-                key in known
-                or f"{repo}#{issue['number']}" in completed
-                or skip_reason(issue)
+                "ready" not in labels
+                or "hold" in labels
+                or f"{repo}#{number}" in completed
+                or configured_hold(config, repo, number)
             ):
                 continue
-            known.add(key)
-            found.append(issue)
+            found.append(
+                {"repo": repo, "number": number, "created_at": item["createdAt"]}
+            )
     return sorted(found, key=lambda issue: issue["created_at"])
 
 
-def skip_reason(issue):
-    if issue.get("merged") is True or issue.get("fixed") is True:
-        return "already merged or fixed"
-    if issue.get("requires_human") is True:
-        return "requires a human decision"
-    labels = {
-        label.get("name") if isinstance(label, dict) else label
-        for label in issue.get("labels", [])
-    }
-    if "hold" in labels:
-        return "operator hold label"
-    return issue.get("skip_reason")
-
-
-def retry_environment(config):
-    probe = """
-import importlib.metadata as metadata
-import json
-import shutil
-import subprocess
-
-try:
-    td = metadata.distribution("boomtick-cli")
-except metadata.PackageNotFoundError:
-    pin = None
-else:
-    origin = json.loads(td.read_text("direct_url.json") or "{}")
-    pin = origin.get("vcs_info", {}).get("commit_id") or td.version
-rg = shutil.which("rg")
-print(json.dumps({
-    "td_pin": pin,
-    "rg_version": subprocess.check_output([rg, "--version"], text=True).splitlines()[0]
-    if rg else None,
-}))
-"""
-    fingerprint = json.loads(
-        subprocess.check_output(
-            config.get("runtime_command", [])
-            + [config["worker_python"], "-P", "-c", probe],
-            text=True,
-            timeout=30,
-        )
-    )
-    fingerprint["pipeline_revision"] = subprocess.check_output(
-        config.get("runtime_command", [])
-        + ["git", "-C", config["pipeline_checkout"], "rev-parse", "HEAD"],
-        text=True,
-        timeout=30,
-    ).strip()
-    for key, name in (
-        ("worker_image", config.get("worker_container")),
-        ("twt_image", config.get("twt_container")),
-    ):
-        if name:
-            image, revision = json.loads(
-                subprocess.check_output(
-                    [
-                        "docker",
-                        "inspect",
-                        "--type",
-                        "container",
-                        "--format",
-                        '[{{json .Image}},{{json (index .Config.Labels "org.opencontainers.image.revision")}}]',
-                        name,
-                    ],
-                    text=True,
-                    timeout=30,
-                )
-            )
-            fingerprint[key] = image
-            if key == "twt_image":
-                fingerprint["twt_revision"] = revision or None
-    return fingerprint
-
-
-def retry_input(config, issue, *, environment=None):
-    checkout = config["repo_paths"][issue["repo"]]
-    git = ["git", "-C", checkout]
-    branch = f"refs/heads/agent/issue-{issue['number']}"
-    head = subprocess.check_output(
-        git + ["for-each-ref", "--format=%(objectname)", branch], text=True, timeout=30
-    ).strip()
-    if not head:
-        head = subprocess.check_output(
-            git + ["rev-parse", "HEAD"], text=True, timeout=30
-        ).strip()
-    return {
-        "body_hash": issue_body_hash(issue),
-        "head": head,
-        "environment": retry_environment(config)
-        if environment is None
-        else environment,
-    }
-
-
-def issue_body_hash(issue):
-    return hashlib.sha256((issue.get("body") or "").encode()).hexdigest()
-
-
-def queue_retry_count(job, summary, inputs):
-    """Return the next retry count or raise with the saved terminal cause."""
-    result = summary["result"]
-    reason = str(result.get("detail") or result.get("status") or "unknown failure")
-    previous = job.get("retry_input") or {}
-    if any(
-        previous.get(key) != inputs[key] for key in ("body_hash", "head", "environment")
-    ):
-        return 0
-    attempts = job.get("transient_retries", 0)
-    if result.get("status") == "PAUSED_BY_USER" or reason == (
-        "pipeline error: queue stop requested before dispatch"
-    ):
-        return attempts
-    if transient_queue_failure(result) and attempts < 1:
-        return attempts + 1
-    raise SafetyStop(
-        f"retry refused on unchanged issue body, HEAD and environment: {reason}"
-    )
-
-
-def transient_queue_failure(result):
-    if result.get("status") not in {"LIMITED", "RUNNER_ERROR"}:
-        return False
-    reason = str(result.get("detail", "")).lower()
-    statuses = re.findall(r"\b(?:http|error code:)\s+(\d{3})\b", reason)
-    if "no provider available" in reason:
-        reason = reason.split("no provider available", 1)[1]
-        statuses = re.findall(r"\bhttp\s+(\d{3})\b", reason)
-    if statuses:
-        return all(code == "429" or code.startswith("5") for code in statuses)
-    return bool(
-        re.search(
-            r"\b(?:timed out|timeout(?:expired|error)?|connection(?:error| (?:error|reset|refused|aborted)))\b",
-            reason,
-        )
-    )
+def configured_hold(config, repo, number):
+    holds = config.get("holds", {})
+    return holds.get(f"{repo}#{number}") or holds.get(f"#{number}")
 
 
 def only_issue_keys(value):
@@ -683,7 +431,6 @@ LEDGER_AGENT = "S5-Queue"
 LEDGER_STALE_HOURS = 6
 # Form timestamps are naive, in the Agent Ledger Sheet's timezone.
 LEDGER_TIMEZONE = "America/Los_Angeles"
-PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
 STATUS_CODE = re.compile(r"[A-Z][A-Z0-9_]{1,63}")
 
 
@@ -766,8 +513,8 @@ class QueueLedger:
         self.status.setdefault("ledger_pending", []).append(row)
         write_json(self.status_path, self.status)
 
-    def boundary(self, merges=False):
-        """Retry queued posts once (a second failure is dropped), then confirm merges."""
+    def boundary(self):
+        """Retry queued posts once (a second failure is dropped)."""
         pending = self.status.pop("ledger_pending", [])
         if pending:
             write_json(self.status_path, self.status)
@@ -781,52 +528,77 @@ class QueueLedger:
                     ledger_write(LEDGER_AGENT, row["note"], row["status"], row["link"])
             except Exception as error:
                 ledger_log(f"retry failed, dropped: {type(error).__name__}")
-        if not merges:
-            return
+
+    def reconcile_prs(self, config, only):
+        waiting = False
         for key, entry in list(self.status.get("ledger_open_prs", {}).items()):
-            try:
-                view = json.loads(
-                    subprocess.check_output(
-                        self.gh
-                        + ["pr", "view", entry["pr"], "--json", "state,mergeCommit"],
-                        text=True,
-                    )
-                )
-            except Exception as error:
-                ledger_log(f"merge check failed for {key}: {type(error).__name__}")
+            if only is not None and key not in only:
                 continue
+            if key in (self.status.get("retry"), self.status.get("current")):
+                continue
+            repo, number = key.rsplit("#", 1)
+            url = entry["pr"]
+            view = pr_head(config, repo, url)
+            worktree = entry.get("worktree")
+            if view["headRefName"] != f"agent/issue-{number}":
+                raise SafetyStop(f"unexpected issue branch for {url}")
+            if view["state"] == "OPEN":
+                if not worktree:
+                    raise SafetyStop(f"missing issue worktree for {url}")
+                if view["isDraft"]:
+                    raise SafetyStop(f"factory PR is still a draft: {url}")
+                ci = head_ci(view)
+                if ci == "failed":
+                    if entry.get("failed_head") != view["headRefOid"]:
+                        entry["failed_head"] = view["headRefOid"]
+                        write_json(self.status_path, self.status)
+                        self.post(
+                            f"Later: current-head CI failed, {url}",
+                            "Later",
+                            entry["issue"],
+                        )
+                        print(f"CI FAILED {key} {view['headRefOid']} {url}", flush=True)
+                    if only is not None:
+                        raise SafetyStop(
+                            f"current-head CI failed: {url}; use --retry {key}"
+                        )
+                    continue
+                if ci != "green" or view["mergeStateStatus"] != "CLEAN":
+                    waiting = True
+                    continue
+                head = view["headRefOid"]
+                checked_command(
+                    self.gh
+                    + [
+                        "pr",
+                        "merge",
+                        url,
+                        "--repo",
+                        repo,
+                        "--squash",
+                        "--delete-branch",
+                        "--match-head-commit",
+                        head,
+                    ],
+                    f"squash merge {url}",
+                )
+                view = pr_head(config, repo, url)
+                if view["state"] != "MERGED" or view["headRefOid"] != head:
+                    raise SafetyStop(
+                        f"GitHub did not confirm the squash merge of {url}"
+                    )
             if view.get("state") == "MERGED":
+                if worktree:
+                    remove_merged_worktree(config["repo_paths"][repo], worktree, view)
                 sha = str((view.get("mergeCommit") or {}).get("oid") or "")[:7]
                 self.post(
                     f"merged {sha or 'unknown'} {entry['pr']}", "Done", entry["issue"]
                 )
+                print(f"MERGED {key} {sha} {url}", flush=True)
             if view.get("state") in ("MERGED", "CLOSED"):
                 self.status["ledger_open_prs"].pop(key)
                 write_json(self.status_path, self.status)
-
-    def claimed_elsewhere(self, key):
-        """Return a skip reason when another source holds a fresh Act claim or
-        the ledger cannot be read."""
-        link = self.url(key)
-        try:
-            rows = [r for r in ledger_rows() if (r.get("Link") or "").strip() == link]
-        except Exception as error:
-            ledger_log(f"read failed, skipping {key}: {type(error).__name__}")
-            return f"ledger unreadable ({type(error).__name__}), failing closed"
-        if not rows:
-            return None
-        latest = rows[-1]
-        source = (latest.get("Agent / Source") or "").strip()
-        if (latest.get("Status") or "").strip() != "Act" or source == LEDGER_AGENT:
-            return None
-        age = ledger_age_hours(
-            latest.get("Timestamp") or "",
-            datetime.datetime.fromtimestamp(time.time(), datetime.timezone.utc),
-        )
-        if age is not None and age >= self.stale_hours:
-            return None
-        shown = "unknown age" if age is None else f"{age:.1f}h old"
-        return f"fresh Act claim by {source[:40]} ({shown})"
+        return waiting
 
     def claim(self, key):
         link = self.url(key)
@@ -835,22 +607,39 @@ class QueueLedger:
         except Exception as error:
             self.defer({"claim": link, "run_id": self.run_id}, error)
 
-    def pr_problem(self, pr):
-        """Return why the PR claim cannot be shown valid, or "" when it can."""
-        try:
-            view = json.loads(
-                subprocess.check_output(
-                    self.gh + ["pr", "view", pr, "--json", "body,files"], text=True
-                )
+    def track_pr(self, key, summary):
+        result = summary.get("result") or {}
+        if summary.get("exit_code") != 0 or result.get("status") != "APPROVED":
+            return ""
+        repo, number = key.rsplit("#", 1)
+        pr, worktree = result.get("submit_url"), result.get("worktree")
+        if (
+            not isinstance(pr, str)
+            or not pr
+            or not isinstance(worktree, str)
+            or not worktree
+        ):
+            raise SafetyStop(
+                f"approved issue {key} did not record its PR URL and worktree"
             )
-            files = [f.get("path", "") for f in view.get("files") or []]
-        except Exception as error:
-            ledger_log(f"PR check failed: {type(error).__name__}")
-            return "pr_unverifiable"
-        ok, reason = claims_pr_valid({"body": view.get("body"), "files": files})
-        return "" if ok else reason
+        entry = {"issue": self.url(key), "pr": pr, "worktree": worktree}
+        entries = self.status.setdefault("ledger_open_prs", {})
+        if any(
+            entries.get(key, {}).get(field) != value for field, value in entry.items()
+        ):
+            view = pr_head({"gh_command": self.gh}, repo, pr)
+            if (
+                not re.search(
+                    rf"(?im)^Closes[ \t]+#{number}[ \t]*$", view.get("body") or ""
+                )
+                or view["headRefName"] != f"agent/issue-{number}"
+            ):
+                raise SafetyStop(f"PR does not match approved issue {key}: {pr}")
+            entries[key] = entry
+            write_json(self.status_path, self.status)
+        return pr
 
-    def result(self, key, summary, limit_hit=False):
+    def result(self, key, summary):
         link = self.url(key)
         run = f"queue run {self.run_id}"
         if summary is None:
@@ -858,22 +647,12 @@ class QueueLedger:
         result = summary.get("result") or {}
         code = str(result.get("status") or "UNKNOWN")
         code = code if STATUS_CODE.fullmatch(code) else "UNKNOWN"
-        pr = str(result.get("submit_url") or "")
         recon = summary.get("reconciliation") or {}
-        if not summary.get("exit_code") and code == "APPROVED" and PR_URL.fullmatch(pr):
-            if problem := self.pr_problem(pr):
-                return self.post(
-                    f"Later: invalid PR claim ({problem}), {run}", "Later", link
-                )
+        if pr := self.track_pr(key, summary):
             cost = recon.get("cost_usd")
             spend = f"${cost:.4f}" if type(cost) in (int, float) else "unknown"
             basis = recon.get("cost_basis") or "unknown"
             basis = basis if basis in ("upper_bound", "reported") else "unknown"
-            self.status.setdefault("ledger_open_prs", {})[key] = {
-                "issue": link,
-                "pr": pr,
-            }
-            write_json(self.status_path, self.status)
             return self.post(
                 f"PR {pr} opened, {run}, cost {spend} ({basis}), tests pass",
                 "Act",
@@ -885,8 +664,7 @@ class QueueLedger:
             )
         if code in ("BUDGET_EXHAUSTED", "BUDGET_UNSPLITTABLE"):
             return self.post(f"Needs Okay: {code}, {run}", "Needs Okay", link)
-        reason = "max_common_failures" if limit_hit else code
-        self.post(f"Later: {reason}, {run}", "Later", link)
+        self.post(f"Later: {code}, {run}", "Later", link)
 
 
 def coverage(state):
@@ -973,6 +751,11 @@ def coverage(state):
         "reconciled": True,
         "trace_ids": sorted(expected),
         "missing": [],
+        "request_ceiling_trace_ids": sorted(
+            trace
+            for trace, row in receipts.items()
+            if row.get("cost_source") == "request_ceiling"
+        ),
         "unknown_costs": 0,
         "cost_usd": exact,
         "ledger_cost_usd": totals["spent"],
@@ -1071,27 +854,18 @@ def worker(job_dir):
         EVAL_LEDGER=str(directory / "ledger.jsonl"),
         DEEP_AGENT_STATE_DIR=str(state),
         S5_CHECKOUT=str(repo),
-        NEBIUS_SPEND_CAP_USD=str(cap),
-        NEBIUS_ONLY="1",
         S5_ISSUE_PROVIDER="twt",
         S5_LOCAL_ONLY="0",
         OLLAMA_STRICT="0",
-        S5_BUDGET_STATE=str(directory / "budget.json"),
-        PIPELINE_REQUIRE_CLAIM="1",
-        PIPELINE_REQUIRE_RECEIPTS="1",
     )
-    for key in ("CODER_MODEL", "S5_AUDIT_MODEL", "S5_START_MODEL_TIER"):
-        os.environ.pop(key, None)
-    routing = job.get("routing") or {}
-    tier = job.get("model_tier", "default")
-    if tier == "strong":
-        os.environ["S5_START_MODEL_TIER"] = "strong"
+    tier = "strong"
     os.chdir(repo)
     result = {}
     stages = []
     fatal = []
     stops = []
-    strong_model = None
+    deferred_until = None
+    audit = None
     started = time.time()
 
     def save(name, value):
@@ -1100,55 +874,48 @@ def worker(job_dir):
     try:
         from backend.shared import cli
         import pipeline
-        from backend.shared import runs
+        from openai import APIConnectionError
+        from backend.shared import queue_audit, runs, s5tools
 
-        prior = coverage(state)
-        install_budget_guard(cap, directory, fatal, stops)
-        if tier == "strong":
-            strong_model = check_strong_start(cap, fatal)
+        s5tools.INTEGRATION_COMMANDS.set(
+            (
+                job["issue"]["repo"],
+                s5tools.load_integration_commands(job.get("integration_commands", [])),
+            )
+        )
+        audit = queue_audit.QueueAudit(
+            directory,
+            job["attempt_id"],
+            os.environ.get("TWT_AUDIT_CONTAINER", "remote-twt-1"),
+        )
+        queue_audit.current.set(audit)
+        install_budget_guard(cap, directory, fatal, stops, audit)
         print(
-            f"tier={tier} reason={job.get('tier_reason', 'default')}"
-            + (f" model={strong_model}" if strong_model else ""),
+            f"tier={tier} reason={job.get('tier_reason', 'default')}",
             file=sys.stderr,
             flush=True,
         )
-        if routing and not routing.get("error"):
-            try:
-                from backend.shared import task_router
-
-                task_router.log_decision(
-                    routing,
-                    issue_key=f"{job['issue']['repo']}#{job['issue']['number']}",
-                    requested_tier=job.get("requested_tier", tier),
-                    served_tier=tier,
-                )
-            except Exception as error:
-                print(f"routing audit skipped: {error}", file=sys.stderr, flush=True)
-        for stage in ("init", "spec", "code", "audit", "submit", "cleanup"):
+        for stage in ("init", "code", "verify", "submit", "cleanup"):
             original = getattr(pipeline.Pipeline, "stage_" + stage)
 
             def timed(original=original, stage=stage):
                 @functools.wraps(original)
                 def call(instance, *args, **kwargs):
+                    nonlocal deferred_until
                     mark = time.time()
                     entry = {"stage": stage, "started_at": mark}
                     try:
                         output = original(instance, *args, **kwargs)
                         entry["outcome"] = output[0]
-                        if stage == "code" and (directory / "budget.json").exists():
-                            entry["calls"] = read_json(directory / "budget.json")[
-                                "parent"
-                            ]["calls_used"]
-                        if stage == "audit" and isinstance(output[1], dict):
-                            entry["audit"] = {
-                                key: output[1].get(key)
-                                for key in ("valid", "verdict", "findings", "errors")
-                            }
                         if stage == "submit":
                             entry["submit_url"] = output[1]
                         return output
                     except BaseException as error:
                         entry["error"] = f"{type(error).__name__}: {error}"
+                        if stage == "code":
+                            deferred_until = provider_defer_until(error)
+                        if isinstance(error, APIConnectionError):
+                            fatal.append(f"TwT gateway unreachable: {error}")
                         raise
                     finally:
                         entry["elapsed_s"] = round(time.time() - mark, 3)
@@ -1186,19 +953,33 @@ def worker(job_dir):
             ],
             task_id=f"{issue['repo']}#{issue['number']}",
             attempt_id=job["attempt_id"],
-            prior_trace_ids=prior["trace_ids"],
+            issue_comments=issue.get("comments", []),
         )
-    except StrongRefused as error:
-        code = 1
-        result.update(status=error.status, detail=str(error))
     except BaseException as error:
         code = 1
-        result.update(status="RUNNER_ERROR", detail=f"{type(error).__name__}: {error}")
+        fatal.append(f"{type(error).__name__}: {error}")
+        result.update(status="RUNNER_ERROR", detail=fatal[-1])
     try:
         reconciliation = coverage(state)
     except BaseException as error:
         fatal.append(f"{type(error).__name__}: {error}")
         reconciliation = {"reconciled": False, "error": fatal[-1]}
+    if audit is not None and audit.halt_reason:
+        fatal.append(audit.halt_reason)
+    if (
+        "cap" in stops
+        or is_spend_cap(result)
+        or reconciliation.get("cost_usd", 0) >= cap
+    ):
+        fatal.append(
+            f"issue budget cap reached ({cap:.2f} USD): {result.get('detail', '')}"
+        )
+    if not fatal and not stops:
+        if audit is not None and audit.hold_reason:
+            result.update(status="HELD_ISSUE", hold_reason=audit.hold_reason)
+        elif deferred_until is not None:
+            result.update(status="DEFERRED_PROVIDER", retry_at=deferred_until)
+    code = 2 if fatal else code
     summary = {
         "attempt_id": job["attempt_id"],
         "issue": job["issue"]["number"],
@@ -1206,10 +987,8 @@ def worker(job_dir):
         "exit_code": code,
         "tier": tier,
         "tier_reason": job.get("tier_reason", "default"),
-        "strong_model": strong_model,
         "budget_stop": bool(stops),
         "result": result,
-        "budget": result.get("budget"),
         "stages": stages,
         "reconciliation": reconciliation,
         "halt_queue": bool(fatal),
@@ -1219,7 +998,7 @@ def worker(job_dir):
     save("summary.json", summary)
     sync_to_canonical_ledger(directory, summary)
     print(json.dumps(summary, default=str), flush=True)
-    return 2 if fatal else code
+    return code
 
 
 def recover(job_dir):
@@ -1264,7 +1043,16 @@ def recover(job_dir):
                 for entry in entries
                 if entry.get("local_only") is True
             }
-            scope.reconcile()
+            ceilings = {}
+            for entry in entries:
+                bound = entry.get("cost_ceiling")
+                if bound is None:
+                    continue
+                bound = float(bound)
+                if not math.isfinite(bound) or bound < 0:
+                    raise SafetyStop("invalid saved TwT request ceiling")
+                ceilings[entry["trace_id"]] = bound
+            scope.reconcile(missing_ceiling=ceilings)
             if scope.error:
                 raise SafetyStop(scope.error)
         result = coverage(state)
@@ -1359,15 +1147,16 @@ def reconcile_completed(config, root, status):
 
 
 def retry_issue(config_path, key):
+    only_issue_keys([key])
     repo, number = key.rsplit("#", 1)
     issue = {"repo": repo, "number": int(number)}
-    ordered_issues([issue])
     config = read_json(config_path)
-    cap = checked_cap(config.get("cap_usd", ISSUE_CAP_USD))
-    issues = read_json(config["issues_file"])
-    matches = [i for i in issues if (i["repo"], i["number"]) == (repo, issue["number"])]
-    if len(matches) != 1 or skip_reason(matches[0]):
-        raise SafetyStop("retry requires one eligible issue in the manifest")
+    cap = checked_cap(config["cap_usd"])
+    if not any(
+        (i["repo"], i["number"]) == (repo, issue["number"])
+        for i in discover_ready(config)
+    ):
+        raise SafetyStop(f"retry requires an eligible open ready issue: {key}")
     root = Path(config["state_dir"]).resolve()
     name = repo.replace("/", "_") + "-" + str(issue["number"])
     directory = root / name
@@ -1382,77 +1171,256 @@ def retry_issue(config_path, key):
         if (saved["repo"], saved["number"]) != (repo, issue["number"]):
             raise SafetyStop("retry issue differs from saved job")
         summary = read_json(directory / "summary.json")
-        if (
-            type(summary.get("exit_code")) is not int
-            or summary["exit_code"] == 0
-            or summary.get("halt_queue") is not False
-            or summary.get("attempt_id") != job.get("attempt_id")
-        ):
-            raise SafetyStop(
-                "retry requires a finished failed run without a saved halt"
-            )
-        fresh = json.loads(
-            subprocess.check_output(
-                config.get("gh_command", ["gh"])
-                + ["api", f"repos/{repo}/issues/{number}"],
-                text=True,
-                timeout=30,
-            )
-        )
-        queue_retry_count(
-            job,
-            summary,
-            retry_input(config, {**issue, "body": fresh.get("body")}),
-        )
+        require_retryable(config, summary, job)
         runtime = Path(config["runtime_state_dir"])
         if not runtime.is_absolute():
             raise ValueError("runtime_state_dir must be absolute")
         recovery = reconcile_job(
             config, Path(__file__).read_text(), directory, runtime / name
         )
-        spent = recovery.get("cost_usd")
-        if type(spent) not in (int, float) or not math.isfinite(spent) or spent < 0:
-            raise SafetyStop("retry requires known nonnegative prior spend")
-        if spent >= cap:
-            raise BudgetStop("issue budget exhausted; retry refused")
-        status["completed"] = [item for item in status["completed"] if item != key]
-        status.get("skipped", {}).pop(key, None)
-        status.update(retry=key, done=False)
-        write_json(status_path, status)
-        print(f"REQUEUED {key} prior_spend_usd={spent:.8f}")
+        queue_retry(status_path, status, key, recovery, cap)
     return 0
 
 
-def prune_landed_worktrees(config):
-    """Remove landed agent worktrees (incl. .queue-retry) in every configured checkout.
+def checked_command(argv, operation):
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise SafetyStop(f"{operation}: {error}") from error
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip()
+        raise SafetyStop(f"{operation} exited {result.returncode}: {detail}")
+    return result.stdout
 
-    The script keeps unmerged, dirty and non-agent trees and the operator
-    `queue-main` tree. A failure is logged and never stops the queue.
-    """
-    script = Path(config["pipeline_checkout"]) / "scripts" / "prune-worktrees.sh"
-    for repo, checkout in config["repo_paths"].items():
-        try:
-            result = subprocess.run(
-                ["bash", str(script), "--prune"],
-                cwd=checkout,
-                capture_output=True,
+
+def pr_head(config, repo, url):
+    match = re.fullmatch(rf"https://github\.com/{re.escape(repo)}/pull/([1-9]\d*)", url)
+    if not match:
+        raise SafetyStop("queue requires a saved PR in the issue repository")
+    try:
+        pr = json.loads(
+            subprocess.check_output(
+                config.get("gh_command", ["gh"])
+                + [
+                    "pr",
+                    "view",
+                    match[1],
+                    "--repo",
+                    repo,
+                    "--json",
+                    "url,state,headRefOid,isCrossRepository,statusCheckRollup,"
+                    "headRefName,isDraft,mergeStateStatus,mergeCommit,body",
+                ],
                 text=True,
-                timeout=300,
+                timeout=30,
             )
-        except (OSError, subprocess.SubprocessError) as error:
-            print(f"PRUNE {repo} failed: {error}", flush=True)
-            continue
-        if result.returncode != 0:
-            print(f"PRUNE {repo} failed: {result.stderr.strip()}", flush=True)
-        # Forward removals and the script's indented "(... failed/kept)" notes.
-        for line in result.stdout.splitlines():
-            if line.startswith(("PRUNE ", "      (")):
-                print(f"PRUNE {repo} {line.strip()}", flush=True)
+        )
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise SafetyStop(f"could not verify PR head CI for {url}: {error}") from error
+    if (
+        not isinstance(pr, dict)
+        or pr.get("url") != url
+        or pr.get("state") not in ("OPEN", "MERGED", "CLOSED")
+        or pr.get("isCrossRepository") is not False
+        or not isinstance(pr.get("headRefOid"), str)
+        or not re.fullmatch(r"[a-f0-9]{40}", pr["headRefOid"])
+        or not isinstance(pr.get("statusCheckRollup"), list)
+        or not all(isinstance(check, dict) for check in pr["statusCheckRollup"])
+        or not isinstance(pr.get("headRefName"), str)
+        or type(pr.get("isDraft")) is not bool
+        or not isinstance(pr.get("mergeStateStatus"), str)
+    ):
+        raise SafetyStop(f"queue requires verifiable current-head CI on PR {url}")
+    return pr
 
 
-def supervise(config_path, *, clear_halt=False, only_issue=None):
-    """One queue pass. `only_issues` (exactly one "owner/repo#N") is validated here,
-    before the lock or any GitHub call, and makes the stop terminal (see _supervise)."""
+def head_ci(pr):
+    checks = pr["statusCheckRollup"]
+    if any(
+        (
+            check.get("status") == "COMPLETED"
+            and check.get("conclusion")
+            in (
+                "FAILURE",
+                "TIMED_OUT",
+                "STARTUP_FAILURE",
+                "CANCELLED",
+                "ACTION_REQUIRED",
+            )
+        )
+        or check.get("state") in ("FAILURE", "ERROR")
+        for check in checks
+    ):
+        return "failed"
+    results = [
+        check.get("conclusion")
+        if check.get("status") == "COMPLETED"
+        else check.get("state")
+        for check in checks
+    ]
+    if "SUCCESS" in results and all(
+        result in ("SUCCESS", "SKIPPED", "NEUTRAL") for result in results
+    ):
+        return "green"
+    return "pending"
+
+
+def remove_merged_worktree(checkout, worktree, pr):
+    checkout, worktree = Path(checkout).resolve(), Path(worktree).resolve()
+    branch = pr["headRefName"]
+    git = ["git", "-C", str(checkout)]
+    refs = checked_command(
+        git + ["for-each-ref", "--format=%(objectname)", f"refs/heads/{branch}"],
+        f"inspect local branch {branch}",
+    ).splitlines()
+    if refs and refs != [pr["headRefOid"]]:
+        raise SafetyStop(f"refusing to delete {branch}: tip differs from merged PR")
+    listing = checked_command(
+        git + ["worktree", "list", "--porcelain", "-z"],
+        f"inspect registration for {worktree}",
+    )
+    if worktree == checkout or listing.startswith(f"worktree {worktree}\0"):
+        raise SafetyStop(f"refusing to remove the main checkout {worktree}")
+    if worktree.exists():
+        matching = f"branch refs/heads/{branch}"
+        fields = next(
+            (
+                item.split("\0")
+                for item in listing.split("\0\0")
+                if item.startswith(f"worktree {worktree}\0")
+            ),
+            (),
+        )
+        if matching not in fields or f"HEAD {pr['headRefOid']}" not in fields:
+            raise SafetyStop(
+                f"refusing to remove {worktree}: not the merged issue worktree"
+            )
+        status = checked_command(
+            [
+                "git",
+                "-C",
+                str(worktree),
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+            ],
+            f"inspect {worktree}",
+        )
+        if status:
+            raise SafetyStop(f"refusing to remove dirty worktree {worktree}")
+        checked_command(
+            git + ["worktree", "remove", "--force", str(worktree)],
+            f"remove merged worktree {worktree}",
+        )
+    if refs:
+        checked_command(
+            git + ["branch", "-D", "--", branch], f"delete merged branch {branch}"
+        )
+
+
+def require_failed_pr_head(config, job, url):
+    pr = pr_head(config, job["issue"]["repo"], url)
+    if pr["state"] != "OPEN":
+        raise SafetyStop(f"retry requires an open PR {url}")
+    if head_ci(pr) != "failed":
+        raise SafetyStop(f"no failed CI on current PR head {pr['headRefOid']}: {url}")
+
+
+def require_retryable(config, summary, job, *, automatic=False):
+    if (
+        type(summary.get("exit_code")) is not int
+        or summary.get("halt_queue") is not False
+        or summary.get("attempt_id") != job.get("attempt_id")
+    ):
+        raise SafetyStop(
+            "retry requires a failed or interrupted run without a saved halt"
+        )
+    if automatic:
+        result = summary.get("result") or {}
+        if not summary["exit_code"] or not (
+            result.get("status") in ("INTERRUPTED", "DEFERRED_PROVIDER", "RUNNER_ERROR")
+            or result.get("detail")
+            == "BudgetStop: queue stop requested before dispatch"
+            or summary.get("acknowledged_halt_reasons")
+        ):
+            raise SafetyStop("saved attempt requires an explicit retry")
+    if summary["exit_code"] == 0:
+        result = summary.get("result")
+        url = result.get("submit_url") if isinstance(result, dict) else None
+        if not isinstance(url, str) or not url:
+            raise SafetyStop(
+                "successful run has no submitted PR to check for failed CI"
+            )
+        require_failed_pr_head(config, job, url)
+
+
+def record_issue_hold(status, key, summary):
+    result = summary.get("result", {})
+    if result.get("status") != "HELD_ISSUE":
+        return False
+    reason = result["hold_reason"]
+    if (
+        not summary["exit_code"]
+        or not summary["reconciliation"]["reconciled"]
+        or not reason
+    ):
+        raise SafetyStop(f"invalid issue hold: {key}")
+    status.setdefault("skipped", {})[key] = reason
+    status.get("deferred", {}).pop(key, None)
+    return True
+
+
+def record_provider_deferral(status, key, summary):
+    result = summary.get("result", {})
+    if result.get("status") != "DEFERRED_PROVIDER":
+        return False
+    deadline = result["retry_at"]
+    if (
+        not summary["exit_code"]
+        or not summary["reconciliation"]["reconciled"]
+        or type(deadline) not in (int, float)
+        or not math.isfinite(deadline)
+        or deadline <= 0
+    ):
+        raise SafetyStop(f"invalid provider deferral: {key}")
+    status.setdefault("deferred", {})[key] = deadline
+    return True
+
+
+def queue_retry(status_path, status, key, recovery, cap):
+    spent = recovery.get("cost_usd")
+    if type(spent) not in (int, float) or not math.isfinite(spent) or spent < 0:
+        raise SafetyStop("retry requires known nonnegative prior spend")
+    if spent >= cap:
+        raise BudgetStop(
+            f"issue budget exhausted; retry refused: ${spent:.8f} / ${cap:.2f}"
+        )
+    status["completed"] = [item for item in status["completed"] if item != key]
+    status.get("skipped", {}).pop(key, None)
+    status.update(retry=key, done=False)
+    write_json(status_path, status)
+    print(f"REQUEUED {key} prior_spend_usd={spent:.8f}")
+
+
+def record_interruption(directory, job, recovery):
+    summary = {
+        "attempt_id": job["attempt_id"],
+        "repo": job["issue"]["repo"],
+        "issue": job["issue"]["number"],
+        "tier": job.get("model_tier"),
+        "exit_code": -signal.SIGTERM,
+        "halt_queue": False,
+        "halt_reasons": [],
+        "reconciliation": recovery,
+        "result": {"status": "INTERRUPTED", "detail": "worker stopped with SIGTERM"},
+    }
+    write_json(directory / "summary.json", summary)
+    sync_to_canonical_ledger(directory, summary)
+    return summary
+
+
+def supervise(config_path, *, clear_halt=False, only_issue=None, retry=False):
+    """Run standing discovery, or a bounded pass for one issue."""
     config = read_json(config_path)
     if only_issue is not None:
         only = only_issue_keys([only_issue])
@@ -1460,28 +1428,44 @@ def supervise(config_path, *, clear_halt=False, only_issue=None):
         only = (
             only_issue_keys(config["only_issues"]) if "only_issues" in config else None
         )
-    held = []
-    try:
-        return _supervise(config_path, clear_halt=clear_halt, only=only, held=held)
-    finally:
-        # Terminal stop once the lock was held, however the pass ended (done, halt or
-        # error). A second start that lost the lock race writes nothing.
-        if only is not None and held:
-            root = Path(config["state_dir"]).resolve()
-            (root / "STOP").touch(mode=0o600)
-            print("STOP only_issues pass ended; remove STOP to run again", flush=True)
+    return _supervise(config_path, clear_halt=clear_halt, only=only, retry=retry)
 
 
-def _supervise(config_path, *, clear_halt=False, only=None, held=None):
-    held = [] if held is None else held
+@contextmanager
+def supervisor_lock(root, status_path):
+    with (root / "queue.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            yield
+        except Exception as error:
+            halt_queue(root, status_path, None, f"{type(error).__name__}: {error}")
+            raise
+
+
+def halt_queue(root, status_path, status, reason):
+    (root / "STOP").touch(mode=0o600)
+    if status is None:
+        status = read_json(status_path) if status_path.exists() else {}
+    status.update(halted=True, reason=reason)
+    write_json(status_path, status)
+
+
+PR_RECONCILE_INTERVAL_SECONDS = 30
+
+
+def wait_for_worker(process, source, reconcile):
+    while True:
+        try:
+            process.communicate(source, timeout=PR_RECONCILE_INTERVAL_SECONDS)
+            return
+        except subprocess.TimeoutExpired:
+            source = None
+        reconcile()
+
+
+def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
     config = read_json(config_path)
-    cap = checked_cap(config.get("cap_usd", ISSUE_CAP_USD))
-    failure_limit = config.get("max_common_failures", 3)
-    if type(failure_limit) is not int or failure_limit < 1:
-        raise ValueError("max_common_failures must be a positive integer")
-    strong_after = config.get("strong_after_failures", 2)
-    if type(strong_after) is not int or strong_after < 1:
-        raise ValueError("strong_after_failures must be a positive integer")
+    cap = checked_cap(config["cap_usd"])
     root = Path(config["state_dir"]).resolve()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     runtime_root = Path(config["runtime_state_dir"])
@@ -1490,14 +1474,9 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
     pipeline_checkout = Path(config["pipeline_checkout"])
     if not pipeline_checkout.is_absolute():
         raise ValueError("pipeline_checkout must be absolute")
-    for repo in config.get("discover_repos", []):
-        if repo not in config["repo_paths"]:
-            raise ValueError("discover_repos entry has no repo_paths checkout: " + repo)
     source = Path(__file__).read_text()
     status_path = root / "status.json"
-    with (root / "queue.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        held.append(True)  # the lock is ours: an only_issues pass now ends with STOP
+    with supervisor_lock(root, status_path):
         # queue_status reads this to tell a live supervisor from a --retry
         # holding the same lock while the service is stopped.
         (root / "supervisor.pid").write_text(str(os.getpid()))
@@ -1512,13 +1491,23 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
         reconcile_completed(config, root, status)
         write_json(status_path, status)
         ledger = QueueLedger(config, status, status_path)
-        ledger.boundary(merges=True)
-        if status.get("current"):
-            current = status["current"]
+        ledger.boundary()
+        retry_key = next(iter(only)) if retry else None
+        if retry_key and status.get("retry"):
+            raise SafetyStop("resolve the pending retry before retrying")
+        if retry_key and not any(
+            retry_key == f"{issue['repo']}#{issue['number']}"
+            for issue in discover_ready(config)
+        ):
+            raise SafetyStop(
+                f"retry requires an eligible open ready issue: {retry_key}"
+            )
+        claimed = status.get("current")
+        if current := claimed or retry_key:
             try:
+                only_issue_keys([current])
                 repo, number = current.rsplit("#", 1)
                 issue = {"repo": repo, "number": int(number)}
-                ordered_issues([issue])
                 name = repo.replace("/", "_") + "-" + str(issue["number"])
                 directory = root / name
                 job = read_json(directory / "job.json")
@@ -1535,14 +1524,27 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                 summary = read_json(summary_path) if summary_path.exists() else {}
                 if summary.get("attempt_id") != job.get("attempt_id"):
                     summary = {}
+                if (
+                    claimed
+                    and not summary
+                    and clear_halt
+                    and (root / "STOP").exists()
+                    and status.get("reason")
+                    in (
+                        "worker exit disagrees with its summary",
+                        "worker exited without verifiable cost/reconciliation",
+                    )
+                ):
+                    summary = record_interruption(directory, job, recovery)
                 if summary.get("halt_queue") is True:
                     if not clear_halt:
-                        status.update(
-                            halted=True,
-                            reason=summary.get("halt_reasons")
+                        halt_queue(
+                            root,
+                            status_path,
+                            status,
+                            summary.get("halt_reasons")
                             or "saved worker halt requires operator clearance",
                         )
-                        write_json(status_path, status)
                         return 2
                     summary.update(
                         halt_queue=False,
@@ -1556,12 +1558,22 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                     and summary.get("exit_code") == 0
                     and current not in status["completed"]
                 ):
+                    ledger.track_pr(current, summary)
                     status["completed"].append(current)
+                if retry:
+                    require_retryable(config, summary, job)
                 status.update(current=None, last_recovery=recovery)
+                if (
+                    record_issue_hold(status, current, summary)
+                    or record_provider_deferral(status, current, summary)
+                    or summary.get("result", {}).get("status") == "INTERRUPTED"
+                ):
+                    status["last"] = summary
                 write_json(status_path, status)
             except Exception as error:
-                status.update(halted=True, reason=f"startup reconciliation: {error}")
-                write_json(status_path, status)
+                halt_queue(
+                    root, status_path, status, f"startup reconciliation: {error}"
+                )
                 return 2
         if status.get("halted") and not clear_halt:
             raise SafetyStop(
@@ -1569,11 +1581,15 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
             )
         if clear_halt:
             status.update(halted=False, reason=None, halt_acknowledged_at=time.time())
+            if retry:
+                try:
+                    queue_retry(status_path, status, current, recovery, cap)
+                except BudgetStop as error:
+                    write_json(status_path, status)
+                    print(str(error), file=sys.stderr)
+                    return 2
             (root / "STOP").unlink(missing_ok=True)
             write_json(status_path, status)
-        # Startup pass runs only after the claimed issue is reconciled, so
-        # a crashed run's worktree is never swept before its recovery.
-        prune_landed_worktrees(config)
         stopping = []
 
         def stop(_number, _frame):
@@ -1593,14 +1609,35 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
             and only is None
         )
         idle_delay = config.get("idle_poll_seconds", 60)
+        merge_deadline = None
 
         while True:
             if stopping or (root / "STOP").exists():
                 status.update(stopped=True, current=None)
                 write_json(status_path, status)
                 return 0
-            issues = ordered_issues(read_json(config["issues_file"]))
-            issues += discover_ready(config, issues, status["completed"])
+            try:
+                waiting = ledger.reconcile_prs(config, only)
+                if only is not None and waiting:
+                    if merge_deadline is None:
+                        merge_deadline = time.monotonic() + 300
+                        print(
+                            "Waiting for current-head CI and a clean merge state",
+                            flush=True,
+                        )
+                    if time.monotonic() >= merge_deadline:
+                        raise SafetyStop(
+                            "timed out waiting for authoritative current-head CI and a clean merge state"
+                        )
+                    time.sleep(
+                        max(1, min(idle_delay, merge_deadline - time.monotonic()))
+                    )
+                    continue
+            except SafetyStop as error:
+                status.update(halted=True, reason=str(error))
+                write_json(status_path, status)
+                raise
+            issues = discover_ready(config, status["completed"])
             issues.sort(
                 key=lambda issue: (
                     f"{issue['repo']}#{issue['number']}" != status.get("retry")
@@ -1612,65 +1649,39 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                 found = {f"{i['repo']}#{i['number']}" for i in issues}
                 for key in sorted(only - found):
                     print(
-                        f"ONLY {key} not in the manifest or ready discovery: nothing to run",
+                        f"ONLY {key} not eligible in ready discovery: nothing to run",
                         flush=True,
                     )
-            pending = [
-                i
-                for i in issues
-                if f"{i['repo']}#{i['number']}" not in status["completed"]
-                and (
-                    f"{i['repo']}#{i['number']}" not in status.get("skipped", {})
-                    or f"{i['repo']}#{i['number']}" == status.get("retry")
-                )
-                and not skip_reason(i)
-            ]
-            if not pending:
-                if only is not None:
-                    key = next(iter(only))
-                    if key in status.get("skipped", {}):
-                        raise SafetyStop(status["skipped"][key])
-                if not is_standing:
-                    status.update(done=True, current=None)
-                    write_json(status_path, status)
-                    return 0
-                print(
-                    f"IDLE: no ready issues discovered; sleeping {idle_delay}s...",
-                    flush=True,
-                )
-                ticks = int(idle_delay) if idle_delay >= 1 else 1
-                for _ in range(ticks):
-                    if stopping or (root / "STOP").exists():
-                        status.update(stopped=True, current=None)
-                        write_json(status_path, status)
-                        return 0
-                    time.sleep(1 if idle_delay >= 1 else idle_delay)
-                continue
-
+            deferred = status.setdefault("deferred", {})
+            eligible_at = time.time()
+            pending = []
             for issue in issues:
+                key = f"{issue['repo']}#{issue['number']}"
+                if key in status["completed"] or deferred.get(key, 0) > eligible_at:
+                    continue
+                if (
+                    key not in status.get("skipped", {})
+                    or key == status.get("retry")
+                    or key in status.get("resume", [])
+                    or key in deferred
+                ):
+                    pending.append(issue)
+            if not pending and only is not None:
+                key = next(iter(only))
+                if key in status.get("skipped", {}):
+                    print(f"HOLD {key}: {status['skipped'][key]}", flush=True)
+            dispatched = False
+            for issue in pending:
                 if stopping or (root / "STOP").exists():
                     status.update(stopped=True, current=None)
                     write_json(status_path, status)
                     return 0
                 key = f"{issue['repo']}#{issue['number']}"
-                if key in status["completed"]:
-                    continue
-                if key in status.get("skipped", {}) and status.get("retry") != key:
-                    if only is not None:
-                        raise SafetyStop(status["skipped"][key])
-                    continue
+                resume = key in status.get("resume", []) or key in deferred
                 if status.get("retry") == key and key in status.get("skipped", {}):
-                    # --retry unparks a pattern-parked issue; manifest holds
-                    # below still win over it.
+                    # --retry unparks a saved failure, not an operator hold.
                     status["skipped"].pop(key, None)
                     write_json(status_path, status)
-                reason = skip_reason(issue)
-                if reason:
-                    status.setdefault("skipped", {})[key] = reason
-                    if status.get("retry") == key:
-                        status.pop("retry")
-                    write_json(status_path, status)
-                    continue
                 if issue["repo"] not in config["repo_paths"]:
                     raise ValueError("no configured checkout for " + issue["repo"])
                 try:
@@ -1706,10 +1717,38 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                 if "ready" not in labels:
                     print(f"SKIP {key} not ready", flush=True)
                     continue
+                if "hold" in labels:
+                    print(f"SKIP {key} operator hold label", flush=True)
+                    continue
+                comments = []
+                if fresh.get("comments"):
+                    try:
+                        pages = json.loads(
+                            subprocess.check_output(
+                                config.get("gh_command", ["gh"])
+                                + [
+                                    "api",
+                                    "--paginate",
+                                    "--slurp",
+                                    f"repos/{issue['repo']}/issues/{issue['number']}/comments",
+                                ],
+                                text=True,
+                                timeout=30,
+                            )
+                        )
+                        comments = [
+                            comment["body"] for page in pages for comment in page
+                        ]
+                    except (
+                        subprocess.SubprocessError,
+                        OSError,
+                        ValueError,
+                        KeyError,
+                    ) as e:
+                        print(f"SKIP {key} comments refresh failed: {e}", flush=True)
+                        continue
                 name = issue["repo"].replace("/", "_") + "-" + str(issue["number"])
                 directory = root / name
-                inputs = retry_input(config, {**issue, "body": fresh.get("body")})
-                retry_count = 0
                 if directory.exists():
                     previous_job = read_json(directory / "job.json")
                     saved = previous_job["issue"]
@@ -1718,72 +1757,82 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                         issue["number"],
                     ):
                         raise SafetyStop("issue differs from saved job")
-                    previous_summary = directory / "summary.json"
-                    if previous_summary.exists():
-                        last = read_json(previous_summary)
-                        if (
-                            last.get("attempt_id") == previous_job["attempt_id"]
-                            and last["exit_code"]
+                    if status.get("retry") != key:
+                        summary_path = directory / "summary.json"
+                        summary = (
+                            read_json(summary_path) if summary_path.exists() else {}
+                        )
+                        try:
+                            require_retryable(
+                                config, summary, previous_job, automatic=not resume
+                            )
+                        except SafetyStop as error:
+                            if resume:
+                                raise
+                            result = summary.get("result") or {}
+                            reason = (
+                                result.get("hold_reason")
+                                or result.get("detail")
+                                or "; ".join(summary.get("halt_reasons") or [])
+                                or str(error)
+                            )
+                            status.setdefault("skipped", {})[key] = reason
+                            write_json(status_path, status)
+                            print(f"HOLD {key}: {reason}", flush=True)
+                            continue
+                        if not resume and record_provider_deferral(
+                            status, key, summary
                         ):
-                            try:
-                                retry_count = queue_retry_count(
-                                    previous_job, last, inputs
-                                )
-                            except SafetyStop as error:
-                                status.setdefault("skipped", {})[key] = str(error)
-                                if status.get("retry") == key:
-                                    status.pop("retry")
+                            if deferred[key] > time.time():
                                 write_json(status_path, status)
-                                print(f"PARK {key} {error}", flush=True)
+                                print(
+                                    f"DEFERRED {key} retry_at={deferred[key]}",
+                                    flush=True,
+                                )
                                 continue
-                ledger.boundary()
-                held = ledger.claimed_elsewhere(key)
-                if held:
-                    ledger_log(f"skip {key}: {held}")
-                    status.setdefault("ledger_skipped", {})[key] = held
-                    write_json(status_path, status)
-                    continue
+                        reconcile_job(config, source, directory, runtime_root / name)
+                        resume = True
+                        print(
+                            f"RESUME {key}: saved attempt {previous_job['attempt_id']}",
+                            flush=True,
+                        )
                 if stopping or (root / "STOP").exists():
                     status.update(stopped=True, current=None)
                     write_json(status_path, status)
                     return 0
                 directory.mkdir(mode=0o700, exist_ok=True)
                 runtime_directory = runtime_root / name
-                tier, tier_reason = start_tier(
-                    fresh, status.get("tier_failures", {}).get(key, 0), strong_after
-                )
-                # Deterministic task routing: raise the start tier when the
-                # task itself looks hard — never lowered below the
-                # escalation/label tier.
-                requested_tier = tier
-                tier, tier_reason, routing = route_start_tier(
-                    fresh, tier, tier_reason, key, requested_tier
-                )
+                tier, tier_reason = "strong", "coding route"
                 job = {
                     "attempt_id": uuid.uuid4().hex,
-                    "retry_input": inputs,
-                    "transient_retries": retry_count,
                     "issue": {
                         "repo": issue["repo"],
                         "number": issue["number"],
                         "title": fresh["title"],
                         "body": fresh.get("body") or "",
+                        "comments": comments,
                     },
                     "cap_usd": cap,
                     "checkout": config["repo_paths"][issue["repo"]],
                     "pipeline_checkout": config["pipeline_checkout"],
+                    "integration_commands": config.get(
+                        "repo_integration_commands", {}
+                    ).get(issue["repo"], []),
                     "environment": config.get("environment", {}),
                     "model_tier": tier,
-                    "requested_tier": requested_tier,
                     "tier_reason": tier_reason,
-                    "routing": routing,
                 }
                 write_json(directory / "job.json", job)
                 status.update(current=key, started_at=time.time())
                 if status.get("retry") == key:
                     status.pop("retry")
+                if key in status.get("resume", []):
+                    status["resume"].remove(key)
+                if resume:
+                    status.get("skipped", {}).pop(key, None)
                 write_json(status_path, status)
                 ledger.claim(key)
+                dispatched = True
                 print(f"START {key} tier={tier} reason={tier_reason}", flush=True)
                 with (directory / "run.log").open("a") as log:
                     process = subprocess.Popen(
@@ -1793,51 +1842,64 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                         stderr=subprocess.STDOUT,
                         text=True,
                     )
-                    process.communicate(source)
+                    wait_for_worker(
+                        process,
+                        source,
+                        lambda: (
+                            not (root / "STOP").exists()
+                            and ledger.reconcile_prs(config, only)
+                        ),
+                    )
                 audit_failures(config)
+                if process.returncode == -signal.SIGTERM:
+                    (root / "STOP").touch(mode=0o600)
+                    recovery = reconcile_job(
+                        config, source, directory, runtime_directory
+                    )
+                    summary = record_interruption(directory, job, recovery)
+                    status.update(current=None, last=summary, stopped=True)
+                    write_json(status_path, status)
+                    ledger.result(key, summary)
+                    return 0
                 summary_path = directory / "summary.json"
                 if not summary_path.exists():
-                    status.update(
-                        halted=True,
-                        reason="worker exited without verifiable cost/reconciliation",
-                        current=key,
+                    halt_queue(
+                        root,
+                        status_path,
+                        status,
+                        "worker exited without verifiable cost/reconciliation",
                     )
-                    write_json(status_path, status)
                     ledger.result(key, None)
                     return 2
                 summary = read_json(summary_path)
-                if summary["halt_queue"] or not summary["reconciliation"]["reconciled"]:
-                    status.update(
-                        halted=True, reason=summary.get("halt_reasons"), current=key
-                    )
-                    write_json(status_path, status)
-                    ledger.result(key, None)
-                    return 2
                 if (
                     process.returncode != summary.get("exit_code")
                     or summary.get("attempt_id") != job["attempt_id"]
                 ):
-                    status.update(
-                        halted=True,
-                        reason="worker exit disagrees with its summary",
-                        current=key,
+                    halt_queue(
+                        root,
+                        status_path,
+                        status,
+                        "worker exit disagrees with its summary",
                     )
-                    write_json(status_path, status)
                     ledger.result(key, None)
                     return 2
+                if summary["halt_queue"] or not summary["reconciliation"]["reconciled"]:
+                    halt_queue(
+                        root,
+                        status_path,
+                        status,
+                        summary.get("halt_reasons")
+                        or summary["reconciliation"]["error"],
+                    )
+                    ledger.result(
+                        key, summary if is_spend_cap(summary["result"]) else None
+                    )
+                    return 2
+                ledger.track_pr(key, summary)
                 status.update(last=summary, current=None)
                 if summary["exit_code"] == 0:
-                    # Only successful runs complete: failed runs stay
-                    # discoverable so a later tick (or --retry) picks the
-                    # issue up again instead of losing it.
                     status["completed"].append(key)
-                    # Failed runs keep their tree as evidence for --retry.
-                    prune_landed_worktrees(config)
-                failures = status.setdefault("tier_failures", {})
-                if counts_toward_escalation(summary):
-                    failures[key] = failures.get(key, 0) + 1
-                elif summary["exit_code"] == 0:
-                    failures.pop(key, None)
                 status.setdefault("attempts", {}).setdefault(key, []).append(
                     {
                         "attempt_id": job["attempt_id"],
@@ -1847,107 +1909,49 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                         "exit_code": summary["exit_code"],
                     }
                 )
-                parked = None
-                if summary["exit_code"]:
-                    job["retry_input"] = retry_input(
-                        config, job["issue"], environment=inputs["environment"]
-                    )
-                    write_json(directory / "job.json", job)
-                    blocker = {
-                        key: summary["result"].get(key) for key in ("status", "detail")
-                    }
-                    status["consecutive_failures"] = (
-                        status.get("consecutive_failures", 0) + 1
-                        if status.get("blocker") == blocker
-                        else 1
-                    )
-                    status["blocker"] = blocker
-                    try:
-                        queue_retry_count(job, summary, job["retry_input"])
-                    except SafetyStop as error:
-                        parked = str(error)
-                        status.setdefault("skipped", {})[key] = parked
-                        status.update(consecutive_failures=0, blocker=None)
-                else:
-                    status.update(consecutive_failures=0, blocker=None)
+                was_held = record_issue_hold(status, key, summary)
+                was_deferred = record_provider_deferral(status, key, summary)
+                if not was_deferred:
+                    deferred.pop(key, None)
                 write_json(status_path, status)
-                print(
-                    "FINISH " + key + " " + summary["result"].get("status", "UNKNOWN"),
-                    flush=True,
-                )
+                if was_held:
+                    print(f"HOLD {key}: {status['skipped'][key]}", flush=True)
+                elif was_deferred:
+                    retry_at = datetime.datetime.fromtimestamp(
+                        deferred[key], datetime.UTC
+                    ).isoformat()
+                    print(f"DEFERRED {key} retry_at={retry_at}", flush=True)
+                else:
+                    print(
+                        "FINISH "
+                        + key
+                        + " "
+                        + summary["result"].get("status", "UNKNOWN"),
+                        flush=True,
+                    )
                 summary["run_id"] = ledger.run_id
                 write_json(summary_path, summary)
-                ledger.result(
-                    key, summary, status["consecutive_failures"] >= failure_limit
-                )
-                if status["consecutive_failures"] >= failure_limit:
-                    status.update(
-                        halted=True, reason="consecutive failures with a common blocker"
-                    )
-                    write_json(status_path, status)
-                    return 2
-                if parked is not None:
-                    print(f"PARK {key} {parked}", flush=True)
-                    write_json(status_path, status)
-                    continue
-                if only is None:
+                ledger.result(key, summary)
+                if only is None and not (was_deferred or was_held):
                     time.sleep(config.get("inter_issue_delay_seconds", 60))
             if not is_standing:
+                if only is not None and any(
+                    key in status.get("ledger_open_prs", {}) for key in only
+                ):
+                    continue
                 status.update(done=True, current=None)
                 write_json(status_path, status)
                 return 0
+            if not dispatched:
+                print(
+                    f"IDLE: nothing dispatched; sleeping {idle_delay}s...", flush=True
+                )
+                wake_at = time.monotonic() + idle_delay
+                while (remaining := wake_at - time.monotonic()) > 0:
+                    if stopping or (root / "STOP").exists():
+                        break
+                    time.sleep(min(1, remaining))
     return 0
-
-
-BUDGET_BUCKETS = ((1, 5), (6, 10), (11, 20), (21, 40))
-
-
-def budget_bucket(calls):
-    for low, high in BUDGET_BUCKETS:
-        if low <= calls <= high:
-            return f"{low}-{high}"
-    return ">40"
-
-
-def budget_report(root):
-    """Plain-text call-budget metrics from each job's summary.json['budget'].
-
-    root is the queue state dir (one job dir per issue) or an iterable of job dirs.
-    """
-    if isinstance(root, (str, Path)):
-        root = sorted(path for path in Path(root).iterdir() if path.is_dir())
-    labels = [budget_bucket(n) for n in (1, 6, 11, 21, 41)]
-    buckets = {label: [0, 0] for label in labels}
-    runs = verified = exhausted = calls_verified = 0
-    for directory in root:
-        path = Path(directory) / "summary.json"
-        try:
-            parent = (read_json(path).get("budget") or {}).get("parent")
-        except (OSError, ValueError, AttributeError):
-            continue
-        if not isinstance(parent, dict) or type(parent.get("calls_used")) is not int:
-            continue
-        done = bool(parent.get("verified"))
-        calls = parent["calls_used"]
-        if calls < 1:
-            continue  # zero-call runs (UNSPLITTABLE, early failures) are not budget data
-        bucket = buckets[budget_bucket(calls)]
-        bucket[0] += 1
-        runs += 1
-        exhausted += bool(parent.get("exhausted"))
-        if done:
-            bucket[1] += 1
-            verified += 1
-            calls_verified += calls
-    lines = ["bucket  runs  verified  rate"]
-    for label, (count, ok) in buckets.items():
-        rate = f"{ok / count:.0%}" if count else "n/a"
-        lines.append(f"{label:<7} {count:>4}  {ok:>8}  {rate}")
-    per = f"{calls_verified / verified:.1f}" if verified else "n/a"
-    rate = f"{exhausted / runs:.0%}" if runs else "n/a"
-    lines.append(f"runs={runs} verified={verified} calls_per_verified={per}")
-    lines.append(f"budget_exhaustion_rate={rate} ({exhausted}/{runs})")
-    return "\n".join(lines)
 
 
 STALL_SECONDS = 1800
@@ -2028,28 +2032,8 @@ def _queue_state(config, now=None):
     return f"RUNNING {current} active"
 
 
-def print_queue_proof(config, issue_key=None, reader=None, provenance=None):
-    """Print ledger proof for a completed queue run.
-
-    Verifies gateway ceiling feature, spend cap, receipts, and sheet claim/result rows.
-    Fails closed if gateway lacks request_cost_ceiling, spend > cap, or proof missing.
-    """
-    env = config.get("environment", {})
-    base_url = env.get("TWT_BASE_URL", os.environ.get("TWT_BASE_URL", "http://twt/v1"))
-    uds = env.get("TWT_UDS", os.environ.get("TWT_UDS", "/run/twt/gateway.sock"))
-    try:
-        if provenance is None:
-            from backend.shared import twt_provenance
-
-            provenance = twt_provenance
-        provenance.require_gateway_feature(CEILING_FEATURE, base_url, uds)
-    except Exception as error:
-        print(
-            f"PROOF FAILED: cannot verify gateway feature {CEILING_FEATURE}: {error}",
-            file=sys.stderr,
-        )
-        return 1
-
+def print_queue_proof(config, issue_key=None, reader=None):
+    """Print recorded spend and ledger evidence for a completed run."""
     root = Path(config["state_dir"]).resolve()
     status_path = root / "status.json"
     status = read_json(status_path) if status_path.exists() else {}
@@ -2081,7 +2065,7 @@ def print_queue_proof(config, issue_key=None, reader=None, provenance=None):
     job_path = issue_dir / "job.json"
     job = read_json(job_path) if job_path.exists() else {}
 
-    cap_usd = checked_cap(job.get("cap_usd", config.get("cap_usd", ISSUE_CAP_USD)))
+    cap_usd = checked_cap(job.get("cap_usd", config["cap_usd"]))
     recon = summary.get("reconciliation") or {}
     cost_usd = recon.get("cost_usd")
     if (
@@ -2148,7 +2132,6 @@ def print_queue_proof(config, issue_key=None, reader=None, provenance=None):
 
     print(f"=== Queue Run Proof: {issue_key} ===")
     print(f"Run ID: {run_id or 'unknown'}")
-    print(f"Gateway Cost Ceiling Check: verified ({CEILING_FEATURE})")
     print(f"Cumulative Spend: ${cost_usd:.4f} / ${cap_usd:.2f} (within cap: True)")
     print(f"Reconciled Receipts: {len(trace_ids)} traces")
     if claim_row:
@@ -2181,12 +2164,7 @@ def main():
     parser.add_argument(
         "--retry",
         metavar="REPO#ISSUE",
-        help="resume a reconciled failed run ahead of other work; queue must be idle",
-    )
-    parser.add_argument(
-        "--budget-report",
-        action="store_true",
-        help="print verified completion rate per coder call bucket and exit",
+        help="resume a failed run or a submitted PR with failed head CI; queue must be idle",
     )
     parser.add_argument(
         "--status",
@@ -2222,7 +2200,6 @@ def main():
             or args.reconcile
             or args.retry
             or args.status
-            or args.budget_report
             or args.proof
             or args.only_issue
         ):
@@ -2234,21 +2211,9 @@ def main():
         print(f"STOP marker created at {stop_path}")
         return 0
     if args.status:
-        if (
-            args.worker
-            or args.reconcile
-            or args.retry
-            or args.budget_report
-            or args.proof
-            or args.only_issue
-        ):
+        if args.worker or args.reconcile or args.retry or args.proof or args.only_issue:
             parser.error("--status requires supervisor configuration only")
         print(queue_status(read_json(args.config)))
-        return 0
-    if args.budget_report:
-        if args.worker or args.reconcile or args.retry or args.proof or args.only_issue:
-            parser.error("--budget-report requires supervisor configuration only")
-        print(budget_report(Path(read_json(args.config)["state_dir"])))
         return 0
     if args.proof is not None:
         if (
@@ -2268,7 +2233,6 @@ def main():
             or args.retry
             or args.stop
             or args.status
-            or args.budget_report
             or args.proof
         ):
             parser.error("--only-issue requires supervisor configuration only")
@@ -2280,9 +2244,11 @@ def main():
             args.config, clear_halt=args.clear_halt, only_issue=args.only_issue
         )
     if args.retry:
-        if args.worker or args.reconcile or args.clear_halt or args.only_issue:
-            parser.error(
-                "--retry requires supervisor configuration without --clear-halt"
+        if args.worker or args.reconcile or args.only_issue:
+            parser.error("--retry requires supervisor configuration")
+        if args.clear_halt:
+            return supervise(
+                args.config, clear_halt=True, only_issue=args.retry, retry=True
             )
         return retry_issue(args.config, args.retry)
     directory = args.worker or args.reconcile

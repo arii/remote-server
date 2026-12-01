@@ -52,6 +52,7 @@ import sys
 from backend.shared import twt_transport
 import time
 import urllib.request
+from typing import ClassVar
 
 from backend.shared import ledger
 from backend.shared import pricing
@@ -68,8 +69,6 @@ DEFAULT_NEBIUS_BASE_URL = "https://api.tokenfactory.nebius.com/v1"
 DEFAULT_TWT_BASE_URL = "http://127.0.0.1:8000/v1"
 # The TwT gateway accepts provider_models only on the default route.
 TWT_DEFAULT_MODEL = "default"
-TWT_DEFAULT_ROUTES = frozenset({TWT_DEFAULT_MODEL, "route:default"})
-TWT_STRONG_ROUTE = "route:strong"
 PIPELINE_MAX_TOKENS = 8192
 PIPELINE_HISTORY_CHARS = 64000
 
@@ -140,6 +139,8 @@ def bounded_history(messages):
 
 
 class _BoundedHistory:
+    _trim_history: ClassVar[bool]
+
     def _bounded_kwargs(self, kwargs):
         kwargs = dict(kwargs)
         if hasattr(self, "num_predict") and "options" in kwargs:
@@ -164,7 +165,8 @@ class _BoundedHistory:
         token = twt_receipts.latest.set(None)
         dispatched = False
         try:
-            messages = bounded_history(messages)
+            if self._trim_history:
+                messages = bounded_history(messages)
             kwargs = self._bounded_kwargs(kwargs)
             dispatched = True
             result = super()._generate(messages, *args, **kwargs)
@@ -182,7 +184,8 @@ class _BoundedHistory:
         token = twt_receipts.latest.set(None)
         dispatched = False
         try:
-            messages = bounded_history(messages)
+            if self._trim_history:
+                messages = bounded_history(messages)
             kwargs = self._bounded_kwargs(kwargs)
             dispatched = True
             result = await super()._agenerate(messages, *args, **kwargs)
@@ -272,9 +275,11 @@ def api_key(spec):
     return key
 
 
-def _remote_spec(provider, model, base_url):
+def _remote_spec(provider, model, base_url, *, check_spend=True):
     spec = {"provider": provider, "model": model, "base_url": base_url}
     api_key(spec)
+    if not check_spend:
+        return spec
     cap = pricing.spend_cap()
     # Effective cap, logged each time the metered path initializes
     # (#885). Info, not warning: the outage signal below stays the
@@ -600,7 +605,7 @@ PROFILE_PROVIDERS = {
 }
 
 
-PIPELINE_STAGES = frozenset(("coder", "spec", "audit"))
+PIPELINE_STAGES = frozenset(("coder", "spec", "plan", "audit"))
 
 
 def _pipeline_model_spec(spec, stage):
@@ -608,46 +613,13 @@ def _pipeline_model_spec(spec, stage):
     if stage is not None and stage not in PIPELINE_STAGES:
         raise ValueError(f"unknown pipeline model stage: {stage}")
     if stage is not None and spec.get("provider") == "twt":
-        spec["model"] = TWT_STRONG_ROUTE
+        spec["model"] = "route:strong"
+        spec.pop("provider_models", None)
+        spec.pop("provider_reasoning_effort", None)
     return spec
 
 
-def preflight_gateway(spec=None, expected_sha=None, stage=None):
-    """Preflight check for TwT gateway capabilities and provenance before paid inference."""
-    spec = _pipeline_model_spec(spec, stage)
-    if spec.get("provider") != "twt":
-        return
-    from backend.shared import twt_provenance
-
-    base_url = spec.get("base_url") or _env("TWT_BASE_URL", DEFAULT_TWT_BASE_URL)
-    uds = spec.get("uds") or (_env("TWT_UDS") or None)
-    model = spec.get("model")
-    is_default_route = model in TWT_DEFAULT_ROUTES
-    provider_models = (
-        dict(spec.get("provider_models") or {}) if is_default_route else {}
-    )
-    extra = {}
-    if model == TWT_STRONG_ROUTE:
-        # route:strong resolves gateway-side and is absent from
-        # /v1/models; there is no client-side map to validate it
-        # against (TWT_STRONG_MODELS is dead: the gateway derives
-        # strong candidates from its synced catalog).
-        provider_models = None
-    elif model and not is_default_route:
-        extra["model_ids"] = [model]
-    sha = expected_sha or _env("TWT_EXPECTED_SHA")
-    twt_provenance.verify_gateway_capabilities(
-        base_url=base_url,
-        uds=uds,
-        provider_models=provider_models,
-        expected_sha=sha,
-        **extra,
-    )
-
-
-def build_chat_model(
-    spec=None, think=False, num_ctx=None, stage=None, preflight=False, max_tokens=None
-):
+def build_chat_model(spec=None, think=False, num_ctx=None, stage=None, max_tokens=None):
     """Container-correct chat model (Ollama no-think default). Venv-only.
 
     resolve_llm() picks local or keyed remote through the spend choke;
@@ -664,8 +636,6 @@ def build_chat_model(
     if max_tokens is not None:
         budget_key = "num_predict" if spec.get("provider") == "ollama" else "max_tokens"
         kwargs[budget_key] = min(max_tokens, PIPELINE_MAX_TOKENS)
-    if preflight or _env("TWT_PREFLIGHT_REQUIRED") == "1":
-        preflight_gateway(spec=spec, stage=stage)
     from backend.shared import twt_receipts
 
     if spec.get("provider") == "ollama":
@@ -689,7 +659,7 @@ def build_chat_model(
             kwargs["num_ctx"] = num_ctx
 
         class PipelineOllama(_BoundedHistory, ChatOllama):
-            pass
+            _trim_history: ClassVar[bool] = stage != "coder"
 
         return PipelineOllama(**kwargs), spec
     from langchain_openai import ChatOpenAI  # noqa: E402
@@ -698,6 +668,8 @@ def build_chat_model(
         kwargs.update(twt_transport.openai_clients())
 
     class PipelineOpenAI(_BoundedHistory, ChatOpenAI):
+        _trim_history: ClassVar[bool] = stage != "coder"
+
         def _get_request_payload(self, *args, **kwargs):
             payload = super()._get_request_payload(*args, **kwargs)
             limit = payload.pop("max_completion_tokens", PIPELINE_MAX_TOKENS)
