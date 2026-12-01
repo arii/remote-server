@@ -554,7 +554,7 @@ class Pipeline:
             if audit := queue_audit.current.get():
                 audit.after_tool("run_check", args, output, "success")
             if output.partition("\n")[0] != "exit=0":
-                failures.append(f"{command}\n{output[-2000:]}")
+                failures.append(f"{command}\n{output}")
         return not failures, "\n\n".join(failures)
 
     def stage_submit(self):
@@ -816,7 +816,14 @@ class Pipeline:
                     ok, url = self.stage_submit()
                     return (APPROVED if ok else BLOCKED), url
                 messages.append(
-                    ("user", f"Saved changes did not pass verification.\n\n{detail}")
+                    (
+                        "user",
+                        "Verification failed on the saved changes. Keep the saved "
+                        "work and address the exact errors below. Do not rediscover "
+                        "the issue or rerun a failing check before addressing its "
+                        "errors.\n\n"
+                        f"{detail}",
+                    )
                 )
         while True:
             _, reply, messages = self.stage_code(agent, messages, recorder)
