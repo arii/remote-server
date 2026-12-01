@@ -9,6 +9,7 @@ test skips when no td binary is on PATH.
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -191,6 +192,65 @@ class TestPreviewUrlThreading(unittest.TestCase):
 
 
 class TestRouting(AgentControlTestCase):
+    def test_retry_skips_init_and_spec_after_subbrief_materialization(self):
+        with tempfile.TemporaryDirectory() as root:
+            repo, worktree, state = (
+                Path(root) / name for name in ("repo", "wt", "state")
+            )
+
+            def git(cwd, *args):
+                subprocess.run(
+                    ["git", "-C", str(cwd), *args], check=True, capture_output=True
+                )
+
+            repo.mkdir()
+            git(repo, "init")
+            (repo / "target.py").write_text("OLD = True\n")
+            git(repo, "add", "target.py")
+            git(
+                repo,
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-m",
+                "initial",
+            )
+            git(repo, "worktree", "add", "-b", "agent/issue-1814", str(worktree))
+            kwargs = dict(
+                repo=str(repo),
+                issue_id=1814,
+                task_id="arii/remote-server#1814",
+                keep_worktree=True,
+            )
+            with (
+                mock.patch.dict(os.environ, {"DEEP_AGENT_STATE_DIR": str(state)}),
+                mock.patch.object(ScriptedPipeline, "_save_budget"),
+            ):
+                original = ScriptedPipeline([], **kwargs)
+                original._save_checkpoint(stage="spec", spec="validated spec")
+                artifact = worktree / original.spec_path
+                artifact.parent.mkdir(parents=True)
+                artifact.write_text("first sub-brief")
+
+                retry = ScriptedPipeline([pipeline_mod.APPROVED], **kwargs)
+                result = retry._run(0)
+                self.assertEqual(result["status"], pipeline_mod.APPROVED)
+                self.assertEqual(retry.calls, [(str(worktree), False)])
+                self.assertEqual(
+                    result["events"][:2],
+                    [
+                        {"stage": "init", "message": "resumed"},
+                        {"stage": "spec", "message": "resumed"},
+                    ],
+                )
+
+                (worktree / "target.py").write_text("OLD = False\n")
+                changed = ScriptedPipeline([], **kwargs)
+                changed._load_checkpoint()
+                self.assertFalse(changed.checkpoint)
+
     def test_history_records_final_outcomes_and_verification_for_each_run(self):
         for status, submit_url, test_status in (
             (
