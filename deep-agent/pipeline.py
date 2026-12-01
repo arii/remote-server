@@ -57,7 +57,6 @@ SPLIT_MAX_PARTS = 3
 MAX_CONTINUATIONS_PER_SUBBRIEF = 1
 # SPLIT_MAX_PARTS x INITIAL_MODEL_LIMIT (coder.py); reported as the >40 bucket.
 MAX_CALLS_PER_PARENT = 60
-SPLIT_CONTEXT_LINES = 20
 
 AGENT_PAUSED = "PAUSED_BY_USER"
 PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
@@ -263,8 +262,8 @@ def split_brief(brief):
 
     Returns up to SPLIT_MAX_PARTS sequential [{id, title, brief,
     acceptance}] (contiguous acceptance groups), or None when the brief has
-    fewer than 2 acceptance items. Each sub-brief carries the title, a
-    bounded context preamble, its own acceptance list, and only the files
+    fewer than 2 acceptance items. Each sub-brief carries the title,
+    its own acceptance list, and only the files
     its own items name (blanket-sharing the parent's files kept every part
     as big as the parent, so nothing ever completed; file-less groups merge
     into the previous group so every part stays actionable)."""
@@ -274,12 +273,6 @@ def split_brief(brief):
     if len(items) < 2:
         return None
     title = brief_title(brief)
-    context = []
-    for line in brief.splitlines()[1:]:
-        if _HEADING.match(line) or _ACCEPTANCE_HEADING.match(line):
-            break
-        context.append(line)
-    context = "\n".join(context).strip().splitlines()[:SPLIT_CONTEXT_LINES]
     allowed = issue_generator.allowed_file_entries(brief)
     parts = min(SPLIT_MAX_PARTS, len(items))
     size = math.ceil(len(items) / parts)
@@ -295,7 +288,8 @@ def split_brief(brief):
         files = [
             f for f in allowed if f in mentioned or os.path.basename(f) in mentioned
         ]
-        files.extend(f for f in brief_files("\n".join(group)) if f not in files)
+        if not allowed:
+            files = brief_files(mentioned)
         if files or not grouped:
             grouped.append((group, files))
         else:
@@ -307,7 +301,7 @@ def split_brief(brief):
         grouped[0] = (first_group + nxt_group, nxt_files)
     subs = []
     for n, (group, files) in enumerate(grouped, 1):
-        text = [f"# {title} (part {n} of {len(grouped)})", *context]
+        text = [f"# {title} (part {n} of {len(grouped)})"]
         text += ["", "## Acceptance", *[f"- {item}" for item in group]]
         if files:
             text += [
@@ -1334,6 +1328,7 @@ class Pipeline:
                 **self.answers,
                 **context,
                 "first_edit_plan": not repair_notes,
+                "allowed_files": allowed,
                 "model_tier": getattr(self, "current_model_tier", "fast"),
             }
             if repair_notes:
