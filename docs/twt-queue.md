@@ -360,7 +360,7 @@ handoff tracked in [#1537](https://github.com/arii/remote-server/issues/1537).
 A failed post never fails the run. The row is saved in `status.json`
 `ledger_pending`, retried once at the next boundary (the start of the next
 `supervise` run or the next dispatch), and dropped with a log line if that retry
-fails too. Merge confirmation also happens at the start of each run: for PRs in
+fails too. The supervisor checks for merges at the start of each pass and every 30 seconds while waiting for an issue worker: for PRs in
 `status.json` `ledger_open_prs`, the supervisor runs `gh pr view` and posts
 `Done` once when the PR is merged. Closed PRs are forgotten.
 

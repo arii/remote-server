@@ -534,7 +534,7 @@ class QueueLedger:
         for key, entry in list(self.status.get("ledger_open_prs", {}).items()):
             if only is not None and key not in only:
                 continue
-            if key == self.status.get("retry"):
+            if key in (self.status.get("retry"), self.status.get("current")):
                 continue
             repo, number = key.rsplit("#", 1)
             url = entry["pr"]
@@ -1441,6 +1441,19 @@ def halt_queue(root, status_path, status, reason):
     write_json(status_path, status)
 
 
+PR_RECONCILE_INTERVAL_SECONDS = 30
+
+
+def wait_for_worker(process, source, reconcile):
+    while True:
+        try:
+            process.communicate(source, timeout=PR_RECONCILE_INTERVAL_SECONDS)
+            return
+        except subprocess.TimeoutExpired:
+            source = None
+        reconcile()
+
+
 def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
     config = read_json(config_path)
     cap = checked_cap(config["cap_usd"])
@@ -1804,7 +1817,14 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         stderr=subprocess.STDOUT,
                         text=True,
                     )
-                    process.communicate(source)
+                    wait_for_worker(
+                        process,
+                        source,
+                        lambda: (
+                            not (root / "STOP").exists()
+                            and ledger.reconcile_prs(config, only)
+                        ),
+                    )
                 audit_failures(config)
                 if process.returncode == -signal.SIGTERM:
                     (root / "STOP").touch(mode=0o600)
