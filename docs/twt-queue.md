@@ -10,13 +10,11 @@ canonical `td`, GitHub authentication and TwT access in its own runtime.
 ## Configuration
 
 Copy `scripts/config/twt-queue.example.json` to an operator-owned JSON configuration
-outside the checkout. Its `_comment` records why the operator holds are global.
-Replace these
+outside the checkout. Replace these
 example absolute paths with persistent paths in your deployment:
 
 ```json
 {
-  "issues_file": "/absolute/remote-server/scripts/config/twt-queue-issues.json",
   "state_dir": "/absolute/queue-state",
   "runtime_state_dir": "/absolute/queue-state",
   "pipeline_checkout": "/absolute/remote-server",
@@ -24,7 +22,7 @@ example absolute paths with persistent paths in your deployment:
     "arii/remote-server": "/absolute/remote-server",
     "arii/boomtick": "/absolute/boomtick"
   },
-  "discover_repos": ["arii/remote-server", "arii/boomtick"],
+  "holds": {},
   "runtime_command": [],
   "worker_python": "/opt/venvs/td/bin/python",
   "cap_usd": 1.0,
@@ -68,32 +66,17 @@ external runner's complete Python command; omit its trailing Python/`-` when mig
 The checkout and state directory must be mounted there. Optional `gh_command`
 (default `["gh"]`) configures the supervisor's GitHub CLI. Put only non-secret
 runtime settings in `environment`; provider credentials belong in the TwT service,
-not manifests, job files or this configuration. Set `TWT_UDS` there if required.
-
-The committed manifest is a triaged starting snapshot, not a live issue crawler.
-Copy and review it before operating a queue. Entries require `repo` and `number`;
-`group: "code-reaper"` sorts ahead of other entries, oldest `created_at` first.
-Ties retain manifest order. Supply timestamps to ensure chronological ordering.
-Every issue is refreshed through GitHub before dispatch; closed issues are skipped.
-Explicit `skip_reason`, `merged: true`, `fixed: true`, or `requires_human: true`
-also skip an entry, including fixed issues that remain open. Holds #2/#23/#26
-cannot dispatch in any repo: the operator did not name a repository for them.
-Human-decision #1377 is held only in `arii/remote-server`; the same number in
-another repository is not held. remote-server #1359 is always skipped because
-its change merged via #1381. The snapshot preserves other recorded human/operator
-holds; update the manifest deliberately rather than guessing whether an issue is fixed.
+not job files or this configuration. Set `TWT_UDS` there if required.
 
 ### Polling for `ready` issues
 
-At each supervisor start, for every repo in `discover_repos` the queue runs
+On each discovery pass, for every repo in `repo_paths` the queue runs
 `gh issue list --repo R --state open --label ready --json number,title,createdAt,labels --limit 100`
-and appends issues missing from the manifest after all manifest entries, oldest
-`createdAt` first. They then run sequentially under the usual rules. Held
-(`skip_reason`), completed and closed issues are not added, and each is still
-refreshed through GitHub before dispatch. The merge is in memory only: the manifest
-stays the human-edited file and is never rewritten, and the queue never adds or
-removes labels. Every `discover_repos` entry must also be in `repo_paths`
-(startup fails otherwise). If the key is absent or empty, nothing is discovered.
+and runs eligible issues sequentially, oldest `createdAt` first, after any
+explicit retry. The queue skips completed issues, issues with the `hold` label,
+and entries in the config's `holds` map. Holds map `owner/repo#N` (one repository)
+or `#N` (all repositories) to a reason. Every eligible issue is refreshed through
+GitHub before dispatch; the queue does not add or remove labels.
 If `gh` fails for a repo, a `DISCOVERY` line is logged and that repo is skipped
 for this refresh. If a repo returns 100 issues, the log warns that older ones
 may be missing.
@@ -104,7 +87,7 @@ queue config:
 ```bash
 python3 scripts/queue_runner.py --config scripts/config/twt-queue.json --only-issue owner/repo#N
 ```
-The issue must already be in `issues_file` or found by ready discovery, with
+The issue must be found by ready discovery, with
 the same `owner/repo` spelling. An unmatched key is logged as `ONLY ... nothing to run`.
 The pass dispatches only that issue, which still goes through the `ready`, ledger and
 budget checks. The pass then ends with no inter-issue delay. A malformed value fails at
@@ -161,7 +144,7 @@ Closed issues are marked completed without dispatch.
 A global file lock prevents concurrent supervisors. Restarting skips completed
 issues but never blindly retries an existing unfinished issue directory. Startup
 first reconciles the saved `current` issue in its configured runtime, even if it
-has since closed or disappeared from the manifest. An active worker holds an
+has since closed or become ineligible for discovery. An active worker holds an
 issue lock, so recovery cannot race its writes. Failed recovery halts before any
 GitHub lookup or new dispatch; successful recovery records the attempt as completed
 without rerunning its pipeline. An existing explicit halt still requires operator
@@ -216,16 +199,16 @@ PYTHONPATH=/srv/remote-server python3 scripts/queue_runner.py --config /absolute
 ```
 
 `--retry` alone is a state-only operator command. It takes
-the supervisor lock, requires exactly one eligible manifest entry and no saved
+the supervisor lock, requires an eligible open ready issue and no saved
 worker halt, and reconciles receipts before prioritizing the issue ahead of the
-normal manifest order. A nonzero worker exit qualifies for retry. After a
+normal discovery order. A nonzero worker exit qualifies for retry. After a
 successful submission, retry requires failed CI on the current head of that open
 PR, as reported by GitHub at retry time. Passing, pending-only, or unavailable
 CI evidence does not qualify. Only explicit `--retry` runs a failed issue again.
 Retry only after a relevant code, model, or input change. It keeps the job
 directory, receipt journals, branch and worktree in place and reuses the open PR.
 The stable task key is `owner/repo#N`; each attempt has its own receipt ID.
-No manifest edit is needed. A live supervisor,
+A live supervisor,
 an unfinished/current run, or unresolved receipt costs prevent
 retry. Only one retry can be pending at a time.
 
@@ -460,7 +443,7 @@ checkpoint records the worktree, branch and PR.
 
 `scripts/ledger_stamp.py` writes the `/var/lib/ledger-stamp/ledger-ok/<owner>_<repo>_<N>` stamps
 the kiro gate needs before a `ready` issue goes through. Every 5 minutes it reads the
-Agent Ledger and lists `ready` issues in each `discover_repos` entry. A stamp is
+Agent Ledger and lists `ready` issues in each `repo_paths` entry. A stamp is
 removed while another agent holds a fresh `Act` claim. If the ledger can't be read, no
 stamps are written. If one repo's `gh issue list` fails, that repo is skipped for the
 cycle and its stamps are left alone. No error ends the process. After each pass that

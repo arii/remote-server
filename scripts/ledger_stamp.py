@@ -125,7 +125,7 @@ def main():
     heartbeat = Path(config["ledger_stamp_heartbeat"])
     stamps = heartbeat.parent / "ledger-ok"
     stamps.mkdir(parents=True, exist_ok=True)
-    run_forever(queue_runner, config["discover_repos"], stamps, heartbeat, log_stamp)
+    run_forever(queue_runner, config["repo_paths"], stamps, heartbeat, log_stamp)
 
 
 if __name__ == "__main__":

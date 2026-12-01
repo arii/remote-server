@@ -3,7 +3,7 @@
 
 Host mode reads --config. Worker mode runs in the configured Python runtime,
 which may be reached through docker exec -i with this source on stdin.
-No provider credentials belong in configuration or issue manifests.
+No provider credentials belong in queue configuration.
 """
 
 import argparse
@@ -324,39 +324,17 @@ def install_budget_guard(cap, directory, fatal, stops=None, audit=None):
     history._agenerate = agated(history._agenerate)
 
 
-def ordered_issues(issues):
-    for issue in issues:
-        if (
-            not isinstance(issue, dict)
-            or not re.fullmatch(
-                r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*",
-                issue.get("repo", ""),
-            )
-            or type(issue.get("number")) is not int
-            or issue["number"] <= 0
-        ):
-            raise ValueError("issues need an owner/repo and a positive integer number")
-    return sorted(
-        issues,
-        key=lambda issue: (
-            issue.get("group") != "code-reaper",
-            issue.get("created_at", ""),
-        ),
-    )
-
-
 DISCOVERY_LIMIT = 100
 
 
-def discover_ready(config, issues, completed):
-    """Return open `ready` issues from `discover_repos` that the manifest lacks.
+def discover_ready(config, completed=()):
+    """Return eligible open `ready` issues from all configured checkouts.
 
-    Read-only: lists with `gh`, never edits labels or the manifest. A repo whose
+    Read-only: lists with `gh` and never edits labels. A repo whose
     listing fails is logged and skipped; nothing from it is dispatched.
     """
-    known = {(issue["repo"], issue["number"]) for issue in issues}
     found = []
-    for repo in config.get("discover_repos", []):
+    for repo in config["repo_paths"]:
         try:
             listed = json.loads(
                 subprocess.check_output(
@@ -376,54 +354,37 @@ def discover_ready(config, issues, completed):
                         str(DISCOVERY_LIMIT),
                     ],
                     text=True,
+                    timeout=30,
                 )
             )
             if not isinstance(listed, list):
                 raise ValueError("gh issue list did not return a list")
-        except (subprocess.CalledProcessError, OSError, ValueError) as error:
+        except (subprocess.SubprocessError, OSError, ValueError) as error:
             print(f"DISCOVERY {repo} skipped: {error}", flush=True)
             continue
         if len(listed) >= DISCOVERY_LIMIT:
             print(f"DISCOVERY {repo} hit the {DISCOVERY_LIMIT} issue limit", flush=True)
         for item in listed:
-            if "ready" not in {label.get("name") for label in item.get("labels", [])}:
-                continue
-            issue = {
-                "repo": repo,
-                "number": item["number"],
-                "created_at": item["createdAt"],
-                # Keep labels so label-based holds filter discovered issues.
-                "labels": [
-                    {"name": label["name"]}
-                    for label in item.get("labels", [])
-                    if isinstance(label.get("name"), str)
-                ],
-            }
-            ordered_issues([issue])
-            key = (repo, issue["number"])
+            labels = {label.get("name") for label in item.get("labels", [])}
+            number = item["number"]
+            if type(number) is not int or number <= 0:
+                raise SafetyStop(f"invalid issue number from GitHub for {repo}")
             if (
-                key in known
-                or f"{repo}#{issue['number']}" in completed
-                or skip_reason(issue)
+                "ready" not in labels
+                or "hold" in labels
+                or f"{repo}#{number}" in completed
+                or configured_hold(config, repo, number)
             ):
                 continue
-            known.add(key)
-            found.append(issue)
+            found.append(
+                {"repo": repo, "number": number, "created_at": item["createdAt"]}
+            )
     return sorted(found, key=lambda issue: issue["created_at"])
 
 
-def skip_reason(issue):
-    if issue.get("merged") is True or issue.get("fixed") is True:
-        return "already merged or fixed"
-    if issue.get("requires_human") is True:
-        return "requires a human decision"
-    labels = {
-        label.get("name") if isinstance(label, dict) else label
-        for label in issue.get("labels", [])
-    }
-    if "hold" in labels:
-        return "operator hold label"
-    return issue.get("skip_reason")
+def configured_hold(config, repo, number):
+    holds = config.get("holds", {})
+    return holds.get(f"{repo}#{number}") or holds.get(f"#{number}")
 
 
 def only_issue_keys(value):
@@ -1153,15 +1114,16 @@ def reconcile_completed(config, root, status):
 
 
 def retry_issue(config_path, key):
+    only_issue_keys([key])
     repo, number = key.rsplit("#", 1)
     issue = {"repo": repo, "number": int(number)}
-    ordered_issues([issue])
     config = read_json(config_path)
     cap = checked_cap(config["cap_usd"])
-    issues = read_json(config["issues_file"])
-    matches = [i for i in issues if (i["repo"], i["number"]) == (repo, issue["number"])]
-    if len(matches) != 1 or skip_reason(matches[0]):
-        raise SafetyStop("retry requires one eligible issue in the manifest")
+    if not any(
+        (i["repo"], i["number"]) == (repo, issue["number"])
+        for i in discover_ready(config)
+    ):
+        raise SafetyStop(f"retry requires an eligible open ready issue: {key}")
     root = Path(config["state_dir"]).resolve()
     name = repo.replace("/", "_") + "-" + str(issue["number"])
     directory = root / name
@@ -1421,9 +1383,6 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
     pipeline_checkout = Path(config["pipeline_checkout"])
     if not pipeline_checkout.is_absolute():
         raise ValueError("pipeline_checkout must be absolute")
-    for repo in config.get("discover_repos", []):
-        if repo not in config["repo_paths"]:
-            raise ValueError("discover_repos entry has no repo_paths checkout: " + repo)
     source = Path(__file__).read_text()
     status_path = root / "status.json"
     with (root / "queue.lock").open("a") as lock:
@@ -1447,12 +1406,19 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
         retry_key = next(iter(only)) if retry else None
         if retry_key and status.get("retry"):
             raise SafetyStop("resolve the pending retry before retrying")
+        if retry_key and not any(
+            retry_key == f"{issue['repo']}#{issue['number']}"
+            for issue in discover_ready(config)
+        ):
+            raise SafetyStop(
+                f"retry requires an eligible open ready issue: {retry_key}"
+            )
         claimed = status.get("current")
         if current := claimed or retry_key:
             try:
+                only_issue_keys([current])
                 repo, number = current.rsplit("#", 1)
                 issue = {"repo": repo, "number": int(number)}
-                ordered_issues([issue])
                 name = repo.replace("/", "_") + "-" + str(issue["number"])
                 directory = root / name
                 job = read_json(directory / "job.json")
@@ -1576,8 +1542,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                 status.update(halted=True, reason=str(error))
                 write_json(status_path, status)
                 raise
-            issues = ordered_issues(read_json(config["issues_file"]))
-            issues += discover_ready(config, issues, status["completed"])
+            issues = discover_ready(config, status["completed"])
             issues.sort(
                 key=lambda issue: (
                     f"{issue['repo']}#{issue['number']}" != status.get("retry")
@@ -1589,7 +1554,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                 found = {f"{i['repo']}#{i['number']}" for i in issues}
                 for key in sorted(only - found):
                     print(
-                        f"ONLY {key} not in the manifest or ready discovery: nothing to run",
+                        f"ONLY {key} not eligible in ready discovery: nothing to run",
                         flush=True,
                     )
             pending = [
@@ -1600,7 +1565,6 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                     f"{i['repo']}#{i['number']}" not in status.get("skipped", {})
                     or f"{i['repo']}#{i['number']}" == status.get("retry")
                 )
-                and not skip_reason(i)
             ]
             if not pending:
                 if only is not None:
@@ -1637,17 +1601,9 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                         raise SafetyStop(status["skipped"][key])
                     continue
                 if status.get("retry") == key and key in status.get("skipped", {}):
-                    # --retry unparks a pattern-parked issue; manifest holds
-                    # below still win over it.
+                    # --retry unparks a saved failure, not an operator hold.
                     status["skipped"].pop(key, None)
                     write_json(status_path, status)
-                reason = skip_reason(issue)
-                if reason:
-                    status.setdefault("skipped", {})[key] = reason
-                    if status.get("retry") == key:
-                        status.pop("retry")
-                    write_json(status_path, status)
-                    continue
                 if issue["repo"] not in config["repo_paths"]:
                     raise ValueError("no configured checkout for " + issue["repo"])
                 try:
@@ -1682,6 +1638,9 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                     continue
                 if "ready" not in labels:
                     print(f"SKIP {key} not ready", flush=True)
+                    continue
+                if "hold" in labels:
+                    print(f"SKIP {key} operator hold label", flush=True)
                     continue
                 comments = []
                 if fresh.get("comments"):
