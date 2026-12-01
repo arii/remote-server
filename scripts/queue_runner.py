@@ -174,10 +174,22 @@ def gateway_exhaustion(error):
 def provider_defer_until(error):
     if gateway_exhaustion(error) is None:
         return None
-    deadline = error.body.get("error", error.body).get("retry_at")
+    body = error.body.get("error", error.body)
+    if body.get("healthy_candidate") is not False:
+        return None
+    deadline = body.get("retry_at")
     if type(deadline) in (int, float) and math.isfinite(deadline) and deadline > 0:
         return deadline
-    return time.time() + 300
+    return None
+
+
+def provider_can_continue(error):
+    from backend.shared.twt_receipts import retryable_provider_failure
+
+    return (
+        retryable_provider_failure(error)
+        and error.body.get("error", error.body).get("healthy_candidate") is True
+    )
 
 
 def install_budget_guard(cap, directory, fatal, stops=None, audit=None):
@@ -865,6 +877,7 @@ def worker(job_dir):
     fatal = []
     stops = []
     deferred_until = None
+    resume_provider = False
     audit = None
     started = time.time()
 
@@ -901,7 +914,7 @@ def worker(job_dir):
             def timed(original=original, stage=stage):
                 @functools.wraps(original)
                 def call(instance, *args, **kwargs):
-                    nonlocal deferred_until
+                    nonlocal deferred_until, resume_provider
                     mark = time.time()
                     entry = {"stage": stage, "started_at": mark}
                     try:
@@ -914,6 +927,7 @@ def worker(job_dir):
                         entry["error"] = f"{type(error).__name__}: {error}"
                         if stage == "code":
                             deferred_until = provider_defer_until(error)
+                            resume_provider = provider_can_continue(error)
                         if isinstance(error, APIConnectionError):
                             fatal.append(f"TwT gateway unreachable: {error}")
                         raise
@@ -979,6 +993,8 @@ def worker(job_dir):
             result.update(status="HELD_ISSUE", hold_reason=audit.hold_reason)
         elif deferred_until is not None:
             result.update(status="DEFERRED_PROVIDER", retry_at=deferred_until)
+        elif resume_provider:
+            result.update(status="RESUME_PROVIDER")
     code = 2 if fatal else code
     summary = {
         "attempt_id": job["attempt_id"],
@@ -1338,7 +1354,8 @@ def require_retryable(config, summary, job, *, automatic=False):
     if automatic:
         result = summary.get("result") or {}
         if not summary["exit_code"] or not (
-            result.get("status") in ("INTERRUPTED", "DEFERRED_PROVIDER", "RUNNER_ERROR")
+            result.get("status")
+            in ("INTERRUPTED", "DEFERRED_PROVIDER", "RESUME_PROVIDER", "RUNNER_ERROR")
             or result.get("detail")
             == "BudgetStop: queue stop requested before dispatch"
             or summary.get("acknowledged_halt_reasons")
@@ -1921,6 +1938,10 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         deferred[key], datetime.UTC
                     ).isoformat()
                     print(f"DEFERRED {key} retry_at={retry_at}", flush=True)
+                elif summary["result"].get("status") == "RESUME_PROVIDER":
+                    print(
+                        f"RESUME_PENDING {key}: healthy candidate remains", flush=True
+                    )
                 else:
                     print(
                         "FINISH "
@@ -1932,7 +1953,11 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 summary["run_id"] = ledger.run_id
                 write_json(summary_path, summary)
                 ledger.result(key, summary)
-                if only is None and not (was_deferred or was_held):
+                if (
+                    only is None
+                    and not (was_deferred or was_held)
+                    and summary["result"].get("status") != "RESUME_PROVIDER"
+                ):
                     time.sleep(config.get("inter_issue_delay_seconds", 60))
             if not is_standing:
                 if only is not None and any(
