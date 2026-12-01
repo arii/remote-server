@@ -580,6 +580,9 @@ class QueueLedger:
                     waiting = True
                     continue
                 head = view["headRefOid"]
+                if entry.get("merge_hold_head") == head:
+                    waiting = True
+                    continue
                 checked_command(
                     self.gh
                     + [

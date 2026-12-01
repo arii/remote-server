@@ -469,6 +469,63 @@ class Pipeline:
             os.fsdecode(path) for path in (changed + untracked).split(b"\0") if path
         }
 
+    def _enforce_commit_scope(self, audit):
+        git = ["git", "-C", self.worktree, "--literal-pathspecs"]
+        allowed = audit.coder_paths(audit.log.parent)
+        committed = subprocess.check_output(
+            [
+                *git,
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                self._merge_base(),
+                "HEAD",
+            ]
+        )
+        unexpected = {
+            os.fsdecode(path) for path in committed.split(b"\0") if path
+        } - allowed
+        if unexpected:
+            raise RuntimeError(
+                "Saved commit includes paths without coder audit evidence: "
+                + ", ".join(sorted(unexpected))
+            )
+        status = subprocess.check_output(
+            [
+                *git,
+                "status",
+                "--porcelain",
+                "-z",
+                "--no-renames",
+                "--untracked-files=all",
+            ]
+        )
+        removed = []
+        for entry in status.split(b"\0"):
+            if not entry:
+                continue
+            path = os.fsdecode(entry[3:])
+            if path in allowed or (entry[:2] == b"??" and path == "session.json"):
+                continue
+            if entry[:2] == b"??":
+                (Path(self.worktree) / path).unlink()
+            else:
+                subprocess.run(
+                    [
+                        *git,
+                        "restore",
+                        "--source=HEAD",
+                        "--staged",
+                        "--worktree",
+                        "--",
+                        path,
+                    ],
+                    check=True,
+                )
+            removed.append(path)
+        audit.emit("commit_scope", removed=sorted(removed))
+
     def stage_verify(self, check, repo):
         self._prepare_dependencies(repo)
         diff_check = shlex.join(
@@ -704,7 +761,11 @@ class Pipeline:
             else:
                 ok, detail = self.stage_verify(check, repo)
                 if ok:
-                    break
+                    if audit and self.submit_pr:
+                        self._enforce_commit_scope(audit)
+                    if not audit or self._changed_files(self._merge_base()):
+                        break
+                    detail = "No audited coder changes remain after removing generated files."
             self.events.append({"stage": "verify", "message": detail})
             messages = [
                 *messages,

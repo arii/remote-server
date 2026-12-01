@@ -142,6 +142,23 @@ class QueueAudit:
                 verified.append(evidence)
         return verified
 
+    @staticmethod
+    def coder_paths(directory):
+        paths = set()
+        for log in directory.glob("audit-*.jsonl"):
+            with log.open() as handle:
+                for line in handle:
+                    row = json.loads(line)
+                    if (
+                        row["type"] == "tool"
+                        and row.get("name") in MUTATIONS
+                        and row.get("status") == "success"
+                        and row.get("path")
+                        and not row.get("result", "").startswith("Change in ")
+                    ):
+                        paths.add(row["path"])
+        return paths
+
     def block(self, reason):
         self.halt_reason = reason
         self.stop.touch(mode=0o600)
