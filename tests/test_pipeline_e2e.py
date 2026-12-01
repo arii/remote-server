@@ -597,6 +597,15 @@ class TestCliCommands(unittest.TestCase):
 
 
 class TestSubmitArgv(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(
+            mock.patch.object(
+                pipeline_mod,
+                "prepare_worktree_for_submit",
+                return_value=pipeline_mod.PrepareResult(True),
+            )
+        )
+
     def test_failed_json_submit_keeps_findings_and_process_diagnostics(self):
         import json
 

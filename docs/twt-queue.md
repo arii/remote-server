@@ -66,8 +66,8 @@ remains fail-closed and completed-issue state is preserved.
 For Docker deployments set `worker_container` and `twt_container` to the actual
 container names; the supervisor needs access to their Docker daemon. Retry
 checks record the container image IDs and TwT's image revision label (older
-unlabeled TwT builds are identified by image ID), plus the installed `td` pin
-and `rg` version in the configured worker runtime.
+unlabeled TwT builds are identified by image ID), plus the installed `td` pin,
+`rg` version, and pipeline checkout's Git revision in the configured worker runtime.
 
 For a container, `runtime_command` can be
 `["docker", "exec", "-i", "CONTAINER"]`, with `worker_python` set to the

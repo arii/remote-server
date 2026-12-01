@@ -553,6 +553,12 @@ print(json.dumps({
             timeout=30,
         )
     )
+    fingerprint["pipeline_revision"] = subprocess.check_output(
+        config.get("runtime_command", [])
+        + ["git", "-C", config["pipeline_checkout"], "rev-parse", "HEAD"],
+        text=True,
+        timeout=30,
+    ).strip()
     for key, name in (
         ("worker_image", config.get("worker_container")),
         ("twt_image", config.get("twt_container")),

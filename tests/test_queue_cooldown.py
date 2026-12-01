@@ -73,10 +73,11 @@ class DefaultQueueModel(model_router._BoundedHistory, DefaultGatewayModel):
 
 
 class QueueRetryPolicyTest(unittest.TestCase):
-    def test_retry_environment_probes_worker_and_running_container_images(self):
+    def test_retry_environment_probes_worker_pipeline_and_running_images(self):
         config = {
             "runtime_command": ["docker", "exec", "-i", "worker"],
             "worker_python": "/venv/bin/python",
+            "pipeline_checkout": "/srv/remote-server",
             "worker_container": "worker",
             "twt_container": "gateway",
         }
@@ -85,6 +86,7 @@ class QueueRetryPolicyTest(unittest.TestCase):
             "check_output",
             side_effect=[
                 '{"td_pin":"td-sha","rg_version":"ripgrep 13.0.0"}',
+                "pipeline-sha\n",
                 '["sha256:worker", ""]',
                 '["sha256:gateway", "twt-sha"]',
             ],
@@ -94,13 +96,27 @@ class QueueRetryPolicyTest(unittest.TestCase):
                 {
                     "td_pin": "td-sha",
                     "rg_version": "ripgrep 13.0.0",
+                    "pipeline_revision": "pipeline-sha",
                     "worker_image": "sha256:worker",
                     "twt_image": "sha256:gateway",
                     "twt_revision": "twt-sha",
                 },
             )
-        worker, image, gateway = [call.args[0] for call in command.call_args_list]
+        worker, pipeline, image, gateway = [
+            call.args[0] for call in command.call_args_list
+        ]
         self.assertEqual(worker[:5], [*config["runtime_command"], "/venv/bin/python"])
+        self.assertEqual(
+            pipeline,
+            [
+                *config["runtime_command"],
+                "git",
+                "-C",
+                "/srv/remote-server",
+                "rev-parse",
+                "HEAD",
+            ],
+        )
         self.assertEqual((image[-1], gateway[-1]), ("worker", "gateway"))
 
     def test_environment_change_allows_one_fresh_attempt(self):
@@ -110,6 +126,7 @@ class QueueRetryPolicyTest(unittest.TestCase):
             "twt_image": "old-gateway",
             "twt_revision": "old-twt",
             "rg_version": None,
+            "pipeline_revision": "old-pipeline",
         }
         inputs = {"body_hash": "original", "head": "abc", "environment": environment}
         job = {"retry_input": inputs}
