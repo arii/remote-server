@@ -171,6 +171,15 @@ def gateway_exhaustion(error):
     return None
 
 
+def provider_defer_until(error):
+    if gateway_exhaustion(error) is None:
+        return None
+    deadline = error.body.get("error", error.body).get("retry_at")
+    if type(deadline) in (int, float) and math.isfinite(deadline) and deadline > 0:
+        return deadline
+    return time.time() + 300
+
+
 def install_budget_guard(cap, directory, fatal, stops=None, audit=None):
     """Per-issue cap: recorded spend plus each call's estimated worst case stays <= cap.
 
@@ -856,6 +865,7 @@ def worker(job_dir):
     stages = []
     fatal = []
     stops = []
+    deferred_until = None
     started = time.time()
 
     def save(name, value):
@@ -890,6 +900,7 @@ def worker(job_dir):
             def timed(original=original, stage=stage):
                 @functools.wraps(original)
                 def call(instance, *args, **kwargs):
+                    nonlocal deferred_until
                     mark = time.time()
                     entry = {"stage": stage, "started_at": mark}
                     try:
@@ -900,8 +911,8 @@ def worker(job_dir):
                         return output
                     except BaseException as error:
                         entry["error"] = f"{type(error).__name__}: {error}"
-                        if stage == "code" and gateway_exhaustion(error) is not None:
-                            fatal.append(entry["error"])
+                        if stage == "code":
+                            deferred_until = provider_defer_until(error)
                         raise
                     finally:
                         entry["elapsed_s"] = round(time.time() - mark, 3)
@@ -949,6 +960,8 @@ def worker(job_dir):
     except BaseException as error:
         fatal.append(f"{type(error).__name__}: {error}")
         reconciliation = {"reconciled": False, "error": fatal[-1]}
+    if deferred_until is not None and not fatal and not stops:
+        result.update(status="DEFERRED_PROVIDER", retry_at=deferred_until)
     summary = {
         "attempt_id": job["attempt_id"],
         "issue": job["issue"]["number"],
@@ -1314,6 +1327,23 @@ def require_retryable(config, summary, job):
         require_failed_pr_head(config, job, url)
 
 
+def record_provider_deferral(status, key, summary):
+    result = summary.get("result", {})
+    if result.get("status") != "DEFERRED_PROVIDER":
+        return False
+    deadline = result["retry_at"]
+    if (
+        not summary["exit_code"]
+        or not summary["reconciliation"]["reconciled"]
+        or type(deadline) not in (int, float)
+        or not math.isfinite(deadline)
+        or deadline <= 0
+    ):
+        raise SafetyStop(f"invalid provider deferral: {key}")
+    status.setdefault("deferred", {})[key] = deadline
+    return True
+
+
 def queue_retry(status_path, status, key, recovery, cap):
     spent = recovery.get("cost_usd")
     if type(spent) not in (int, float) or not math.isfinite(spent) or spent < 0:
@@ -1362,12 +1392,14 @@ def supervise(config_path, *, clear_halt=False, only_issue=None, retry=False):
             config_path, clear_halt=clear_halt, only=only, held=held, retry=retry
         )
     finally:
-        # Terminal stop once the lock was held, however the pass ended (done, halt or
-        # error). A second start that lost the lock race writes nothing.
         if only is not None and held:
             root = Path(config["state_dir"]).resolve()
-            (root / "STOP").touch(mode=0o600)
-            print("STOP only_issues pass ended; remove STOP to run again", flush=True)
+            status = read_json(root / "status.json")
+            if not only <= status.get("deferred", {}).keys() or status.get("halted"):
+                (root / "STOP").touch(mode=0o600)
+                print(
+                    "STOP only_issues pass ended; remove STOP to run again", flush=True
+                )
 
 
 def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=False):
@@ -1475,7 +1507,10 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                 if retry:
                     require_retryable(config, summary, job)
                 status.update(current=None, last_recovery=recovery)
-                if summary.get("result", {}).get("status") == "INTERRUPTED":
+                if (
+                    record_provider_deferral(status, current, summary)
+                    or summary.get("result", {}).get("status") == "INTERRUPTED"
+                ):
                     status["last"] = summary
                 write_json(status_path, status)
             except Exception as error:
@@ -1559,16 +1594,20 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                         f"ONLY {key} not eligible in ready discovery: nothing to run",
                         flush=True,
                     )
-            pending = [
-                i
-                for i in issues
-                if f"{i['repo']}#{i['number']}" not in status["completed"]
-                and (
-                    f"{i['repo']}#{i['number']}" not in status.get("skipped", {})
-                    or f"{i['repo']}#{i['number']}" == status.get("retry")
-                    or f"{i['repo']}#{i['number']}" in status.get("resume", [])
-                )
-            ]
+            deferred = status.setdefault("deferred", {})
+            eligible_at = time.time()
+            pending = []
+            for issue in issues:
+                key = f"{issue['repo']}#{issue['number']}"
+                if key in status["completed"] or deferred.get(key, 0) > eligible_at:
+                    continue
+                if (
+                    key not in status.get("skipped", {})
+                    or key == status.get("retry")
+                    or key in status.get("resume", [])
+                    or key in deferred
+                ):
+                    pending.append(issue)
             if not pending:
                 if only is not None:
                     key = next(iter(only))
@@ -1591,23 +1630,13 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                     time.sleep(1 if idle_delay >= 1 else idle_delay)
                 continue
 
-            for issue in issues:
+            for issue in pending:
                 if stopping or (root / "STOP").exists():
                     status.update(stopped=True, current=None)
                     write_json(status_path, status)
                     return 0
                 key = f"{issue['repo']}#{issue['number']}"
-                resume = key in status.get("resume", [])
-                if key in status["completed"]:
-                    continue
-                if (
-                    key in status.get("skipped", {})
-                    and status.get("retry") != key
-                    and not resume
-                ):
-                    if only is not None:
-                        raise SafetyStop(status["skipped"][key])
-                    continue
+                resume = key in status.get("resume", []) or key in deferred
                 if status.get("retry") == key and key in status.get("skipped", {}):
                     # --retry unparks a saved failure, not an operator hold.
                     status["skipped"].pop(key, None)
@@ -1724,8 +1753,9 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                 status.update(current=key, started_at=time.time())
                 if status.get("retry") == key:
                     status.pop("retry")
-                if resume:
+                if key in status.get("resume", []):
                     status["resume"].remove(key)
+                if resume:
                     status.get("skipped", {}).pop(key, None)
                 write_json(status_path, status)
                 ledger.claim(key)
@@ -1793,7 +1823,10 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                         "exit_code": summary["exit_code"],
                     }
                 )
-                if summary["exit_code"]:
+                was_deferred = record_provider_deferral(status, key, summary)
+                if not was_deferred:
+                    deferred.pop(key, None)
+                if summary["exit_code"] and not was_deferred:
                     blocker = {
                         key: summary["result"].get(key) for key in ("status", "detail")
                     }
@@ -1806,10 +1839,19 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                 else:
                     status.update(consecutive_failures=0, blocker=None)
                 write_json(status_path, status)
-                print(
-                    "FINISH " + key + " " + summary["result"].get("status", "UNKNOWN"),
-                    flush=True,
-                )
+                if was_deferred:
+                    retry_at = datetime.datetime.fromtimestamp(
+                        deferred[key], datetime.UTC
+                    ).isoformat()
+                    print(f"DEFERRED {key} retry_at={retry_at}", flush=True)
+                else:
+                    print(
+                        "FINISH "
+                        + key
+                        + " "
+                        + summary["result"].get("status", "UNKNOWN"),
+                        flush=True,
+                    )
                 summary["run_id"] = ledger.run_id
                 write_json(summary_path, summary)
                 ledger.result(
@@ -1821,7 +1863,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                     )
                     write_json(status_path, status)
                     return 2
-                if only is None:
+                if only is None and not was_deferred:
                     time.sleep(config.get("inter_issue_delay_seconds", 60))
             if not is_standing:
                 if only is not None and any(
