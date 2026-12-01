@@ -51,6 +51,14 @@ for trace_id in sys.argv[1:]:
 """
 
 
+def is_unit_test_path(path):
+    candidate = Path(path)
+    directories = set(candidate.parts[:-1])
+    if directories & {"unit", "__mocks__", "__tests__"}:
+        return True
+    return ".test." in candidate.name and not directories & {"integration", "e2e"}
+
+
 class QueueAudit:
     def __init__(self, directory, attempt_id, container):
         self.stop = directory.parent / "STOP"
@@ -216,6 +224,12 @@ class QueueAudit:
             reason = f"exact repeated tool call: {name} {path or ''}"
         elif name in MUTATIONS and not self.in_scope(path):
             reason = f"write outside brief scope: {name} {path or raw_path}"
+        elif (
+            name in MUTATIONS - {"delete"}
+            and path not in self.targets
+            and is_unit_test_path(path)
+        ):
+            reason = f"unit or mock test must be named explicitly in the issue: {path}"
         if reason:
             self.emit("tool", name=name, path=path, status="blocked", result=reason)
             self.block(reason)
