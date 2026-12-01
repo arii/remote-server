@@ -297,6 +297,20 @@ def split_brief(brief):
         return None
     title = brief_title(brief)
     allowed = issue_generator.allowed_file_entries(brief)
+    constraints = []
+    for section in re.split(r"(?m)(?=^[ \t]*#{1,6}[ \t]+\S)", brief):
+        heading, _, content = section.partition("\n")
+        if (
+            heading.strip().lstrip("# ").rstrip(":").lower()
+            in {
+                "forbidden files",
+                "out of scope",
+                "non-goals",
+                "non goals",
+            }
+            and content.strip()
+        ):
+            constraints.append(content.strip())
     parts = min(SPLIT_MAX_PARTS, len(items))
     size = math.ceil(len(items) / parts)
     groups = [items[i : i + size] for i in range(0, len(items), size)]
@@ -335,6 +349,8 @@ def split_brief(brief):
                     for path in files
                 ],
             ]
+        if constraints:
+            text += ["", "### Parent constraints (not edit targets)", *constraints]
         subs.append(
             {
                 "id": n,
@@ -1157,6 +1173,7 @@ class Pipeline:
         saved = json.loads(self.checkpoint_path.read_text())
         if saved["inputs"] == self._checkpoint_inputs(saved["stage"]):
             self.checkpoint = saved
+            self.budget = saved["budget"]
             self.verification_evidence = saved["verification_evidence"]
             self._test_checks = {
                 tuple(argv): passed for argv, passed in saved["test_checks"]
@@ -1310,6 +1327,7 @@ class Pipeline:
                     stage="code",
                     cli_verify_fn=self.pre_audit_check,
                     verify_stalls=True,
+                    allow_already_satisfied=parent_files is not None,
                     **kwargs,
                 )
             except Exception as exc:
@@ -1368,6 +1386,8 @@ class Pipeline:
                 **self.answers,
                 **context,
                 "first_edit_plan": not repair_notes,
+                "allow_already_satisfied": parent_files is not None
+                and not repair_notes,
                 "allowed_files": allowed,
                 "model_tier": getattr(self, "current_model_tier", "fast"),
             }
@@ -1377,6 +1397,8 @@ class Pipeline:
                 context.setdefault("repo", self._repo_slug())
             planner = self.plan_fn or coder._default_plan_fn
             result = dict(planner(task, root, context))
+            if result.get("plan", "").startswith("BLOCKED:"):
+                raise InvalidPlan(result["plan"])
             if not coder.marked_plan_files(result.get("plan", "")):
                 raise InvalidPlan("coder plan has no [files: ...] markers")
             plan_text = result["plan"]
@@ -1461,6 +1483,8 @@ class Pipeline:
     def stage_code(
         self, brief, worktree_root=None, repair_notes="", *, parent_files=None
     ):
+        from coder import StalledVerificationFailed
+
         graph = self.make_coder(
             brief, worktree_root, repair_notes, parent_files=parent_files
         )
@@ -1468,7 +1492,7 @@ class Pipeline:
             state = drive_to_settled(
                 graph.run, graph.run, self._plan_policy, limit=self.drive_limit
             )
-        except InvalidPlan as exc:
+        except (InvalidPlan, StalledVerificationFailed) as exc:
             return False, {"fatal": str(exc)}, worktree_root
         if not isinstance(state, dict) or state.get("drive_exhausted"):
             return False, state, "coder drive exhausted"

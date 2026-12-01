@@ -417,6 +417,12 @@ def verification_env(checkout):
         if cur_bin and not path.startswith(cur_bin + os.pathsep) and path != cur_bin:
             env["PATH"] = cur_bin + os.pathsep + path
         env.pop("GIT_EXTERNAL_DIFF", None)
+        for key in (
+            "S5_BUDGET_STATE",
+            "PIPELINE_REQUIRE_CLAIM",
+            "PIPELINE_REQUIRE_RECEIPTS",
+        ):
+            env.pop(key, None)
         yield env
 
 

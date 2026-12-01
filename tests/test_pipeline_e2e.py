@@ -71,6 +71,39 @@ class ScriptedPipeline(pipeline_mod.Pipeline):
 
 
 class TestHelpers(unittest.TestCase):
+    def test_verification_does_not_inherit_parent_pipeline_state(self):
+        from backend.shared.s5tools import verification_env
+
+        parent = {
+            "S5_BUDGET_STATE": "/parent/budget.json",
+            "PIPELINE_REQUIRE_CLAIM": "1",
+            "PIPELINE_REQUIRE_RECEIPTS": "1",
+        }
+        with mock.patch.dict(os.environ, parent), verification_env("/checkout") as env:
+            self.assertFalse(set(parent) & env.keys())
+            self.assertEqual(
+                env["EVAL_LEDGER"],
+                str(Path(env["DEEP_AGENT_STATE_DIR"], "ledger.jsonl")),
+            )
+            self.assertEqual({key: os.environ[key] for key in parent}, parent)
+
+    def test_split_briefs_keep_non_goals_without_widening_edit_scope(self):
+        from issue_generator import allowed_file_entries
+
+        parts = pipeline_mod.split_brief(
+            "# task\n## Acceptance\n- Update `queue.py`\n- Update `pipeline.py`\n"
+            "### Allowed Files\n- `queue.py`\n- `pipeline.py`\n"
+            "### Forbidden Files\n- `ledger.py`\n"
+            "## Out of Scope\n- Keep console history behavior unchanged.\n"
+            "## Investigation\n- Unrelated investigation.\n"
+        )
+        for part, path in zip(parts, ("queue.py", "pipeline.py"), strict=True):
+            brief = part["brief"]
+            self.assertEqual(set(allowed_file_entries(brief)), {path})
+            self.assertIn("Keep console history behavior unchanged.", brief)
+            self.assertIn("`ledger.py`", brief)
+            self.assertNotIn("Unrelated investigation", brief)
+
     def test_count_run_rows_matches_stage_threads_and_receipt_ids(self):
         thread = 'run-"例'
         trace = "receipt-1"
@@ -194,6 +227,112 @@ class TestPreviewUrlThreading(unittest.TestCase):
 
 
 class TestRouting(AgentControlTestCase):
+    @unittest.skipUnless(HAS_AGENT_DEPS, "agent deps not installed")
+    def test_already_satisfied_coder_runs_targeted_check_without_writing(self):
+        import coder
+        import deep_chat
+        import observe
+        from langchain_core.messages import AIMessage, ToolMessage
+
+        for outcome in ("pass", "fail", "no evidence"):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as root:
+                target = Path(root, "target.py")
+                target.write_text("from dependency import READY\n")
+                dependency = Path(root, "dependency.py")
+                dependency.write_text("READY = True\n")
+                tests = Path(root, "tests")
+                tests.mkdir()
+                (tests / "__init__.py").touch()
+                (tests / "test_target.py").write_text(
+                    "from unittest import TestCase\n"
+                    "from target import READY\n"
+                    "class TargetTest(TestCase):\n"
+                    f"    def test_ready(self): self.assertIs(READY, {outcome != 'fail'})\n"
+                )
+                trace = str(Path(root, "coder.jsonl"))
+
+                def agent(_root, _system, *, written_files, **_kwargs):
+                    def invoke(*_args, **_kw):
+                        if outcome != "no evidence":
+                            middleware = coder.worktree_file_middleware(
+                                root, written_files
+                            )
+                            ground = coder.implementation_tool_middleware(
+                                written_files, {"target.py": True}
+                            )
+                            request = mock.Mock(
+                                tool_call={
+                                    "id": "read",
+                                    "name": "read_file",
+                                    "args": {"file_path": "dependency.py"},
+                                }
+                            )
+                            read = ground.wrap_tool_call(
+                                request,
+                                lambda request: middleware.wrap_tool_call(
+                                    request,
+                                    lambda request: ToolMessage(
+                                        content=dependency.read_text(),
+                                        tool_call_id="read",
+                                    ),
+                                ),
+                            )
+                            self.assertEqual(read.status, "success")
+                            request.tool_call["name"] = "write_file"
+                            rejected = ground.wrap_tool_call(request, mock.Mock())
+                            self.assertEqual(rejected.status, "error")
+                        return {
+                            "messages": [
+                                AIMessage(
+                                    content="Already satisfied: dependency.py defines READY.\nDONE #1"
+                                )
+                            ]
+                        }
+
+                    return mock.Mock(invoke=invoke)
+
+                with (
+                    mock.patch.object(
+                        coder,
+                        "build_model",
+                        return_value=(None, {"provider": "twt", "model": "test"}),
+                    ),
+                    mock.patch.object(coder, "build_agent", side_effect=agent),
+                    mock.patch.object(
+                        deep_chat, "open_checkpointer", return_value=(None, False, None)
+                    ),
+                    mock.patch.object(
+                        observe, "default_trace_path", return_value=trace
+                    ),
+                    mock.patch.object(ledger, "record"),
+                ):
+                    args = (root, "Verify readiness", "", "test", 15)
+                    kwargs = {
+                        "repo": "arii/remote-server",
+                        "first_edit": {"target.py": True},
+                        "issue": "arii/remote-server#1",
+                        "allow_already_satisfied": True,
+                    }
+                    if outcome == "pass":
+                        self.assertTrue(coder.run_coder(*args, **kwargs)[6])
+                    else:
+                        with self.assertRaisesRegex(
+                            coder.StalledVerificationFailed,
+                            "requires grep or read_file evidence"
+                            if outcome == "no evidence"
+                            else "targeted verification failed",
+                        ):
+                            coder.run_coder(*args, **kwargs)
+                checks = coder.trace_verification_evidence(trace, "arii/remote-server")
+                self.assertEqual(
+                    [(check["command"], check["passed"]) for check in checks],
+                    []
+                    if outcome == "no evidence"
+                    else [("python3 -m unittest tests.test_target", outcome == "pass")],
+                )
+                self.assertEqual(target.read_text(), "from dependency import READY\n")
+                self.assertEqual(dependency.read_text(), "READY = True\n")
+
     def test_retry_skips_init_and_spec_after_subbrief_materialization(self):
         with tempfile.TemporaryDirectory() as root:
             repo, worktree, state = (
@@ -255,6 +394,10 @@ class TestRouting(AgentControlTestCase):
                 mock.patch.object(ScriptedPipeline, "_save_budget"),
             ):
                 original = ScriptedPipeline([], **kwargs)
+                original.budget = pipeline_mod.new_budget(
+                    [{"id": 1, "title": "first", "acceptance": []}]
+                )
+                original.budget["parent"]["calls_used"] = 19
                 original._save_checkpoint(stage="spec", spec="validated spec")
                 (repo / "upstream.py").write_text("UPSTREAM = True\n")
                 git(repo, "add", "upstream.py")
@@ -267,6 +410,7 @@ class TestRouting(AgentControlTestCase):
                 retry = ScriptedPipeline([pipeline_mod.APPROVED], **kwargs)
                 result = retry._run(0)
                 self.assertEqual(result["status"], pipeline_mod.APPROVED)
+                self.assertEqual(retry.budget["parent"]["calls_used"], 19)
                 self.assertEqual(retry.calls, [(str(worktree), False)])
                 git(worktree, "merge-base", "--is-ancestor", "origin/main", "HEAD")
                 git(worktree, "merge-base", "--is-ancestor", "published-issue", "HEAD")
