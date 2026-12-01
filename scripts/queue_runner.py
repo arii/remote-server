@@ -542,6 +542,17 @@ class QueueLedger:
             except Exception as error:
                 ledger_log(f"retry failed, dropped: {type(error).__name__}")
 
+    def record_pr_review(self, key, entry, review):
+        entry.pop("review_retry_at", None)
+        entry["review"] = review
+        if review["verdict"]["unmet"]:
+            if key in self.status["completed"]:
+                self.status["completed"].remove(key)
+            if key not in self.status.setdefault("resume", []):
+                self.status["resume"].append(key)
+        write_json(self.status_path, self.status)
+        print(review["line"], flush=True)
+
     def reconcile_prs(self, config, only):
         waiting = False
         for key, entry in list(self.status.get("ledger_open_prs", {}).items()):
@@ -562,6 +573,10 @@ class QueueLedger:
                     raise SafetyStop(f"missing issue worktree for {url}")
                 if view["isDraft"]:
                     raise SafetyStop(f"factory PR is still a draft: {url}")
+                if findings := comment_review(config, key, view):
+                    if entry.get("review") != findings:
+                        self.record_pr_review(key, entry, findings)
+                    continue
                 ci = head_ci(view)
                 if ci == "failed":
                     if entry.get("failed_head") != view["headRefOid"]:
@@ -600,15 +615,9 @@ class QueueLedger:
                         print(review["line"], flush=True)
                         waiting = True
                         continue
-                    entry.pop("review_retry_at", None)
-                    entry["review"] = review
-                    if review["verdict"]["unmet"]:
-                        if key in self.status["completed"]:
-                            self.status["completed"].remove(key)
-                        if key not in self.status.setdefault("resume", []):
-                            self.status["resume"].append(key)
-                    write_json(self.status_path, self.status)
-                    print(review["line"], flush=True)
+                    if not review["verdict"]["unmet"]:
+                        review = comment_review(config, key, view) or review
+                    self.record_pr_review(key, entry, review)
                 if review["verdict"]["unmet"]:
                     continue
                 if configured_hold(config, repo, number) or any(
@@ -1443,6 +1452,10 @@ def issue_comments(config, key, issue):
     if not issue.get("comments"):
         return []
     repo, number = key.rsplit("#", 1)
+    return [comment["body"] for comment in issue_comment_rows(config, repo, number)]
+
+
+def issue_comment_rows(config, repo, number):
     pages = json.loads(
         checked_command(
             config.get("gh_command", ["gh"])
@@ -1452,10 +1465,57 @@ def issue_comments(config, key, issue):
                 "--slurp",
                 f"repos/{repo}/issues/{number}/comments",
             ],
-            f"fetch comments for {key}",
+            f"fetch comments for {repo}#{number}",
         )
     )
-    return [comment["body"] for page in pages for comment in page]
+    return [comment for page in pages for comment in page]
+
+
+FINDINGS_HEADING = re.compile(
+    r"^(?:#{1,6}[ \t]+)?(?:#\d+[ \t]+)?"
+    r"(?:operator(?:[ \t]+review)?|review)[ \t]+findings\b",
+    re.IGNORECASE,
+)
+
+
+def comment_review(config, key, view):
+    repo, issue = key.rsplit("#", 1)
+    pr = view["url"].rsplit("/", 1)[-1]
+    comments = issue_comment_rows(config, repo, issue) + issue_comment_rows(
+        config, repo, pr
+    )
+    findings = [
+        row
+        for row in comments
+        if row["author_association"] in ("OWNER", "MEMBER", "COLLABORATOR")
+        and FINDINGS_HEADING.match(row["body"].lstrip())
+    ]
+    if not findings:
+        return None
+    head = view["headRefOid"]
+    committed_at = datetime.datetime.fromisoformat(
+        checked_command(
+            config.get("gh_command", ["gh"])
+            + ["api", f"repos/{repo}/commits/{head}", "--jq", ".commit.committer.date"],
+            f"fetch PR head commit time for {key}",
+        ).strip()
+    )
+    unmet = [
+        {"item": row["body"], "comment": row["html_url"]}
+        for row in sorted(findings, key=lambda row: row["id"])
+        if datetime.datetime.fromisoformat(row["updated_at"]) > committed_at
+    ]
+    if not unmet:
+        return None
+    from backend.shared.done_review import log_line
+
+    verdict = {"unmet": unmet}
+    return {
+        "head": head,
+        "base": view["baseRefOid"],
+        "verdict": verdict,
+        "line": log_line(key, verdict),
+    }
 
 
 def drop_closed_issue(config, root, status, key):
@@ -2010,7 +2070,10 @@ def supervise(config_path, *, clear_halt=False, only_issue=None, retry=False):
 @contextmanager
 def supervisor_lock(root, status_path):
     with (root / "queue.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("supervisor already running") from None
         try:
             yield
         except Exception as error:
@@ -2326,9 +2389,10 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     previous_job = read_json(directory / "job.json")
                     summary_path = directory / "summary.json"
                     summary = read_json(summary_path) if summary_path.exists() else {}
-                    resume_review = saved_review_pending(
-                        directory, summary, previous_job
-                    )
+                    resume_review = (
+                        not review_feedback
+                        or review_feedback == previous_job.get("review_feedback")
+                    ) and saved_review_pending(directory, summary, previous_job)
                     saved = previous_job["issue"]
                     if (saved["repo"], saved["number"]) != (
                         issue["repo"],
