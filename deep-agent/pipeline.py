@@ -297,6 +297,20 @@ def split_brief(brief):
         return None
     title = brief_title(brief)
     allowed = issue_generator.allowed_file_entries(brief)
+    constraints = []
+    for section in re.split(r"(?m)(?=^[ \t]*#{1,6}[ \t]+\S)", brief):
+        heading, _, content = section.partition("\n")
+        if (
+            heading.strip().lstrip("# ").rstrip(":").lower()
+            in {
+                "forbidden files",
+                "out of scope",
+                "non-goals",
+                "non goals",
+            }
+            and content.strip()
+        ):
+            constraints.append(content.strip())
     parts = min(SPLIT_MAX_PARTS, len(items))
     size = math.ceil(len(items) / parts)
     groups = [items[i : i + size] for i in range(0, len(items), size)]
@@ -335,6 +349,8 @@ def split_brief(brief):
                     for path in files
                 ],
             ]
+        if constraints:
+            text += ["", "### Parent constraints (not edit targets)", *constraints]
         subs.append(
             {
                 "id": n,
@@ -1377,6 +1393,8 @@ class Pipeline:
                 context.setdefault("repo", self._repo_slug())
             planner = self.plan_fn or coder._default_plan_fn
             result = dict(planner(task, root, context))
+            if result.get("plan", "").startswith("BLOCKED:"):
+                raise InvalidPlan(result["plan"])
             if not coder.marked_plan_files(result.get("plan", "")):
                 raise InvalidPlan("coder plan has no [files: ...] markers")
             plan_text = result["plan"]

@@ -71,6 +71,23 @@ class ScriptedPipeline(pipeline_mod.Pipeline):
 
 
 class TestHelpers(unittest.TestCase):
+    def test_split_briefs_keep_non_goals_without_widening_edit_scope(self):
+        from issue_generator import allowed_file_entries
+
+        parts = pipeline_mod.split_brief(
+            "# task\n## Acceptance\n- Update `queue.py`\n- Update `pipeline.py`\n"
+            "### Allowed Files\n- `queue.py`\n- `pipeline.py`\n"
+            "### Forbidden Files\n- `ledger.py`\n"
+            "## Out of Scope\n- Keep console history behavior unchanged.\n"
+            "## Investigation\n- Unrelated investigation.\n"
+        )
+        for part, path in zip(parts, ("queue.py", "pipeline.py"), strict=True):
+            brief = part["brief"]
+            self.assertEqual(set(allowed_file_entries(brief)), {path})
+            self.assertIn("Keep console history behavior unchanged.", brief)
+            self.assertIn("`ledger.py`", brief)
+            self.assertNotIn("Unrelated investigation", brief)
+
     def test_count_run_rows_matches_stage_threads_and_receipt_ids(self):
         thread = 'run-"例'
         trace = "receipt-1"
