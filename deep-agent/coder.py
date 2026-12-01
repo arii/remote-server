@@ -1597,8 +1597,10 @@ def build_replace_lines_tool(backend, planned_files):
 
 
 def implementation_tool_middleware(written_files=None, first_edit=None):
+    from backend.shared import twt_receipts
     from langchain.agents.middleware import AgentMiddleware
     from langchain_core.messages import ToolMessage
+    from openai import APIStatusError
 
     lock = threading.Lock()
 
@@ -1637,10 +1639,22 @@ def implementation_tool_middleware(written_files=None, first_edit=None):
 
     class GroundImplementation(AgentMiddleware):
         def wrap_model_call(self, request, handler):
-            return handler(grounded_request(request))
+            request = grounded_request(request)
+            try:
+                return handler(request)
+            except APIStatusError as error:
+                if not twt_receipts.retryable_provider_failure(error):
+                    raise
+                return handler(request)
 
         async def awrap_model_call(self, request, handler):
-            return await handler(grounded_request(request))
+            request = grounded_request(request)
+            try:
+                return await handler(request)
+            except APIStatusError as error:
+                if not twt_receipts.retryable_provider_failure(error):
+                    raise
+                return await handler(request)
 
         def wrap_tool_call(self, request, handler):
             call = request.tool_call

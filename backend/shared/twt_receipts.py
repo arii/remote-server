@@ -48,6 +48,35 @@ async def acapture(request):
     capture(request)
 
 
+def retryable_provider_failure(error):
+    body = getattr(error, "body", None)
+    if isinstance(body, dict):
+        body = body.get("error", body)
+    attempts = body.get("attempts") if isinstance(body, dict) else None
+    if (
+        current.get() is None
+        or getattr(error, "status_code", None) != 502
+        or not isinstance(body, dict)
+        or body.get("type") != "no_provider_available"
+        or not isinstance(attempts, list)
+        or len(attempts) != 1
+        or not isinstance(attempt := attempts[0], dict)
+        or attempt.get("called") is not True
+    ):
+        return False
+    status, reason = attempt.get("http_status"), attempt.get("reason") or ""
+    if not (
+        status == 429
+        or type(status) is int
+        and 500 <= status < 600
+        or reason
+        in {"timeout", "upstream connection error", "invalid upstream chat response"}
+        or reason.startswith("upstream assistant message has no content")
+    ):
+        return False
+    return error.response.headers.get("X-Trace-Id") in current.get().ids
+
+
 def tag(result):
     trace_id = latest.get()
     if trace_id:

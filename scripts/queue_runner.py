@@ -900,6 +900,8 @@ def worker(job_dir):
                         return output
                     except BaseException as error:
                         entry["error"] = f"{type(error).__name__}: {error}"
+                        if stage == "code" and gateway_exhaustion(error) is not None:
+                            fatal.append(entry["error"])
                         raise
                     finally:
                         entry["elapsed_s"] = round(time.time() - mark, 3)
@@ -1564,6 +1566,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                 and (
                     f"{i['repo']}#{i['number']}" not in status.get("skipped", {})
                     or f"{i['repo']}#{i['number']}" == status.get("retry")
+                    or f"{i['repo']}#{i['number']}" in status.get("resume", [])
                 )
             ]
             if not pending:
@@ -1594,9 +1597,14 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                     write_json(status_path, status)
                     return 0
                 key = f"{issue['repo']}#{issue['number']}"
+                resume = key in status.get("resume", [])
                 if key in status["completed"]:
                     continue
-                if key in status.get("skipped", {}) and status.get("retry") != key:
+                if (
+                    key in status.get("skipped", {})
+                    and status.get("retry") != key
+                    and not resume
+                ):
                     if only is not None:
                         raise SafetyStop(status["skipped"][key])
                     continue
@@ -1679,7 +1687,12 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                         issue["number"],
                     ):
                         raise SafetyStop("issue differs from saved job")
-                    if status.get("retry") != key:
+                    if resume:
+                        require_retryable(
+                            config, read_json(directory / "summary.json"), previous_job
+                        )
+                        reconcile_job(config, source, directory, runtime_root / name)
+                    elif status.get("retry") != key:
                         continue
                 if stopping or (root / "STOP").exists():
                     status.update(stopped=True, current=None)
@@ -1711,6 +1724,9 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None, retry=Fal
                 status.update(current=key, started_at=time.time())
                 if status.get("retry") == key:
                     status.pop("retry")
+                if resume:
+                    status["resume"].remove(key)
+                    status.get("skipped", {}).pop(key, None)
                 write_json(status_path, status)
                 ledger.claim(key)
                 print(f"START {key} tier={tier} reason={tier_reason}", flush=True)
