@@ -33,12 +33,10 @@ example absolute paths with persistent paths in your deployment:
 }
 ```
 
-Run `PYTHONPATH=<pipeline_checkout> python3 scripts/queue_runner.py --config
+From the Remote Server checkout root, run `python3 -m scripts.queue_runner --config
 /absolute/queue-config.json`, or set `QUEUE_CONFIG` instead of passing
-`--config`. The supervisor needs the pipeline checkout on `PYTHONPATH` for its
-own dispatch-time imports (`backend.shared.task_router` tier routing); without
-it routing degrades silently to label/failure escalation only, burning default
-attempts on hard tasks. No runtime path is inferred from a
+`--config`. Run queue controls below from the same checkout root so the
+supervisor can import `backend.shared`. No runtime path is inferred from a
 Devin session. `pipeline_checkout` and `repo_paths` are paths **inside the worker**;
 `state_dir` is the supervisor's path and `runtime_state_dir` is the worker's path
 to the **same persistent directory**. The worker source travels over stdin. The
@@ -84,7 +82,7 @@ may be missing.
 To run exactly one issue, use the non-interactive CLI flag or set `"only_issues": ["owner/repo#N"]` (exactly one entry) in the
 queue config:
 ```bash
-python3 scripts/queue_runner.py --config scripts/config/twt-queue.json --only-issue owner/repo#N
+python3 -m scripts.queue_runner --config scripts/config/twt-queue.json --only-issue owner/repo#N
 ```
 The issue must be found by ready discovery, with
 the same `owner/repo` spelling. An unmatched key is logged as `ONLY ... nothing to run`.
@@ -98,10 +96,10 @@ unclean exit, inspect and reconcile the saved attempt before restarting.
 ### Non-interactive runner controls
 
 The supervisor supports non-interactive execution, inspection, and shutdown without the web terminal:
-- **Status check**: `python3 scripts/queue_runner.py --config scripts/config/twt-queue.json --status`
-- **Stop runner**: `python3 scripts/queue_runner.py --config scripts/config/twt-queue.json --stop` (places `STOP` marker in `state_dir`)
-- **Single-issue run**: `python3 scripts/queue_runner.py --config scripts/config/twt-queue.json --only-issue owner/repo#N` (unlinks the existing `STOP` marker and executes the bounded run)
-- **Proof check**: `python3 scripts/queue_runner.py --config scripts/config/twt-queue.json --proof [owner/repo#N]` (verifies gateway ceiling feature, spend cap, receipts, and prints Sheet claim/result rows)
+- **Status check**: `python3 -m scripts.queue_runner --config scripts/config/twt-queue.json --status`
+- **Stop runner**: `python3 -m scripts.queue_runner --config scripts/config/twt-queue.json --stop` (places `STOP` marker in `state_dir`)
+- **Single-issue run**: `python3 -m scripts.queue_runner --config scripts/config/twt-queue.json --only-issue owner/repo#N` (unlinks the existing `STOP` marker and executes the bounded run)
+- **Proof check**: `python3 -m scripts.queue_runner --config scripts/config/twt-queue.json --proof [owner/repo#N]` (verifies gateway ceiling feature, spend cap, receipts, and prints Sheet claim/result rows)
 
 ## Dispatch gate
 
@@ -159,7 +157,7 @@ halt, inspect the issue, journal/settlement and ledger using supported receipt
 recovery tooling. Successful reconciliation does not clear a saved worker's
 `halt_queue` or an explicit supervisor halt. After inspecting and resolving the
 blocker, an operator can acknowledge the saved halt and resume with
-`python3 scripts/queue_runner.py --config /absolute/queue-config.json --clear-halt`.
+`python3 -m scripts.queue_runner --config /absolute/queue-config.json --clear-halt`.
 This first reconciles the current issue, preserves the acknowledged halt reasons,
 then clears the halt and `STOP`. Failed reconciliation cannot be overridden by
 this flag. Do not delete an unfinished directory to force a retry or
@@ -167,7 +165,7 @@ edit ledger costs by hand. Keep state on persistent storage, not `/tmp`.
 
 ### Check runner status
 
-`python3 scripts/queue_runner.py --config /absolute/queue-config.json --status`
+`python3 -m scripts.queue_runner --config /absolute/queue-config.json --status`
 prints one state and its next action: `IDLE` (supervisor running, nothing
 claimed) -> Ready; `STALLED` (claimed, `run.log` quiet past `stall_seconds`,
 default 1800; a fresh claim without a log yet counts from its recorded
@@ -193,8 +191,8 @@ With the queue service idle, requeue one finished, failed issue (the plain servi
 start below assumes no STOP marker or saved halt):
 
 ```sh
-python3 scripts/queue_runner.py --config /absolute/queue-config.json --retry 'arii/remote-server#1537'
-PYTHONPATH=/srv/remote-server python3 scripts/queue_runner.py --config /absolute/queue-config.json
+python3 -m scripts.queue_runner --config /absolute/queue-config.json --retry 'arii/remote-server#1537'
+python3 -m scripts.queue_runner --config /absolute/queue-config.json
 ```
 
 `--retry` alone is a state-only operator command. It takes

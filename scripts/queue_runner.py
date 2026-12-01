@@ -1008,12 +1008,10 @@ def sync_to_canonical_ledger(directory, summary):
                 with canonical.open("a", encoding="utf-8") as f:
                     for item in to_append:
                         f.write(item + "\n")
-    except Exception as e:
-        print(
-            f"WARNING: failed to sync canonical ledger: {e}",
-            file=sys.stderr,
-            flush=True,
-        )
+    except Exception as error:
+        raise SafetyStop(
+            f"failed to sync canonical ledger {canonical}: {error}"
+        ) from error
 
 
 def configure_worker(directory, job):
