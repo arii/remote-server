@@ -73,6 +73,57 @@ class DefaultQueueModel(model_router._BoundedHistory, DefaultGatewayModel):
 
 
 class QueueRetryPolicyTest(unittest.TestCase):
+    def test_supervisor_applies_retry_guard_to_records_without_attempt_id(self):
+        issue = {"repo": "owner/repo", "number": 7}
+        key = "owner/repo#7"
+        job = {"issue": issue}
+        summary = {"exit_code": 1, "result": {"status": "BLOCKED_DETERMINISTIC"}}
+        inputs = {"body_hash": "current", "head": "abc", "environment": {}}
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            directory = root / "owner_repo-7"
+            directory.mkdir()
+            config_path = root / "config.json"
+            for file, payload in (
+                (directory / "job.json", job),
+                (directory / "summary.json", summary),
+                (root / "issues.json", [issue]),
+                (root / "status.json", {"completed": [], "retry": key}),
+                (
+                    config_path,
+                    {
+                        "state_dir": path,
+                        "runtime_state_dir": path,
+                        "pipeline_checkout": path,
+                        "issues_file": str(root / "issues.json"),
+                        "repo_paths": {"owner/repo": path},
+                    },
+                ),
+            ):
+                file.write_text(json.dumps(payload))
+            with (
+                mock.patch.object(queue_runner, "QueueLedger") as queue_ledger,
+                mock.patch.object(queue_runner, "prune_landed_worktrees"),
+                mock.patch.object(queue_runner.signal, "signal"),
+                mock.patch.object(
+                    queue_runner.subprocess,
+                    "check_output",
+                    return_value=json.dumps({"state": "open", "labels": ["ready"]}),
+                ),
+                mock.patch.object(queue_runner, "retry_input", return_value=inputs),
+                mock.patch.object(
+                    queue_runner,
+                    "queue_retry_count",
+                    wraps=queue_runner.queue_retry_count,
+                ) as guard,
+            ):
+                queue_ledger.return_value.claimed_elsewhere.return_value = (
+                    "held elsewhere"
+                )
+                self.assertEqual(queue_runner.supervise(config_path, only_issue=key), 0)
+                guard.assert_called_once_with(job, summary, inputs)
+                queue_ledger.return_value.claimed_elsewhere.assert_called_once_with(key)
+
     def test_retry_environment_probes_worker_pipeline_and_running_images(self):
         config = {
             "runtime_command": ["docker", "exec", "-i", "worker"],

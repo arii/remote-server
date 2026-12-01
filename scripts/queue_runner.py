@@ -1722,7 +1722,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, held=None):
                     if previous_summary.exists():
                         last = read_json(previous_summary)
                         if (
-                            last.get("attempt_id") == previous_job["attempt_id"]
+                            last.get("attempt_id") == previous_job.get("attempt_id")
                             and last["exit_code"]
                         ):
                             try:
