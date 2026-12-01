@@ -3024,6 +3024,7 @@ def run_coder(
     stage="code",
     cli_verify_fn=None,
     verify_stalls=False,
+    prior_files=(),
 ):
     """Run one coding turn and surface terminal failures without another model turn."""
     from backend.shared import model_router
@@ -3040,6 +3041,7 @@ def run_coder(
         meter=meter,
         first_edit=first_edit,
         verify_only=verify_only,
+        prior_files=prior_files,
     )
     issue_ref = re.search(r"#\d+\b", issue or brief)
     if issue_ref:
@@ -3268,6 +3270,14 @@ def _run_coder_attempt(
         )
 
     try:
+        if prior_files:
+            brief = (
+                "This worktree already has committed changes to these planned files: "
+                + ", ".join(sorted(prior_files))
+                + ". Inspect and verify them against the brief. Edit only what still "
+                "needs changing; if the existing changes satisfy the brief, run the "
+                "targeted checks and report DONE without rewriting them.\n\n" + brief
+            )
         if (
             first_edit is not None
             and not prior_files
@@ -3471,17 +3481,22 @@ def _run_coder_attempt(
         raise
 
 
-def existing_implementation_files(worktree, allowed_files):
+def existing_implementation_files(worktree, allowed_files, *, committed=False):
     allowed = set()
     for path in allowed_files:
         key = os.path.normpath(worktree_file_key(worktree, path))
         assert_inside(worktree, key)
         allowed.add(key)
     changed = set()
-    for args in (
-        ["diff", "--name-only", "--no-renames", "-z", "HEAD", "--"],
-        ["ls-files", "--others", "--exclude-standard", "-z"],
-    ):
+    commands = (
+        (["diff", "--name-only", "--no-renames", "-z", "origin/main...HEAD", "--"],)
+        if committed
+        else (
+            ["diff", "--name-only", "--no-renames", "-z", "HEAD", "--"],
+            ["ls-files", "--others", "--exclude-standard", "-z"],
+        )
+    )
+    for args in commands:
         try:
             output = subprocess.run(
                 ["git", "-C", worktree, *args],

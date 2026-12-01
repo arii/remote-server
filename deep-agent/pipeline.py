@@ -1249,6 +1249,10 @@ class Pipeline:
             if errors or repair_notes:
                 kwargs["repair"] = True
                 kwargs["repair_files"] = tuple(edit_files)
+            elif root == self.checkpoint.get("inputs", {}).get("worktree"):
+                kwargs["prior_files"] = coder.existing_implementation_files(
+                    root, edit_files, committed=True
+                )
             meter = {}
             try:
                 result = coder.run_coder(

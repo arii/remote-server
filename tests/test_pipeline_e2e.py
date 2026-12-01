@@ -251,6 +251,53 @@ class TestRouting(AgentControlTestCase):
                 changed._load_checkpoint()
                 self.assertFalse(changed.checkpoint)
 
+                import coder
+
+                git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+                git(worktree, "add", "target.py")
+                git(
+                    worktree,
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "-m",
+                    "implementation",
+                )
+                (worktree / "uncommitted.py").write_text("PASS = True\n")
+                original._save_checkpoint(stage="spec", spec="validated spec")
+                resumed = pipeline_mod.Pipeline(
+                    **kwargs,
+                    intent="test intent",
+                    plan_fn=lambda *_: {
+                        "plan": "1. Verify implementation [files: target.py, uncommitted.py]"
+                    },
+                )
+                resumed._load_checkpoint()
+                brief = "## Allowed Files\n- `target.py`\n- `uncommitted.py`"
+                graph = resumed.make_coder(brief, str(worktree))
+                plan = graph.plan_fn(brief, str(worktree), {})["plan"]
+                with (
+                    mock.patch.object(
+                        coder,
+                        "run_coder",
+                        return_value=(
+                            "DONE #1814",
+                            {},
+                            [],
+                            0,
+                            "twt:route:strong",
+                            None,
+                            True,
+                            0,
+                        ),
+                    ) as run,
+                    mock.patch.object(ledger, "record"),
+                ):
+                    graph.implement_fn(brief, plan, str(worktree), [])
+                self.assertEqual(run.call_args.kwargs["prior_files"], {"target.py"})
+
     def test_history_records_final_outcomes_and_verification_for_each_run(self):
         for status, submit_url, test_status in (
             (
