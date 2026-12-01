@@ -71,6 +71,22 @@ class ScriptedPipeline(pipeline_mod.Pipeline):
 
 
 class TestHelpers(unittest.TestCase):
+    def test_verification_does_not_inherit_parent_pipeline_state(self):
+        from backend.shared.s5tools import verification_env
+
+        parent = {
+            "S5_BUDGET_STATE": "/parent/budget.json",
+            "PIPELINE_REQUIRE_CLAIM": "1",
+            "PIPELINE_REQUIRE_RECEIPTS": "1",
+        }
+        with mock.patch.dict(os.environ, parent), verification_env("/checkout") as env:
+            self.assertFalse(set(parent) & env.keys())
+            self.assertEqual(
+                env["EVAL_LEDGER"],
+                str(Path(env["DEEP_AGENT_STATE_DIR"], "ledger.jsonl")),
+            )
+            self.assertEqual({key: os.environ[key] for key in parent}, parent)
+
     def test_split_briefs_keep_non_goals_without_widening_edit_scope(self):
         from issue_generator import allowed_file_entries
 
@@ -272,6 +288,10 @@ class TestRouting(AgentControlTestCase):
                 mock.patch.object(ScriptedPipeline, "_save_budget"),
             ):
                 original = ScriptedPipeline([], **kwargs)
+                original.budget = pipeline_mod.new_budget(
+                    [{"id": 1, "title": "first", "acceptance": []}]
+                )
+                original.budget["parent"]["calls_used"] = 19
                 original._save_checkpoint(stage="spec", spec="validated spec")
                 (repo / "upstream.py").write_text("UPSTREAM = True\n")
                 git(repo, "add", "upstream.py")
@@ -284,6 +304,7 @@ class TestRouting(AgentControlTestCase):
                 retry = ScriptedPipeline([pipeline_mod.APPROVED], **kwargs)
                 result = retry._run(0)
                 self.assertEqual(result["status"], pipeline_mod.APPROVED)
+                self.assertEqual(retry.budget["parent"]["calls_used"], 19)
                 self.assertEqual(retry.calls, [(str(worktree), False)])
                 git(worktree, "merge-base", "--is-ancestor", "origin/main", "HEAD")
                 git(worktree, "merge-base", "--is-ancestor", "published-issue", "HEAD")

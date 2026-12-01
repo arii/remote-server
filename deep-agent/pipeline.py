@@ -1173,6 +1173,7 @@ class Pipeline:
         saved = json.loads(self.checkpoint_path.read_text())
         if saved["inputs"] == self._checkpoint_inputs(saved["stage"]):
             self.checkpoint = saved
+            self.budget = saved["budget"]
             self.verification_evidence = saved["verification_evidence"]
             self._test_checks = {
                 tuple(argv): passed for argv, passed in saved["test_checks"]
