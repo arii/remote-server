@@ -80,11 +80,17 @@ def bounded_history(messages):
     def size(items):
         return sum(len(json.dumps(m.model_dump(), default=str)) for m in items)
 
+    def can_trim(message):
+        return (
+            message.type in ("tool", "ai")
+            and getattr(message, "name", None) != "read_file"
+        )
+
     result = list(messages)
     if size(result) <= PIPELINE_HISTORY_CHARS:
         return result
     for index, message in enumerate(result):
-        if message.type in ("tool", "ai") and len(str(message.content)) > 4096:
+        if can_trim(message) and len(str(message.content)) > 4096:
             text = str(message.content)
             result[index] = message.model_copy(
                 update={"content": text[:2048] + "\n[history trimmed]\n" + text[-2048:]}
@@ -112,7 +118,7 @@ def bounded_history(messages):
     cap = 2048
     while size(flat) > PIPELINE_HISTORY_CHARS and cap >= 256:
         for index, message in enumerate(flat):
-            if message.type in ("tool", "ai") and len(str(message.content)) > cap:
+            if can_trim(message) and len(str(message.content)) > cap:
                 text = str(message.content)
                 flat[index] = message.model_copy(
                     update={
@@ -124,7 +130,7 @@ def bounded_history(messages):
         cap //= 2
     if size(flat) > PIPELINE_HISTORY_CHARS:
         for index, message in enumerate(flat):
-            if message.type in ("tool", "ai"):
+            if can_trim(message):
                 flat[index] = message.model_copy(
                     update={"content": "[history trimmed: oversized result]"}
                 )

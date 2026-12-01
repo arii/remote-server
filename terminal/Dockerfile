@@ -54,7 +54,7 @@ COPY deep-agent/requirements.txt /tmp/deep-agent/requirements.txt
 # reuses package content across terminal image rebuilds.
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store apt-get update \
  && apt-get install -y --no-install-recommends \
-      bash ca-certificates curl git gnupg htop less nano openssh-client procps python3 python3-pip python3-venv tmux unzip vim xz-utils \
+      bash ca-certificates curl git gnupg htop less nano openssh-client procps python3 python3-pip python3-venv ripgrep tmux unzip vim xz-utils \
  && install -m 0755 -d /etc/apt/keyrings \
  && curl -fsSL https://download.docker.com/linux/debian/gpg \
       | gpg --dearmor -o /etc/apt/keyrings/docker.gpg \
