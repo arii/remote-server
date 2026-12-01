@@ -91,36 +91,45 @@ def review_reply(model, messages, patch, audit, key):
             lambda: (with_patch_reader if remaining else model).invoke(messages),
             require_healthy=True,
         )
-        if not result.tool_calls:
+        calls = [*result.tool_calls, *result.invalid_tool_calls]
+        if not calls or not remaining:
             return result
-        if len(result.tool_calls) > remaining:
-            raise ReviewUnavailable("done-when reviewer exceeded the patch read limit")
         messages.append(result)
-        for call in result.tool_calls:
-            offset = call["args"].get("offset")
-            if (
+        for call in calls:
+            args = call["args"]
+            offset = args.get("offset") if isinstance(args, dict) else None
+            error = None
+            if not remaining:
+                error = "Patch read limit reached. Return the final verdict."
+            elif (
                 call["name"] != "read_patch"
                 or type(offset) is not int
                 or not (0 <= offset < len(patch))
             ):
-                raise ReviewUnavailable(
-                    "done-when reviewer requested an invalid patch offset"
+                error = (
+                    "Invalid read_patch request. Use an integer character offset "
+                    f"from 0 through {len(patch) - 1} (inclusive)."
                 )
-            end = min(offset + PATCH_READ_CHARS, len(patch))
-            audit.emit("review_patch_read", issue=key, offset=offset, end=end)
+            if error:
+                audit.emit("review_patch_error", issue=key, reason=error)
+                content = {"error": error}
+            else:
+                end = min(offset + PATCH_READ_CHARS, len(patch))
+                audit.emit("review_patch_read", issue=key, offset=offset, end=end)
+                content = {
+                    "offset": offset,
+                    "excerpt": patch[offset:end],
+                    "next_offset": end if end < len(patch) else None,
+                }
             messages.append(
                 ToolMessage(
-                    content=json.dumps(
-                        {
-                            "offset": offset,
-                            "excerpt": patch[offset:end],
-                            "next_offset": end if end < len(patch) else None,
-                        }
-                    ),
+                    content=json.dumps(content),
+                    name="read_patch",
                     tool_call_id=call["id"],
+                    status="error" if error else "success",
                 )
             )
-            remaining -= 1
+            remaining = max(0, remaining - 1)
 
 
 def review(key, body, comments, patch, models, audit):
@@ -181,9 +190,6 @@ def review(key, body, comments, patch, models, audit):
         ]
         try:
             result = review_reply(model, messages, patch, audit, key)
-        except ReviewUnavailable as error:
-            audit.emit("review_unavailable", issue=key, reason=str(error))
-            raise
         except APIStatusError as error:
             response = error.body
             if isinstance(response, dict):
@@ -210,6 +216,8 @@ def review(key, body, comments, patch, models, audit):
             verdict = None
         if (
             not isinstance(verdict, dict)
+            or result.tool_calls
+            or result.invalid_tool_calls
             or not isinstance(unmet := verdict.get("unmet"), list)
             or any(
                 not isinstance(item, dict)

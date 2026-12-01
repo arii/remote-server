@@ -1473,7 +1473,7 @@ def issue_comment_rows(config, repo, number):
 
 FINDINGS_HEADING = re.compile(
     r"^(?:#{1,6}[ \t]+)?(?:#\d+[ \t]+)?"
-    r"(?:operator(?:[ \t]+review)?|review)[ \t]+findings\b",
+    r"(?:(?:operator(?:[ \t]+review)?|review)[ \t]+findings?|remaining[ \t]+findings?)\b",
     re.IGNORECASE,
 )
 
