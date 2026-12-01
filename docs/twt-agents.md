@@ -64,16 +64,9 @@ gate as Nebius. Nebius remains the paid fallback.
 
 ### Pipeline model routing
 
-All TwT pipeline stages (spec, planner, coder and audit) send
-`route:strong`. The gateway resolves the model from its synced catalog
-(or `TWT_OLLAMA_STRONG_MODEL` for the local exception). Pipeline requests
-send no per-provider model pins. Only the pipeline planner sets
-`reasoning_effort=low`.
-
-With `TWT_PREFLIGHT_REQUIRED=1`, preflight checks `/v1/models` before any
-`/v1/chat/completions` request. A concrete id missing from the catalog
-raises `TwTPreflightError`. For `route:strong` (absent from the catalog)
-no model map is checked.
+The pipeline coder sends `route:strong` on its first call. TwT selects from its
+synced catalog under the queue's remaining issue budget. The pipeline sends no
+provider pins and does not preflight model availability.
 
 Local and hosted traces share the same private database
 and appear together in `twt inspect` and `twt report`.

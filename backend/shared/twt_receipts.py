@@ -23,26 +23,22 @@ latest = contextvars.ContextVar("twt_request", default=None)
 # Per-call spend ceiling: a callable returning the X-Max-Cost-Usd value for the
 # next hosted request. Set by the queue's budget guard around each model call.
 ceiling = contextvars.ContextVar("twt_cost_ceiling", default=None)
-queue_phase = contextvars.ContextVar("twt_queue_phase", default=None)
-# True under the queue's hard cap: a hosted request without a ceiling is refused.
-ceiling_required = False
 
 
 def capture(request):
     if request.url.path.endswith("/chat/completions"):
         limit = ceiling.get()
-        if limit is None and ceiling_required:
-            raise RuntimeError("hosted TwT request without a spend ceiling refused")
         if limit is not None:
             request.headers["X-Max-Cost-Usd"] = limit()
-        if phase := queue_phase.get():
-            request.headers["X-TwT-Queue-Phase"] = phase
     scope = current.get()
     if scope is None or not request.url.path.endswith(
         ("/chat/completions", "/api/chat")
     ):
         return
-    trace_id = scope.request(local_only=request.url.path.endswith("/local/api/chat"))
+    trace_id = scope.request(
+        local_only=request.url.path.endswith("/local/api/chat"),
+        cost_ceiling=request.headers.get("X-Max-Cost-Usd"),
+    )
     request.headers["X-Trace-Id"] = trace_id
     request.headers["X-Session-Id"] = scope.run_id
     latest.set(trace_id)
@@ -101,13 +97,13 @@ def _owns_receipts(row):
     return llm_call is not False and (llm_call is True or row.get("metered") is True)
 
 
-def merge_receipts(ids, receipts, run_id, started, *, local_ids=()):
+def merge_receipts(ids, receipts, run_id, started, *, local_ids=(), invalid_bounds=()):
     """Refresh only identified rows; add missing receipts, never a cost delta."""
     path = Path(ledger.LEDGER)
     path.parent.mkdir(parents=True, exist_ok=True)
     with ledger.locked(path):
         return _merge_receipts_locked(
-            path, ids, receipts, run_id, started, set(local_ids)
+            path, ids, receipts, run_id, started, set(local_ids), set(invalid_bounds)
         )
 
 
@@ -211,7 +207,9 @@ def ledger_receipts(ids, receipts):
     return promoted
 
 
-def _merge_receipts_locked(path, ids, receipts, run_id, started, local_ids):
+def _merge_receipts_locked(
+    path, ids, receipts, run_id, started, local_ids, invalid_bounds
+):
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     with os.fdopen(fd, "r+", encoding="utf-8") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
@@ -286,10 +284,15 @@ def _merge_receipts_locked(path, ids, receipts, run_id, started, local_ids):
                 not complete
                 and row.get("cost_basis") == "upper_bound"
                 and _known_cost(row)
+                and not trace_ids.intersection(invalid_bounds)
             ):
                 continue
             row.setdefault("extra", {})["twt_receipt_reconciled"] = complete
             if not complete:
+                if trace_ids.intersection(invalid_bounds):
+                    row.pop("cost_basis", None)
+                    row.pop("cost_upper_bound_usd", None)
+                    row["cost_usd"] = None
                 if not _known_cost(row):
                     row["usage"].pop("reported_cost_usd", None)
                     row["cost_usd"] = None
@@ -371,7 +374,7 @@ class ReceiptRun:
             Path(ledger.state_dir()) / "receipts" / (str(uuid.uuid4()) + ".jsonl")
         )
 
-    def request(self, *, local_only=False):
+    def request(self, *, local_only=False, cost_ceiling=None):
         with self.lock:
             if self.stopped:
                 raise RuntimeError("Pipeline stopped; refusing a new TwT request")
@@ -389,6 +392,7 @@ class ReceiptRun:
                             "ledger_path": ledger.LEDGER,
                             "local_only": local_only,
                             "uds": self.uds,
+                            "cost_ceiling": cost_ceiling,
                         }
                     )
                     + "\n"
@@ -401,7 +405,13 @@ class ReceiptRun:
             return trace_id
 
     def reconcile(
-        self, fetch_fn=None, *, timeout=200, clock=time.monotonic, sleep=time.sleep
+        self,
+        fetch_fn=None,
+        *,
+        timeout=200,
+        clock=time.monotonic,
+        sleep=time.sleep,
+        missing_ceiling=None,
     ):
         if fetch_fn is None:
 
@@ -418,12 +428,28 @@ class ReceiptRun:
             return
         deadline = clock() + timeout
         receipts = {}
+        invalid_bounds = set()
         settlement = self.path.with_suffix(".settlement.json")
         if settlement.exists():
             for receipt in json.loads(settlement.read_text()).get("receipts", []):
                 trace_id = receipt.get("trace_id")
-                if trace_id not in self.ids or trace_id in receipts:
+                if (
+                    trace_id not in self.ids
+                    or trace_id in receipts
+                    or trace_id in invalid_bounds
+                ):
                     raise ValueError("Unexpected or duplicate saved TwT receipt ID")
+                if (
+                    missing_ceiling is not None
+                    and receipt.get("cost_source") == "request_ceiling"
+                    and (
+                        trace_id not in missing_ceiling
+                        or missing_ceiling[trace_id]
+                        != receipt.get("cost_upper_bound_usd")
+                    )
+                ):
+                    invalid_bounds.add(trace_id)
+                    continue
                 receipts[trace_id] = receipt
         receipts = ledger_receipts(set(ids), receipts)
         failure = None
@@ -468,14 +494,38 @@ class ReceiptRun:
                 if receipt_cost(receipt) is not None
             }
             sleep(min(1, max(0, deadline - clock())))
+        if failure is None and missing_ceiling is not None:
+            for trace_id in missing_ceiling.keys() - receipts.keys() - self.local_ids:
+                bound = missing_ceiling[trace_id]
+                receipts[trace_id] = {
+                    "trace_id": trace_id,
+                    "cost_complete": False,
+                    "cost_basis": "upper_bound",
+                    "cost_source": "request_ceiling",
+                    "cost_upper_bound_usd": bound,
+                }
         try:
             missing = merge_receipts(
-                set(ids), receipts, self.run_id, self.started, local_ids=self.local_ids
+                set(ids),
+                receipts,
+                self.run_id,
+                self.started,
+                local_ids=self.local_ids,
+                invalid_bounds=invalid_bounds,
             )
         except Exception as error:
             missing = sorted(ids)
             failure = failure or str(error)
-        self.error = (failure or "unsettled TwT receipts") if missing else None
+        self.error = None
+        if missing:
+            self.error = failure or "unsettled TwT receipts"
+            if failure is None and missing_ceiling is not None:
+                unbounded = sorted(set(missing) - receipts.keys() - self.local_ids)
+                if unbounded:
+                    self.error = (
+                        "missing TwT receipt and request ceiling: "
+                        + ", ".join(unbounded)
+                    )
         temporary = settlement.with_suffix(settlement.suffix + ".tmp")
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as handle:

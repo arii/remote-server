@@ -1,0 +1,249 @@
+"""Closed-loop audit of one queue attempt, before the next dispatch."""
+
+from contextvars import ContextVar
+import json
+import math
+import os
+from pathlib import Path
+import re
+import subprocess
+import threading
+import time
+
+
+MUTATIONS = {"edit_file", "write_file", "delete", "replace_lines"}
+PROGRESS_TOOLS = MUTATIONS | {"run_check"}
+current = ContextVar("queue_audit", default=None)
+SECRETS = re.compile(
+    r"(?i)bearer\s+[a-z0-9._-]+|(?:sk-|gh[pousr]_|AIza)[a-z0-9_.-]{12,}"
+)
+TRACE_READER = """
+import json, sqlite3, sys
+from twt.gateway import eligible_models
+
+db = sqlite3.connect("file:/data/catalog.sqlite3?mode=ro", uri=True)
+models = [json.loads(row[0]) for row in db.execute("SELECT data FROM models")]
+for trace_id in sys.argv[1:]:
+    row = db.execute("SELECT data FROM traces WHERE id=?", (trace_id,)).fetchone()
+    if row is None:
+        raise SystemExit(f"Missing TwT audit trace: {trace_id}")
+    trace = json.loads(row[0])
+    request = trace["request"]
+    eligible = {}
+    for provider in {m["provider"] for m in models}:
+        for model in eligible_models(models, {"id": provider}, request):
+            eligible[provider, model["id"]] = model["free"]
+    attempts = [{**{key: a.get(key) for key in (
+                     "provider", "model", "http_status", "reason", "cost_usd",
+                     "cost_upper_bound_usd", "prompt_tokens", "completion_tokens")},
+                 "choices": [{"message": {"tool_calls": [
+                     {"function": {"name": call["function"]["name"]}}
+                     if call["function"]["name"] != "run_check" else call
+                     for call in (choice.get("message") or {}).get("tool_calls") or []
+                 ]}} for choice in (a.get("response") or {}).get("choices") or []],
+                 "strong_eligible": (a["provider"], a["model"]) in eligible,
+                 "free": eligible.get((a["provider"], a["model"]))}
+                for a in trace["attempts"] if a["called"]]
+    print(json.dumps({"trace_id": trace_id, "model": request.get("model"),
+                      "input": [(m["role"], len(str(m.get("content") or "")))
+                                for m in request.get("messages", [])],
+                      "attempts": attempts}))
+"""
+
+
+class QueueAudit:
+    def __init__(self, directory, attempt_id, container):
+        self.stop = directory.parent / "STOP"
+        self.log = directory / f"audit-{attempt_id}.jsonl"
+        self.reader = [
+            "docker",
+            "exec",
+            container,
+            "/app/venv/bin/python",
+            "-c",
+            TRACE_READER,
+        ]
+        self.seen = set()
+        self.tool_lock = threading.Lock()
+        self.blocked = False
+        self.no_progress_turns = 0
+        self.failed_tools = 0
+        self.worktree = None
+        self.targets = set()
+        self.directories = set()
+        subprocess.run(self.reader, check=True, capture_output=True, timeout=10)
+
+    def emit(self, kind, **fields):
+        line = SECRETS.sub(
+            "[REDACTED SECRET]", json.dumps(dict(type=kind, ts=time.time(), **fields))
+        )
+        fd = os.open(self.log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a") as handle:
+            handle.write(line + "\n")
+
+    def block(self, reason):
+        self.blocked = True
+        self.stop.touch(mode=0o600)
+        self.emit("stop", reason=reason)
+        raise RuntimeError(reason)
+
+    def bind(self, worktree, targets):
+        self.worktree = Path(worktree).resolve()
+        self.targets = {self.path(target) for target in targets} - {None, "."}
+        self.directories = set()
+        for target in map(Path, self.targets):
+            absolute = self.worktree / target
+            if absolute.is_dir():
+                self.directories.add(target)
+            elif absolute.is_file():
+                self.directories.add(target.parent)
+
+    def path(self, value):
+        if not isinstance(value, str) or self.worktree is None:
+            return None
+        candidate = (self.worktree / value.lstrip("/")).resolve()
+        supplied = Path(value)
+        if supplied.is_absolute() and supplied.is_relative_to(self.worktree):
+            candidate = supplied.resolve()
+        return (
+            candidate.relative_to(self.worktree).as_posix()
+            if candidate.is_relative_to(self.worktree)
+            else None
+        )
+
+    def in_scope(self, path):
+        if path is None:
+            return False
+        candidate = Path(path)
+        if ".git" in candidate.parts:
+            return False
+        return (
+            path in self.targets
+            or any(candidate.is_relative_to(root) for root in self.directories)
+            or path == "pnpm-lock.yaml"
+            and any(Path(target).name == "package.json" for target in self.targets)
+            or candidate.name
+            in {"AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "CONTRIBUTING"}
+            or (candidate.parent == Path(".agents") and candidate.suffix == ".md")
+            or path.startswith(".github/ISSUE_TEMPLATE/")
+            or path.lower() == ".github/pull_request_template.md"
+        )
+
+    def model(self, scope, previous, *, completed):
+        expected = scope.ids - previous
+        if not expected:
+            if completed:
+                self.block("model returned without a TwT audit trace")
+            return
+        try:
+            entries = {
+                row["trace_id"]: row.get("cost_ceiling")
+                for line in scope.path.read_text().splitlines()
+                if (row := json.loads(line))["trace_id"] in expected
+            }
+            if entries.keys() != expected:
+                raise ValueError("TwT audit is missing journal entries")
+            output = subprocess.check_output(
+                [*self.reader, *entries], text=True, timeout=10
+            )
+            rows = [json.loads(line) for line in output.splitlines()]
+            if [row["trace_id"] for row in rows] != list(entries):
+                raise ValueError("TwT audit returned the wrong trace IDs")
+            for row in rows:
+                self.review(row, entries[row["trace_id"]])
+        except Exception as error:
+            self.stop.touch(mode=0o600)
+            self.emit("audit_error", error=str(error))
+            raise
+
+    def review(self, row, ceiling):
+        attempts = row["attempts"]
+        calls = []
+        charges = []
+        for attempt in attempts:
+            for choice in attempt["choices"] or []:
+                calls.extend((choice.get("message") or {}).get("tool_calls") or [])
+            charge = attempt.get("cost_usd")
+            charges.append(
+                attempt.get("cost_upper_bound_usd") if charge is None else charge
+            )
+        self.emit("model", **row, request_ceiling=ceiling)
+        if row["model"] != "route:strong" or any(
+            not a["strong_eligible"] for a in attempts
+        ):
+            self.block("weak or excluded model on queue request")
+        if any(
+            not a["free"]
+            or any((a[key] or 0) > 0 for key in ("cost_usd", "cost_upper_bound_usd"))
+            for a in attempts
+        ):
+            limit = float(ceiling) if ceiling is not None else math.nan
+            if (
+                not math.isfinite(limit)
+                or limit < 0
+                or any(c is None or not math.isfinite(c) or c < 0 for c in charges)
+                or sum(charges) > limit
+            ):
+                self.block(
+                    "paid request exceeded or could not prove its request ceiling"
+                )
+        if any(call["function"]["name"] in PROGRESS_TOOLS for call in calls):
+            self.no_progress_turns = 0
+        else:
+            self.no_progress_turns += 1
+            if self.no_progress_turns >= 10:
+                self.block(
+                    "10 consecutive turns without an edit, write, delete or run_check"
+                )
+
+    def before_tool(self, name, args):
+        raw_path = args.get("file_path", args.get("path"))
+        path = self.path(raw_path)
+        normalized = {
+            key: path if key in {"path", "file_path"} else value
+            for key, value in args.items()
+        }
+        if name == "read_file":
+            normalized.setdefault("offset", 0)
+            limit = normalized.get("limit")
+            if limit is None or (type(limit) is int and limit > 200):
+                normalized["limit"] = 200
+        signature = name, json.dumps(normalized, sort_keys=True)
+        reason = None
+        if self.blocked:
+            reason = "tool dispatch refused after audit stop"
+        elif signature in self.seen:
+            reason = f"exact repeated tool call: {name} {path or ''}"
+        elif name in MUTATIONS and not self.in_scope(path):
+            reason = f"write outside brief scope: {name} {path or raw_path}"
+        if reason:
+            self.emit("tool", name=name, path=path, status="blocked", result=reason)
+            self.block(reason)
+        self.seen.add(signature)
+
+    def after_tool(self, name, args, content, status, *, mutation_applied=False):
+        value = str(content)
+        path = self.path(args.get("file_path", args.get("path")))
+        failed = (
+            status == "error"
+            or name == "run_check"
+            and (
+                value.startswith(("REJECTED:", "TIMEOUT", "exec failed:"))
+                or re.match(r"exit=(?!0\b)-?\d+", value)
+            )
+        )
+        self.emit(
+            "tool",
+            name=name,
+            path=path,
+            status="error" if failed else status,
+            result_chars=len(value),
+        )
+        if failed:
+            self.failed_tools += 1
+            if self.failed_tools >= 2:
+                self.block(f"two consecutive failed tools: {name}")
+            return
+        self.failed_tools = 0
+        if mutation_applied:
+            self.seen.clear()

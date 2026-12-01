@@ -29,7 +29,6 @@ example absolute paths with persistent paths in your deployment:
   "worker_python": "/opt/venvs/td/bin/python",
   "cap_usd": 1.0,
   "max_common_failures": 3,
-  "strong_after_failures": 2,
   "inter_issue_delay_seconds": 60,
   "environment": {
     "TWT_BASE_URL": "http://127.0.0.1:8000/v1"
@@ -143,13 +142,18 @@ Closed issues are marked completed without dispatch.
   toward the budget without creating premature or duplicate owner rows.
 - An incomplete, valid `upper_bound` receipt reserves that amount. It counts
   against the cap and passes reconciliation without being called an actual bill.
-  Missing hosted receipts and unbounded or malformed costs still halt the queue.
+  During stopped-worker recovery, a hosted trace still missing after a successful
+  receipt lookup is charged at the request ceiling recorded before dispatch,
+  never at the issue cap. This is an upper bound, not an actual bill. If TwT
+  did not retain the receipt and no request ceiling is known, recovery fails
+  explicitly rather than inventing a bound.
 - The queue configuration must specify a positive `cap_usd` of at most $5.00. The worker passes this same ceiling to the pipeline receipt check.
   Checks happen before each subsequent model call: the last dispatched call can
   cross the cap. This is a
   recorded-spend gate, not a prediction of the next call's eventual charge.
 - Shutdown requires automatic settlement, exactly one owner per receipt, and
-  matching ledger/receipt totals. A worker exit inconsistent with its summary halts.
+  matching ledger/receipt totals. A worker killed with SIGTERM is recorded as
+  interrupted after reconciliation; other exit/summary mismatches halt.
 - Known-cost ordinary failures continue to the next issue; three consecutive
   failures with identical status/detail stop by default (`max_common_failures`).
 
@@ -201,7 +205,7 @@ If status reports `LEDGER-STAMP DOWN` (no heartbeat) or `LEDGER-STAMP STALE`
 (no successful pass for `ledger_stamp_stale_seconds`, default 1200), run
 `docker compose logs ledger-stamp`.
 
-### Retry a transiently blocked issue
+### Retry a blocked issue or a submitted issue with failed CI
 
 With the queue service idle, requeue one finished, failed issue (the plain service
 start below assumes no STOP marker or saved halt):
@@ -211,47 +215,31 @@ python3 scripts/queue_runner.py --config /absolute/queue-config.json --retry 'ar
 PYTHONPATH=/srv/remote-server python3 scripts/queue_runner.py --config /absolute/queue-config.json
 ```
 
-`--retry` is a state-only operator command: it never launches a pipeline. It takes
-the supervisor lock, requires exactly one eligible manifest entry and a failed
-summary without a saved worker halt, and reconciles receipts before prioritizing
-the issue ahead of the normal manifest order. A terminal failure parks immediately
-unless it is a timeout, connection error, HTTP 429 or 5xx. These transient failures
-allow one automatic retry. An explicit operator `--retry` does not require a
-change to the environment, issue body, or branch HEAD. An explicit operator
-stop or pause may be resumed without counting it as a transient retry.
-Both redispatch and `--retry` keep
-the issue's job directory, logs, receipt journals, branch and worktree in place.
+`--retry` alone is a state-only operator command. It takes
+the supervisor lock, requires exactly one eligible manifest entry and no saved
+worker halt, and reconciles receipts before prioritizing the issue ahead of the
+normal manifest order. A nonzero worker exit qualifies for retry. After a
+successful submission, retry requires failed CI on the current head of that open
+PR, as reported by GitHub at retry time. Passing, pending-only, or unavailable
+CI evidence does not qualify. Only explicit `--retry` runs a failed issue again.
+Retry only after a relevant code, model, or input change. It keeps the job
+directory, receipt journals, branch and worktree in place and reuses the open PR.
 The stable task key is `owner/repo#N`; each attempt has its own receipt ID.
 No manifest edit is needed. A live supervisor,
-an unfinished/current run, a successful run, or unresolved receipt costs prevent
+an unfinished/current run, or unresolved receipt costs prevent
 retry. Only one retry can be pending at a time.
 
 The issue cap applies to cumulative reconciled spend, including reservations;
 retry does not grant a fresh allowance. Exhausted spend budgets cannot be retried.
-Unpinned queue turns require a gateway advertising `queue_routing_phases`.
-The first request and free replays use a fresh trace and a $0 ceiling. When the
-free route is exhausted, the worker can wait 60 seconds for a rate limit or
-300 seconds for a transport failure; only the rate-limit replay can lead to a
-second wait. If no free replay remains, the worker logs `TWT_PAID_FALLBACK` with
-the reason and prior trace, rechecks STOP and settles spend, and submits one
-Nebius-only request under the remaining issue cap. The gateway advances past
-unusable replies to the next eligible paid model and keeps all billed attempts
-inside that request's ceiling.
-Initial implementation keeps its 20-model/32-tool limit. If the TwT default
-route exhausts the model limit, the coder makes at most one additional attempt
-with a fresh 20-model/32-tool budget and checkpoint thread, preserving prior
-edits. `CODER_FALLBACK_MODEL` selects its TwT model ID (default
-`nebius/zai-org/GLM-5.3-Flash`); an empty value disables fallback. The explicit
-model is sent without stage-specific provider maps, so it does not route back
-through the free default waterfall. Both attempts share receipt accounting and
-the remaining issue budget; TwT still enforces its configured $5 daily budget.
-Repair, local-only execution and errors other than initial model-cap exhaustion
-do not trigger this paid attempt.
 The command does not clear STOP, explicit supervisor halts, or saved worker halts.
 If shutdown left STOP, or a supervisor halt remains, explicitly acknowledge it
 with the existing `--clear-halt` recovery procedure before resuming; a plain service
 start stays stopped. The usual held/closed issue checks still apply. Do not remove a completed
 entry or delete a run directory by hand to force a retry.
+
+The combined command `--clear-halt --retry 'owner/repo#123'` reconciles and
+acknowledges the halt, then runs only that issue if its budget allows. A retry
+refused because the cap is exhausted leaves STOP in place.
 
 ## PR review
 
@@ -458,95 +446,15 @@ switches that row to the inline confirm. The five required fields (`title`, `rep
 only on the GitHub `ready` label; no intake status maps to that label, so a
 `NEEDS_APPROVAL` row cannot be claimed.
 
-## Strong-tier routing
+## Coding and resume
 
-Every pipeline TwT request uses `route:strong` from the first call,
-including spec generation, planning, coding and audit. The gateway chooses
-from its synced catalog; the worker does not pin a provider model. The
-queue's start-tier decision still controls the minimum-headroom check for
-attempts marked strong; it no longer selects the price-first model route
-for ordinary attempts.
-
-Starting tier is decided per attempt by the supervisor:
-
-1. The GitHub issue has the label `model:strong` (read from the live issue
-   payload at dispatch): reason `label:model:strong`. Add the label to route an
-   expected-hard issue straight to strong; remove it to stop.
-2. Otherwise, once the issue has `strong_after_failures` (default 2) counted
-   failures, reason `auto-escalation:<count>`.
-3. Otherwise `default`.
-
-Counted failures are finished runs with a nonzero exit, no halt, no budget stop,
-and result status `BLOCKED_DETERMINISTIC`, `CHANGES_REQUESTED` or `BUDGET_EXHAUSTED` (coder call cap). Not counted: `BUDGET_UNSPLITTABLE`,
-`CONFIG_ERROR`, `STRONG_BUDGET_INSUFFICIENT`, `PAUSED_BY_USER`, `RUNNER_ERROR`,
-worker halts, budget or STOP interruptions. A successful run clears the counter;
-uncounted outcomes leave it unchanged. The counter is `status.json`
-`tier_failures["owner/repo#N"]`, so it survives restarts and `--retry`.
-
-### Deterministic task routing (`backend/shared/task_router.py`)
-
-At dispatch the supervisor also runs the task router on the issue's title and
-body (stdlib only).
-It emits a decision into `job.json["routing"]`:
-
-- `tier`: a task-based start-tier suggestion. `strong` when the issue names
-  `STRONG_FILE_COUNT` (3) or more file paths (`task:many_files`) or the
-  estimated prompt crosses `STRONG_INPUT_TOKENS` (`task:large_spec`). The
-  supervisor uses the stronger of this and the escalation/label tier — the
-  router can only *raise* a start tier, never lower it — and appends the rule
-  to `tier_reason` (e.g. `default+task:many_files`).
-- `picks.fast` / `picks.strong`: one concrete `provider/model` pin per tier
-  chosen from catalog rows that are chat- and tool-capable, within the
-  context window the task needs, on enabled providers, and affordable under
-  the remaining issue cap (paid calls must fit `PAID_BUDGET_SHARE` of it;
-  unrated paid models are never picked). `fast` ranks free models by context
-  window; `strong` ranks every affordable model by input price descending —
-  the strongest model the budget supports across the whole catalog, not one
-  env-pinned endpoint.
-
-The picks are recorded for diagnostics only; the worker clears inherited
-coder model settings and leaves model selection to TwT.
-
-Every decision is logged to the run ledger as a `routing-decision` event row
-(features, rules, candidate counts, picks, estimated call cost) via
-`log_decision`, so picks join with traced cost and run outcomes for later
-auditing and a learned router.
-
-Standalone check: `python3 -m backend.shared.task_router --issue-file
-<job-or-issue.json>` prints the decision JSON.
-
-Spec, plan, code and audit all use the TwT coding waterfall under the same
-per-issue spend cap. The gateway considers eligible free models before paid ones.
-Tier labels remain queue metadata, not model or provider pins.
-
-## Coder call budget, splitting and resume
-
-Queued repairs feed failed checks and audit findings back to the coder in the same worktree. The queue spend cap still applies to each model call.
-
-**Size budget and split rule** (`deep-agent/pipeline.py`). A brief over `BRIEF_LINE_BUDGET` (60 non-blank lines) or `BRIEF_FILE_BUDGET` (4 distinct files, an unvalidated guess) is split deterministically (no model call) from its acceptance / done-when items into at most `SPLIT_MAX_PARTS` (3) sequential sub-briefs, each with its own acceptance list. Sub-briefs run in the same worktree. Each must be coder-verified and pass `pre_audit_check` before the next starts. One audit and one PR cover the whole diff, only when every sub-brief is done. An over-budget brief with fewer than 2 acceptance items ends as `BUDGET_UNSPLITTABLE` with no PR and no model call. Like exhaustion it posts a `Needs Okay` ledger row (`Needs Okay: BUDGET_UNSPLITTABLE, queue run <id>`): add explicit done-when items or split the issue by hand.
-
-**Shared state.** The worker sets `S5_BUDGET_STATE=<job_dir>/budget.json`. Shape: `{parent:{calls_used,max_calls,exhausted,verified}, sub_briefs:[{id,title,acceptance,status,calls,continuations,verified,verification}]}`. It is written atomically after each sub-brief transition and copied into `summary.json["budget"]`. Small briefs get a one-entry record. Small briefs also get one continuation, so a capped turn resumes once before the TwT fallback (up to 20+20 calls before the fallback, still under the 60 total). The `code` entry in `stages.json` carries `calls` (parent total).
-
-**Resume and caps.** When a coder turn hits its call limit, it continues once on the same checkpointed thread with a fresh per-turn budget (`MAX_CONTINUATIONS_PER_SUBBRIEF` = 1). Total model calls per parent task stop at `MAX_CALLS_PER_PARENT` (60 = 3 x 20, above the 21-40 bucket on purpose). The cap is checked before every new model-call turn. Continuation is never unbounded.
-
-**Exhaustion.** The run ends `BUDGET_EXHAUSTED` (exit nonzero, no PR, worktree kept, `result["partial"]` lists done and not_done acceptance items). It is in `COUNTED_STATUSES` (#1638): it bumps `tier_failures`, so once the count reaches `strong_after_failures` the next attempt starts on the strong tier (`MAX_CALLS_PER_PARENT` stays absolute, so there is no in-run escalation). A strong attempt that also exhausts its cap does not escalate again and nothing retries by itself. `BUDGET_UNSPLITTABLE` does not count: a stronger model does not fix a brief that needs scoping. The ledger gets `Needs Okay: BUDGET_EXHAUSTED, queue run <id>` with state `Needs Okay`. The supervisor does not requeue it. Operator options:
-
-- split the issue by hand into smaller issues with explicit done-when items;
-- resume with `--retry owner/repo#N` after changing the inputs if needed. The pipeline reuses the saved spec, completed stages, and their budget and verification evidence from `state/pipeline-checkpoint.json` when the issue input, worktree HEAD, and working changes still match. If inputs change, stage verification is redone against the preserved worktree;
-- add the `model:strong` label to start on the strong tier.
-
-**Reading `--budget-report`.** `python3 scripts/queue_runner.py --config <config> --budget-report` reads every job's `summary.json["budget"]` under `state_dir` and prints, offline (runs with 0 calls are skipped), runs and verified completion rate per call bucket, calls per verified completion, and the budget-exhaustion rate. Sample from fixtures:
-
-```
-bucket  runs  verified  rate
-1-5        1         1  100%
-6-10       1         1  100%
-11-20      1         0  0%
-21-40      1         1  100%
->40        1         0  0%
-runs=5 verified=3 calls_per_verified=13.7
-budget_exhaustion_rate=20% (1/5)
-```
+The same issue worktree is reused and merged with `origin/main`.
+One coder receives the issue and works in that worktree using read, grep, edit
+and `run_check` tools. It starts on TwT's `route:strong`. After DONE the pipeline
+runs targeted checks. Their failure output goes back to the same coder; every new
+model call is still subject to the issue's cumulative spend cap. When verification
+passes, submission updates the open PR for the branch or creates one. The pipeline
+checkpoint records the worktree, branch and PR.
 
 ## Ledger stamp service
 
@@ -572,18 +480,16 @@ Use `docker compose logs ledger-stamp` for failed-pass diagnostics.
 With the existing deep-agent verification environment active:
 
 ```sh
-PYTHONPATH=deep-agent:tests:. python -m unittest test_queue_cooldown test_verification_gates
-pnpm run lint
+bash scripts/check-format-diff.sh && npm run lint
 docker compose --profile queue config --quiet
 ```
 
-Tests mock GitHub, model receipts and worker processes; they do not run inference,
-open PRs, access S5 or change a live ledger.
-
 ## Out-of-scope findings
 
-Queue PRs must pass `claims_pr_valid` (a `Closes #N` reference plus at least one
-test file). Out-of-scope findings are never shipped as code: submit them via
+Queue PRs must include `Closes #N` for the issue. The queue opens non-draft PRs
+and squash-merges only when GitHub reports green CI on the current head and a
+clean merge state. It removes the issue worktree and local branch after GitHub
+confirms the merge. Out-of-scope findings are never shipped as code: submit them via
 `scripts/ledger_post.py` as task-shaped rows (`format_out_of_scope_finding`
 returns `{"issue", "title", "problem"}`), posted to the Agent Ledger.
 

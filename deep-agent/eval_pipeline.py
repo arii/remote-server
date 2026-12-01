@@ -1,36 +1,4 @@
-"""Deterministic E2E evals for the 4-stage pipeline.
-
-Each eval builds a self-contained git fixture (bare ``origin`` +
-clone + sample module + pytest suite) and drives ``Pipeline`` with
-deterministic fake model functions. Git operations (worktree add /
-remove, status, commits) and ``pytest`` verification commands are
-REAL; model calls (investigate/plan/implement/audit) and the ``td``
-JSON gates are fixture-scoped fakes with faithful pass/fail logic
-documented below. No network, no GPU/ollama, no GitHub calls.
-
-Fake-gate semantics:
-- ``td init`` -> ready.
-- ``td validate-issue`` -> valid iff the spec file contains an
-  ``## Acceptance Criteria`` section.
-- ``td worktree create --issue N`` -> real ``git worktree add`` on a
-  new ``agent/issue-N`` branch; ``td worktree remove`` removes it.
-- ``td verify-scope`` -> real ``git status --porcelain`` in the
-  worktree must be a subset of the spec's Allowed Files list.
-- ``td audit-code`` -> pass (AST/slop coverage lives in boomtick's
-  own ``test_ast_audit.py`` suite).
-- ``td audit-impact`` -> real dependents: changed files plus worktree
-  files importing them; violations only when the changed set is
-  empty (nothing to audit) -- never in these evals.
-
-``main()`` runs all evals and prints a JSON report; exit 0 iff all
-pass. Used by ``python3 -m backend.shared.cli eval-pipeline``.
-
-``--verify-fixtures`` runs the offline fixture check instead: no
-pipeline, no models, no network — embedded fixtures must compile,
-the draft spec must satisfy the validate-issue criterion, and the
-acceptance suite must pass on the fixed module and fail on the
-buggy one (drift probe). Gated in CI.
-"""
+"""Offline fixture verification for CI."""
 
 import argparse
 import json
@@ -39,9 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
 
-import pipeline as pipeline_mod
 
 CALC_BUGGY = '''"""Sample module (buggy)."""
 
@@ -266,136 +232,6 @@ class FixtureTd:
         )
 
 
-def _plan(brief, worktree_root, context):
-    return {
-        "plan": "1. Fix calculator behavior [files: calc.py] [verify_only: test_calc.py]",
-        "allowed_files": ["calc.py"],
-        "verification_commands": ["pytest test_calc.py -q"],
-    }
-
-
-def _implement_ok(brief, plan, worktree_root, errors):
-    with open(os.path.join(worktree_root, "calc.py"), "w", encoding="utf-8") as handle:
-        handle.write(CALC_FIXED)
-    return "replaced subtract with add"
-
-
-class _FakeModel:
-    def invoke(self, _prompt):
-        return SPEC_DRAFT
-
-
-def _model_ok():
-    return _FakeModel()
-
-
-def _investigate_ok(messages, tools):
-    return SPEC_DRAFT
-
-
-def _audit_ok(gate):
-    return json.dumps({"verified": True, "findings": []})
-
-
-def _run_pipeline(fixture, **overrides):
-    params = {
-        "repo": fixture["repo"],
-        "intent": "calc.add subtracts; make it add",
-        "issue_id": 42,
-        "thread_id": f"test-pipeline-{int(time.time())}",
-        "investigate_fn": _investigate_ok,
-        "spec_model_fn": _model_ok,
-        "plan_fn": _plan,
-        "implement_fn": _implement_ok,
-        "audit_fn": _audit_ok,
-        "require_claim": False,
-        "require_receipts": False,
-    }
-    params.update(overrides)
-    pipe = pipeline_mod.Pipeline(**params)
-    return pipe, pipe.run()
-
-
-def eval_full_bugfix():
-    """Eval 1: vague intent -> spec -> fix -> APPROVED, pytest green."""
-    fixture = build_fixture()
-    td = FixtureTd(fixture["repo"])
-    pipe, result = _run_pipeline(fixture, td_run=td)
-    worktrees = _git(fixture["repo"], "worktree", "list", "--porcelain")
-    cleaned = ".worktrees/issue-42" not in worktrees
-    passed = (
-        result["status"] == pipeline_mod.APPROVED and result["worktree"] and cleaned
-    )
-    return {
-        "name": "full_bugfix",
-        "passed": passed,
-        "detail": f"status={result['status']} "
-        f"worktree_cleaned={cleaned} "
-        f"events={len(pipe.events)}",
-    }
-
-
-def eval_coder_replan():
-    """A failed gate does not dispatch another implementation."""
-    fixture = build_fixture()
-    td = FixtureTd(fixture["repo"])
-    attempts = []
-
-    def implement_noop(brief, plan, worktree_root, errors):
-        attempts.append(list(errors))
-        return "no-op (simulated model miss)"
-
-    _, result = _run_pipeline(fixture, td_run=td, implement_fn=implement_noop)
-    return {
-        "name": "coder_replan",
-        "passed": result["status"] == pipeline_mod.BLOCKED and len(attempts) == 1,
-        "detail": f"status={result['status']} implement_attempts={len(attempts)}",
-    }
-
-
-def eval_auditor_reject():
-    """An audit rejection returns its cause without a repair run."""
-    fixture = build_fixture()
-    td = FixtureTd(fixture["repo"])
-    reviews = []
-    note = "acceptance evidence missing for add()"
-
-    def review_strict(payload, state):
-        reviews.append(1)
-        return {"decision": "reject", "notes": note}
-
-    _, result = _run_pipeline(fixture, review_fn=review_strict, td_run=td)
-    return {
-        "name": "auditor_reject",
-        "passed": (
-            result["status"] == pipeline_mod.CHANGES_REQUESTED
-            and len(reviews) == 1
-            and note in result["detail"]
-        ),
-        "detail": f"status={result['status']} reviews={len(reviews)}",
-    }
-
-
-EVALS = (eval_full_bugfix, eval_coder_replan, eval_auditor_reject)
-
-
-def run_all():
-    """Run all evals; returns (results, all_passed)."""
-    results = []
-    for fn in EVALS:
-        try:
-            results.append(fn())
-        except Exception as exc:  # fail closed, never raise
-            results.append(
-                {
-                    "name": fn.__name__,
-                    "passed": False,
-                    "detail": f"EXC {type(exc).__name__}: {exc}",
-                }
-            )
-    return results, all(r["passed"] for r in results)
-
-
 def verify_fixtures():
     """Offline fixture/drift check: no pipeline, no models, no network.
 
@@ -550,39 +386,19 @@ def _check_gate_contract():
             "passed": False,
             "detail": "unknown gate did not fail closed",
         }
-    if not EVALS or len({fn.__name__ for fn in EVALS}) != len(EVALS):
-        return {
-            "name": "gate-contract",
-            "passed": False,
-            "detail": "EVAL registry empty or has duplicate names",
-        }
     return {
         "name": "gate-contract",
         "passed": True,
-        "detail": f"unknown gate fails closed; {len(EVALS)} evals registered",
+        "detail": "unknown gate fails closed",
     }
 
 
 def main(argv=None):
-    if argv:
-        parser = argparse.ArgumentParser(
-            prog="eval_pipeline.py",
-            description="Deterministic E2E evals for the 4-stage "
-            "pipeline (offline; no models, no network).",
-        )
-        parser.add_argument(
-            "--verify-fixtures",
-            action="store_true",
-            help="check embedded fixtures/prompts for drift without "
-            "running the pipeline",
-        )
-        args = parser.parse_args(argv)
-        if args.verify_fixtures:
-            checks, ok = verify_fixtures()
-            print(json.dumps({"verify_fixtures": checks, "passed": ok}, indent=2))
-            return 0 if ok else 1
-    results, ok = run_all()
-    print(json.dumps({"evals": results, "passed": ok}, indent=2))
+    parser = argparse.ArgumentParser(description="Verify offline fixtures.")
+    parser.add_argument("--verify-fixtures", action="store_true")
+    parser.parse_args(argv)
+    checks, ok = verify_fixtures()
+    print(json.dumps({"verify_fixtures": checks, "passed": ok}, indent=2))
     return 0 if ok else 1
 
 

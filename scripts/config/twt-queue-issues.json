@@ -303,5 +303,26 @@
     "title": "Dead code: scripts/lib/env_utils.py has no caller",
     "created_at": "2026-11-22T21:55:12Z",
     "group": "proof-dispatch"
+  },
+  {
+    "repo": "arii/portfolio",
+    "number": 459,
+    "title": "Unused dependencies: @types/diff and @types/pixelmatch",
+    "created_at": "2026-11-22T21:55:18Z",
+    "group": "proof-dispatch"
+  },
+  {
+    "repo": "arii/portfolio",
+    "number": 460,
+    "title": "Dead assets: 13 files in public/ with no reference",
+    "created_at": "2026-11-22T21:55:19Z",
+    "group": "proof-dispatch"
+  },
+  {
+    "repo": "arii/portfolio",
+    "number": 476,
+    "title": "Smoke test leaks vite preview and can test another worktree's server",
+    "created_at": "2026-12-01T14:01:06Z",
+    "group": "proof-dispatch"
   }
 ]

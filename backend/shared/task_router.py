@@ -86,10 +86,9 @@ def log_decision(
 
         ledger_record = ledger.record
     tier = decision.get("tier")
-    model = "route:strong" if tier == "strong" else "default"
     return ledger_record(
         script="task_router",
-        model=model,
+        model="default",
         thread_id=issue_key,
         messages=[],
         started=decision.get("ts") or time.time(),

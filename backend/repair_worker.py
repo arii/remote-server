@@ -464,16 +464,17 @@ def setup_worktree_node(state: AgentState) -> Dict[str, Any]:
         else:
             file_contents[rel_path] = ""
 
-    # Preserve dependency directories across git worktrees (e.g. node_modules, .venv)
+    node_modules = os.path.join(worktree_dir, "node_modules")
+    if os.path.islink(node_modules):
+        os.unlink(node_modules)
     if checkout_dir:
-        for dep_dir in ("node_modules", ".venv"):
-            src_dep = os.path.join(checkout_dir, dep_dir)
-            dst_dep = os.path.join(worktree_dir, dep_dir)
-            if os.path.exists(src_dep) and not os.path.exists(dst_dep):
-                try:
-                    os.symlink(src_dep, dst_dep)
-                except OSError:
-                    pass
+        src_dep = os.path.join(checkout_dir, ".venv")
+        dst_dep = os.path.join(worktree_dir, ".venv")
+        if os.path.exists(src_dep) and not os.path.exists(dst_dep):
+            try:
+                os.symlink(src_dep, dst_dep)
+            except OSError:
+                pass
 
     print(
         f"[repair] Worktree ready at {worktree_dir} on branch {branch_name}",

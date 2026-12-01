@@ -16,15 +16,35 @@
     "arii/remote-server",
     "arii/boomtick"
   ],
+  "repo_integration_commands": {
+    "arii/remote-server": ["pnpm install --frozen-lockfile"],
+    "arii/boomtick": [
+      "pnpm install --frozen-lockfile",
+      "pnpm --filter @arii/boomtick-mcp run test src/mcp/http.test.ts src/lib/session_manager.roundtrip.test.ts",
+      "pnpm --filter @arii/boomtick-workflows run test src/gateway.test.ts"
+    ],
+    "arii/portfolio": [
+      "pnpm install --frozen-lockfile",
+      "pnpm run type-check",
+      "pnpm run build",
+      "pnpm run test:smoke"
+    ],
+    "arii/tech-dancer": [
+      "pnpm install --frozen-lockfile",
+      "pnpm run build",
+      "pnpm run test:e2e"
+    ],
+    "arii/hrm": ["pnpm install --frozen-lockfile", "pnpm run test:integration"]
+  },
   "runtime_command": [],
   "worker_python": "/opt/venvs/td/bin/python",
   "cap_usd": 5.0,
   "max_common_failures": 3,
-  "strong_after_failures": 2,
   "inter_issue_delay_seconds": 60,
   "standing": true,
   "idle_poll_seconds": 60,
   "environment": {
+    "PLAYWRIGHT_BROWSERS_PATH": "/opt/ms-playwright",
     "TWT_BASE_URL": "http://twt/v1",
     "TWT_UDS": "/run/twt/gateway.sock"
   },

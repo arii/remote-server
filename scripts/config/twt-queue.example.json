@@ -10,11 +10,11 @@
     "arii/boomtick": "/absolute/boomtick"
   },
   "discover_repos": ["arii/remote-server", "arii/boomtick"],
+  "repo_integration_commands": {},
   "runtime_command": [],
   "worker_python": "/opt/venvs/td/bin/python",
   "cap_usd": 5.0,
   "max_common_failures": 3,
-  "strong_after_failures": 2,
   "inter_issue_delay_seconds": 60,
   "standing": true,
   "idle_poll_seconds": 60,

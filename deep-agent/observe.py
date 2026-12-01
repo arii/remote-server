@@ -28,6 +28,7 @@ of bounded head/tail evidence. The recorder never raises:
 observability must not break runs.
 """
 
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -35,7 +36,7 @@ import re
 import secrets
 import time
 
-from backend.shared import ledger
+from backend.shared import ledger, queue_audit
 
 PREVIEW_LIMIT = 2000
 TERMINATION_REASONS = (
@@ -178,7 +179,9 @@ class TraceRecorder:
         for k in self._usage:
             self._usage[k] += snap[k]
 
-    def tool_call(self, name, args, duration_s, ok, result=None, error=None):
+    def tool_call(
+        self, name, args, duration_s, ok, result=None, error=None, *, status=None
+    ):
         payload = {
             "name": name,
             "call_hash": call_hash(name, args or ""),
@@ -186,6 +189,8 @@ class TraceRecorder:
             "duration_s": round(duration_s, 3),
             "ok": ok,
         }
+        if status is not None:
+            payload["status"] = status
         if ok:
             payload["result_preview"] = _preview(result or "")
             if name == "run_check" and isinstance(result, str):
@@ -276,6 +281,11 @@ def trace_middleware(recorder):
 
     @wrap_tool_call
     def _log_tool(request, handler):
+        audit = queue_audit.current.get()
+        with audit.tool_lock if audit is not None else nullcontext():
+            return _record_tool(request, handler, audit)
+
+    def _record_tool(request, handler, audit):
         call = getattr(request, "tool_call", None) or {}
         if not isinstance(call, dict):
             try:
@@ -283,15 +293,36 @@ def trace_middleware(recorder):
             except TypeError:
                 call = {}
         name = call.get("name", "?")
-        args = call.get("args", "")
+        args = call.get("args") or {}
         t0 = time.time()
+        if audit is not None:
+            audit.before_tool(name, args)
         try:
             result = handler(request)
         except Exception as exc:
             recorder.tool_call(name, args, time.time() - t0, False, error=exc)
+            if audit is not None:
+                audit.after_tool(name, args, exc, "error")
             raise
         content = getattr(result, "content", result)
-        recorder.tool_call(name, args, time.time() - t0, True, result=content)
+        recorder.tool_call(
+            name,
+            args,
+            time.time() - t0,
+            True,
+            result=content,
+            status=getattr(result, "status", None),
+        )
+        if audit is not None:
+            from coder import is_file_mutation
+
+            audit.after_tool(
+                name,
+                args,
+                content,
+                getattr(result, "status", "success"),
+                mutation_applied=is_file_mutation(call, result),
+            )
         return result
 
     return [_log_request, _log_response, _log_tool]
