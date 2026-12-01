@@ -1596,11 +1596,34 @@ def build_replace_lines_tool(backend, planned_files):
     return replace_lines
 
 
-def implementation_tool_middleware(written_files=None, first_edit=None):
+def provider_retry_middleware():
     from backend.shared import twt_receipts
     from langchain.agents.middleware import AgentMiddleware
-    from langchain_core.messages import ToolMessage
     from openai import APIStatusError
+
+    class RetryProviderTurn(AgentMiddleware):
+        def wrap_model_call(self, request, handler):
+            try:
+                return handler(request)
+            except APIStatusError as error:
+                if not twt_receipts.retryable_provider_failure(error):
+                    raise
+                return handler(request)
+
+        async def awrap_model_call(self, request, handler):
+            try:
+                return await handler(request)
+            except APIStatusError as error:
+                if not twt_receipts.retryable_provider_failure(error):
+                    raise
+                return await handler(request)
+
+    return RetryProviderTurn()
+
+
+def implementation_tool_middleware(written_files=None, first_edit=None):
+    from langchain.agents.middleware import AgentMiddleware
+    from langchain_core.messages import ToolMessage
 
     lock = threading.Lock()
 
@@ -1639,22 +1662,10 @@ def implementation_tool_middleware(written_files=None, first_edit=None):
 
     class GroundImplementation(AgentMiddleware):
         def wrap_model_call(self, request, handler):
-            request = grounded_request(request)
-            try:
-                return handler(request)
-            except APIStatusError as error:
-                if not twt_receipts.retryable_provider_failure(error):
-                    raise
-                return handler(request)
+            return handler(grounded_request(request))
 
         async def awrap_model_call(self, request, handler):
-            request = grounded_request(request)
-            try:
-                return await handler(request)
-            except APIStatusError as error:
-                if not twt_receipts.retryable_provider_failure(error):
-                    raise
-                return await handler(request)
+            return await handler(grounded_request(request))
 
         def wrap_tool_call(self, request, handler):
             call = request.tool_call
@@ -2038,6 +2049,7 @@ def build_agent(
                 written_files, first_edit if not repair else None
             )
         )
+    middleware.append(provider_retry_middleware())
     middleware.insert(
         0,
         coder_tool_middleware(

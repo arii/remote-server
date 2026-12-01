@@ -420,6 +420,7 @@ class Pipeline:
             build_system,
             build_write_tool,
             files_named,
+            provider_retry_middleware,
             terminal_contract,
             worktree_file_middleware,
         )
@@ -461,6 +462,7 @@ class Pipeline:
                     custom_tool_descriptions=CODER_FILE_TOOL_DESCRIPTIONS,
                 ),
                 worktree_file_middleware(self.worktree, tracker, repo=repo),
+                provider_retry_middleware(),
             ],
         )
         messages = [("user", self._coder_brief())]
