@@ -154,44 +154,6 @@ def ceiling_text(cap, paid):
     return str(headroom) if headroom > 0 else None
 
 
-def gateway_exhaustion(error):
-    if getattr(error, "status_code", None) not in (502, 503):
-        return None
-    body = getattr(error, "body", None)
-    if not isinstance(body, dict):
-        return None
-    body = body.get("error", body)
-    if not isinstance(body, dict) or body.get("type") != "no_provider_available":
-        return None
-    attempts = body.get("attempts")
-    if isinstance(attempts, list) and all(
-        isinstance(attempt, dict) for attempt in attempts
-    ):
-        return attempts
-    return None
-
-
-def provider_defer_until(error):
-    if gateway_exhaustion(error) is None:
-        return None
-    body = error.body.get("error", error.body)
-    if body.get("healthy_candidate") is not False:
-        return None
-    deadline = body.get("retry_at")
-    if type(deadline) in (int, float) and math.isfinite(deadline) and deadline > 0:
-        return deadline
-    return None
-
-
-def provider_can_continue(error):
-    from backend.shared.twt_receipts import retryable_provider_failure
-
-    return (
-        retryable_provider_failure(error)
-        and error.body.get("error", error.body).get("healthy_candidate") is True
-    )
-
-
 def install_budget_guard(cap, directory, fatal, stops=None, audit=None):
     """Per-issue cap: recorded spend plus each call's estimated worst case stays <= cap.
 
@@ -260,8 +222,8 @@ def install_budget_guard(cap, directory, fatal, stops=None, audit=None):
     def refused(error):
         if "request cost ceiling" not in str(error):
             return None
-        attempts = gateway_exhaustion(error)
-        if attempts and any(attempt.get("called") for attempt in attempts):
+        body = twt_receipts.gateway_error(error)
+        if body and any(attempt.get("called") for attempt in body["attempts"]):
             return None
         if stops is not None:
             stops.append("cap")
@@ -1140,9 +1102,14 @@ def worker(job_dir):
                         return output
                     except BaseException as error:
                         entry["error"] = f"{type(error).__name__}: {error}"
-                        if stage == "code":
-                            deferred_until = provider_defer_until(error)
-                            resume_provider = provider_can_continue(error)
+                        if provider_error := twt_receipts.gateway_error(error):
+                            resume_provider = (
+                                provider_error.get("healthy_candidate") is True
+                            )
+                            if not resume_provider:
+                                deferred_until = review_retry_at(
+                                    provider_error.get("retry_at")
+                                )
                         if isinstance(error, APIConnectionError):
                             fatal.append(f"TwT gateway unreachable: {error}")
                         raise

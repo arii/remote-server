@@ -53,29 +53,37 @@ async def acapture(request):
     capture(request)
 
 
-def retryable_provider_failure(error):
+def gateway_error(error):
+    if getattr(error, "status_code", None) not in (502, 503):
+        return None
     body = getattr(error, "body", None)
     if isinstance(body, dict):
         body = body.get("error", body)
-    attempts = body.get("attempts") if isinstance(body, dict) else None
+    if not isinstance(body, dict) or body.get("type") != "no_provider_available":
+        return None
+    attempts = body.get("attempts")
+    if isinstance(attempts, list) and all(isinstance(a, dict) for a in attempts):
+        return body
+    return None
+
+
+def retryable_provider_failure(error):
+    body = gateway_error(error)
     if (
         current.get() is None
-        or getattr(error, "status_code", None) != 502
-        or not isinstance(body, dict)
-        or body.get("type") != "no_provider_available"
-        or not isinstance(attempts, list)
-        or len(attempts) != 1
-        or not isinstance(attempt := attempts[0], dict)
+        or body is None
+        or len(body["attempts"]) != 1
+        or not (attempt := body["attempts"][0])
         or attempt.get("called") is not True
     ):
         return False
     status, reason = attempt.get("http_status"), attempt.get("reason") or ""
     if not (
         status == 429
-        or status == 404
+        or status in (400, 404)
         and body.get("healthy_candidate") is True
         or attempt.get("model_contract_rejected") is True
-        and (status == 200 or status == 400 and body.get("healthy_candidate") is True)
+        and status == 200
         or type(status) is int
         and 500 <= status < 600
         or reason

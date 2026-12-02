@@ -190,14 +190,8 @@ def review(key, body, comments, patch, models, audit):
         try:
             result = review_reply(model, messages, patch, audit, key)
         except APIStatusError as error:
-            response = error.body
-            if isinstance(response, dict):
-                response = response.get("error", response)
-            if (
-                error.status_code not in (502, 503)
-                or not isinstance(response, dict)
-                or response.get("type") != "no_provider_available"
-            ):
+            response = twt_receipts.gateway_error(error)
+            if response is None:
                 raise
             detail = response.get("message") or "TwT reported no provider available"
             audit.emit("review_unavailable", issue=key, reason=detail)
