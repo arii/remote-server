@@ -400,7 +400,7 @@ def parse_check_command(command, repo=None):
     return argv[1:] if argv[0] == "PYTHONPATH=./deep-agent" else argv
 
 
-def check_env(checkout):
+def check_env(checkout, repo=None):
     """Child env for verification commands run in checkout.
 
     The checkout root leads PYTHONPATH (existing entries kept
@@ -410,28 +410,28 @@ def check_env(checkout):
     env-prefix commands (#1160 gap 1). The deep-agent/ sibling dir
     follows the root so cross-component imports (s5tools, runs)
     resolve exactly as under the npm test scripts, which export
-    PYTHONPATH=./deep-agent. Harmless for non-python
+    PYTHONPATH=./deep-agent. BoomTick's CLI source must precede the
+    installed CLI package in S5. Harmless for non-python
     commands (node/go/git ignore PYTHONPATH). Never raises.
     """
     try:
         base = os.environ.get("PYTHONPATH", "")
-        path = (
-            checkout
-            + os.pathsep
-            + os.path.join(checkout, "deep-agent")
-            + (os.pathsep + base if base else "")
-        )
-        return {"PYTHONPATH": path}
+        paths = [checkout, os.path.join(checkout, "deep-agent")]
+        if (repo or repo_for_checkout(checkout)) == "arii/boomtick":
+            paths.append(os.path.join(checkout, "cli"))
+        if base:
+            paths.append(base)
+        return {"PYTHONPATH": os.pathsep.join(paths)}
     except Exception:
         return {"PYTHONPATH": checkout}
 
 
 @contextmanager
-def verification_env(checkout):
+def verification_env(checkout, repo=None):
     with tempfile.TemporaryDirectory(prefix="agent-verification-") as state:
         env = {
             **os.environ,
-            **check_env(checkout),
+            **check_env(checkout, repo),
             "DEEP_AGENT_STATE_DIR": state,
             "EVAL_LEDGER": os.path.join(state, "ledger.jsonl"),
             "BUTTONS_JOBS_RUNS_PATH": os.path.join(state, "jobs_runs.json"),
@@ -503,7 +503,7 @@ def run_repo_command(checkout, command, repo=None):
     except ValueError as exc:
         return f"REJECTED: bad command line: {exc}"
     try:
-        with verification_env(checkout) as env:
+        with verification_env(checkout, repo) as env:
             proc = subprocess.run(
                 exec_argv(argv),
                 cwd=checkout,

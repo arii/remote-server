@@ -648,9 +648,6 @@ class QueueLedger:
                     if entry.get("review_retry_at", 0) > time.time():
                         waiting = True
                         continue
-                    if active_claims(self.status):
-                        waiting = True
-                        continue
                     review = review_pr(config, key, entry, view)
                     if review.get("stopped") is True:
                         print(review["line"], flush=True)

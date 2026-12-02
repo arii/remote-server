@@ -741,7 +741,7 @@ def build_check_tool(worktree, written_files=None, repo=None, *, deadline=None):
         try:
             if timeout <= 0:
                 raise subprocess.TimeoutExpired(argv, timeout)
-            with verification_env(worktree) as env:
+            with verification_env(worktree, repo) as env:
                 proc = subprocess.run(
                     exec_argv(argv),
                     cwd=worktree,
