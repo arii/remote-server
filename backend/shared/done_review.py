@@ -215,6 +215,10 @@ class ReviewUnavailable(RuntimeError):
         self.retry_at = retry_at
 
 
+class InvalidReviewVerdict(RuntimeError):
+    pass
+
+
 def verdict_schema_errors(verdict):
     if not isinstance(verdict, dict):
         return [f"Verdict must be an object; got {type(verdict).__name__}."]
@@ -281,8 +285,6 @@ def review_reply(
     verify_checkout=None,
     worktree_tree=None,
 ):
-    from langchain_core.messages import ToolMessage
-
     unread = set(range(INLINE_DIFF_CHARS, len(patch), PATCH_READ_CHARS))
     verify_head = verify["head"] if verify and "criterion" in verify else None
     evidence_revision = verify_head or worktree_tree
@@ -314,8 +316,16 @@ def review_reply(
             try:
                 verdict = json.loads(content)
             except (TypeError, ValueError):
-                return None
-            errors = verdict_schema_errors(verdict)
+                verdict = None
+                errors = [
+                    "Return a JSON verdict, not plain text or textual tool calls."
+                ]
+                if unread:
+                    errors.append(
+                        f"To read omitted diff evidence, use the read_patch tool at offset {min(unread)}."
+                    )
+            else:
+                errors = verdict_schema_errors(verdict)
             if not errors and not verdict["unmet"] and unread:
                 errors.append(
                     f"Read every omitted diff page before approving. Continue at offset {min(unread)}."
@@ -349,21 +359,23 @@ def review_reply(
                 retry=not correction_used,
             )
             if correction_used:
-                return None
+                raise InvalidReviewVerdict("; ".join(errors))
             correction_used = True
             messages.extend(
                 [
                     result,
                     (
                         "user",
-                        "Correct these verdict schema errors and return the full JSON verdict:\n"
+                        "Correct these errors. Use an actual tool call when evidence is needed, then return the full JSON verdict:\n"
                         + "\n".join(errors),
                     ),
                 ]
             )
             continue
         if not any(enabled):
-            return None
+            raise InvalidReviewVerdict("review requested an unavailable evidence tool")
+        from langchain_core.messages import ToolMessage
+
         messages.append(result)
         for call in calls:
             args, name = call["args"], call["name"]
@@ -575,10 +587,9 @@ def review(
             detail = response.get("message") or "TwT reported no provider available"
             audit.emit("review_unavailable", issue=key, reason=detail)
             raise ReviewUnavailable(detail, response.get("retry_at")) from error
-        if verdict is None:
-            detail = "done-when reviewer returned an invalid verdict"
-            audit.emit("review_unavailable", issue=key, reason=detail)
-            raise ReviewUnavailable(detail)
+        except InvalidReviewVerdict as error:
+            audit.emit("review_invalid", issue=key, reason=str(error))
+            raise
     finally:
         audit.reviewing = False
         twt_receipts.routing_decision.reset(token)

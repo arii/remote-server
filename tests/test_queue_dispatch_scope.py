@@ -7,11 +7,18 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from backend.pr_gates import evaluate_merge_gates
-from backend.shared import done_review, github_app_push, queue_audit, s5tools
+from backend.shared import (
+    done_review,
+    github_app_push,
+    queue_audit,
+    s5tools,
+    twt_receipts,
+)
 from backend.shared.queue_audit import IssueHold, QueueAudit
 from scripts import queue_runner
 
@@ -49,7 +56,7 @@ class UpstreamCIRefresh(unittest.TestCase):
             "headRefName": "agent/issue-1",
             "headRefOid": "head",
             "baseRefName": "main",
-            "baseRefOid": "base",
+            "baseRefOid": "ancestor",
             "isDraft": False,
             "labels": [],
             "statusCheckRollup": [
@@ -61,24 +68,45 @@ class UpstreamCIRefresh(unittest.TestCase):
                 },
             ],
         }
+        base = "b" * 40
         responses = {
             f"repos/{repo}": {"default_branch": "main"},
+            f"repos/{repo}/git/ref/heads/main": {
+                "ref": "refs/heads/main",
+                "object": {"sha": base},
+            },
             f"repos/{repo}/actions/runs/1": {
                 "path": workflow,
                 "head_sha": "head",
                 "workflow_id": 7,
             },
-            f"repos/{repo}/actions/workflows/7/runs?head_sha=base&status=completed&per_page=100": {
-                "workflow_runs": [{"id": 2, "head_sha": "base", "head_branch": "main"}]
-            },
-            f"repos/{repo}/actions/runs/2/jobs?per_page=100": {
-                "jobs": [{"name": "build", "conclusion": "success"}]
+            f"repos/{repo}/commits/{base}/check-runs?per_page=100": [
+                {"check_runs": []},
+                {
+                    "check_runs": [
+                        {
+                            "name": "build",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "head_sha": base,
+                            "details_url": f"https://github.com/{repo}/actions/runs/2/job/2",
+                        },
+                    ],
+                },
+            ],
+            f"repos/{repo}/actions/runs/2": {
+                "path": workflow,
+                "head_sha": base,
+                "head_branch": "main",
+                "workflow_id": 7,
             },
         }
 
-        for touched, expected in ((True, False), (False, True)):
+        for touched, workflow_id in ((True, 7), (False, 8), (False, 7)):
+            expected = not touched and workflow_id == 7
+            responses[f"repos/{repo}/actions/runs/2"]["workflow_id"] = workflow_id
             with (
-                self.subTest(pr_touched_workflow=touched),
+                self.subTest(pr_touched_workflow=touched, workflow_id=workflow_id),
                 tempfile.TemporaryDirectory() as directory,
             ):
                 entry = {
@@ -97,7 +125,7 @@ class UpstreamCIRefresh(unittest.TestCase):
                     if argv[:2] == ["gh", "api"]:
                         return json.dumps(responses[argv[-1]])
                     if "diff" in argv:
-                        return workflow if touched or "base" in argv else ""
+                        return workflow if touched or base in argv else ""
                     if "fetch" in argv:
                         return ""
                     if "merge-base" in argv:
@@ -105,7 +133,7 @@ class UpstreamCIRefresh(unittest.TestCase):
                     if "merge-tree" in argv:
                         return "tree"
                     self.assertIn("commit-tree", argv)
-                    self.assertEqual(argv[-6:-2], ["-p", "head", "-p", "base"])
+                    self.assertEqual(argv[-6:-2], ["-p", "head", "-p", base])
                     return "updated"
 
                 with (
@@ -148,6 +176,45 @@ class UpstreamCIRefresh(unittest.TestCase):
 
 
 class FactoryWorktreeSetup(unittest.TestCase):
+    def test_setup_timeout_does_not_extend_verify_commands(self):
+        timeout = s5tools.SETUP_TIMEOUT.set(900)
+        try:
+            with patch.object(
+                s5tools.subprocess,
+                "run",
+                side_effect=subprocess.TimeoutExpired("pnpm", 900),
+            ) as run:
+                self.assertIn(
+                    "TIMEOUT after 900s",
+                    s5tools.run_verification(
+                        "/checkout", ("pnpm", "test"), None, setup=True
+                    ),
+                )
+                self.assertEqual(run.call_args.kwargs["timeout"], 900)
+                self.assertIn(
+                    "TIMEOUT after 300s",
+                    s5tools.run_verification("/checkout", ("pnpm", "test"), None),
+                )
+                self.assertEqual(run.call_args.kwargs["timeout"], 300)
+        finally:
+            s5tools.SETUP_TIMEOUT.reset(timeout)
+
+    def test_spend_check_allows_larger_receipt_queries_time_to_complete(self):
+        ids = {f"trace-{i}" for i in range(114)}
+        scope = SimpleNamespace(
+            ids=ids, local_ids=set(), base_url="http://twt/v1", uds=None
+        )
+        with patch.object(
+            twt_receipts, "fetch", side_effect=TimeoutError("timed out")
+        ) as fetch:
+            with self.assertRaisesRegex(
+                queue_runner.LedgerError, "refresh TwT spend for 114 trace receipts"
+            ):
+                queue_runner.refresh_spend(scope)
+        fetch.assert_called_once_with(
+            scope.base_url, sorted(ids), uds=None, timeout=21.4
+        )
+
     def test_reconciled_repeat_guard_park_without_revision_resumes(self):
         key = "owner/repo#42"
         reason = "RuntimeError: exact repeated tool call: grep docs"
@@ -701,6 +768,52 @@ class ClarificationDispatch(unittest.TestCase):
 
 
 class ReviewDispatch(unittest.TestCase):
+    def test_reviewer_corrects_textual_tool_call_within_turn(self):
+        invalid = SimpleNamespace(
+            content='[tool call call_example: read_patch({"offset": 44000})]',
+            tool_calls=[],
+            invalid_tool_calls=[],
+        )
+        verdict = {
+            "unmet": [{"item": "Not done", "file": "test.py", "line": 1}],
+            "post_merge_default_branch_ci": False,
+            "preservation_checks": [
+                {
+                    "requirement": done_review.TEST_ASSERTION_PRESERVATION,
+                    "finding": "Preserved",
+                    "evidence": "No assertions changed",
+                }
+            ],
+        }
+        corrected = SimpleNamespace(
+            content=json.dumps(verdict), tool_calls=[], invalid_tool_calls=[]
+        )
+        model, audit = Mock(), Mock()
+        bound = model.bind_tools.return_value
+        bound.invoke.side_effect = [invalid, corrected]
+        messages = []
+        with patch.object(
+            done_review.twt_receipts,
+            "retry_provider_turn",
+            side_effect=lambda call, **_: call(),
+        ):
+            self.assertEqual(
+                done_review.review_reply(
+                    model,
+                    messages,
+                    "x" * (done_review.INLINE_DIFF_CHARS + 1),
+                    audit,
+                    "repo#1",
+                ),
+                verdict,
+            )
+            self.assertEqual(bound.invoke.call_count, 2)
+            self.assertIn("use the read_patch tool", messages[-1][1])
+            model.invoke.side_effect = [invalid, invalid]
+            with self.assertRaises(done_review.InvalidReviewVerdict):
+                done_review.review_reply(model, [], "", audit, "repo#1")
+            self.assertEqual(model.invoke.call_count, 2)
+
     def test_worktree_review_reads_exact_candidate_without_staging(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
