@@ -64,6 +64,14 @@ REPO_CHECK_PREFIXES = {
 }
 INTEGRATION_COMMANDS = ContextVar("integration_commands", default=(None, ()))
 PNPM_FROZEN_INSTALL = ("pnpm", "install", "--frozen-lockfile")
+REMOTE_SERVER_SMOKE = (
+    "bash",
+    "scripts/check-format-diff.sh",
+    "&&",
+    "npm",
+    "run",
+    "lint",
+)
 CHECK_TIMEOUT = 300
 CHECK_OUTPUT_LIMIT = 4000
 TEST_FILE_RE = re.compile(r"^tests/test_[A-Za-z0-9_]+\.py$")
@@ -453,6 +461,8 @@ def exec_argv(argv):
     program. Verification commands (pytest, go, npm) run checkout code by
     design; the git inspect commands must stay read-only."""
     argv = list(argv)
+    if tuple(argv) == REMOTE_SERVER_SMOKE:
+        return ["bash", "-c", "bash scripts/check-format-diff.sh && npm run lint"]
     if argv[:1] == ["parse_config"]:
         return [
             sys.executable,

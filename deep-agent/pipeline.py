@@ -9,7 +9,14 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-from backend.shared import done_review, ledger, queue_audit, s5tools, twt_receipts
+from backend.shared import (
+    done_review,
+    github_app_push,
+    ledger,
+    queue_audit,
+    s5tools,
+    twt_receipts,
+)
 
 APPROVED = "APPROVED"
 BLOCKED = "BLOCKED"
@@ -19,23 +26,29 @@ MAX_INLINE_DIFF_CHARS = 8_000
 DECISION_AFTER_TURNS = 5
 CI_REPAIR_NO_DIFF = (
     "No audited changes relative to the failed PR head. Fix the failed CI check "
-    "or use needs_clarification if an external prerequisite prevents the repair."
+    "or use infeasible if an external prerequisite prevents the repair."
 )
 DECISION_NUDGE = (
     "You have enough context. Your next turn must be an edit, run_check, or DONE: "
     "`DONE` for completed changes, `already_resolved {...}` only if the default "
     'branch already satisfies the issue, or `needs_clarification {"question": "..."}`.'
+    " Use `infeasible` when an evidenced prerequisite is outside your authority."
     " If a required decision, access, or prerequisite is missing, ask one concrete "
     "question rather than continuing to search. Keep the saved changes; do not undo "
     "them to ask the question. Do not include credential values."
 )
 
 
-def run_td(argv, cwd=None, timeout=300):
+def run_td(argv, cwd=None, timeout=300, *, env=None):
     """Run the td CLI; returns (returncode, stdout). Never raises."""
     try:
         proc = subprocess.run(
-            ["td", *argv], capture_output=True, text=True, timeout=timeout, cwd=cwd
+            ["td", *argv],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            cwd=cwd,
+            env=env,
         )
     except FileNotFoundError:
         return 127, "td CLI not found on PATH"
@@ -189,6 +202,7 @@ class Pipeline:
         self.reviewed_head = None
         self.prior_coder_models = set()
         self.already_resolved = None
+        self.infeasible = None
         self.needs_clarification = None
         self.conflicted_diff = ""
 
@@ -258,8 +272,9 @@ class Pipeline:
             finally:
                 temporary.unlink(missing_ok=True)
 
-    def _td(self, *args):
-        code, out = self.td_run(["--json", *args], self.repo)
+    def _td(self, *args, env=None):
+        options = {"env": env} if env is not None else {}
+        code, out = self.td_run(["--json", *args], self.repo, **options)
         if code:
             raise RuntimeError(out or f"td {args[0]} exited {code}")
         payload, error = parse_json_output(out)
@@ -365,7 +380,12 @@ class Pipeline:
         issue += (
             "\n\nFor deleted files or pre-change assertions, use read_file with "
             "ref='merge_base'. Use ref='default_branch' for the fetched default "
-            "branch. Omit ref to read the current worktree."
+            "branch. Omit ref to read the current worktree. Before editing or "
+            "rerunning a failed check from a saved attempt, use default-branch reads "
+            "to determine whether the requested behavior already exists. A missing "
+            "old test is evidence of its absence, not proof of other requirements. "
+            "If the default branch satisfies the issue, use already_resolved with "
+            "those reads; do not rerun a missing check or discard saved changes."
         )
         if self.review_feedback:
             issue += "\n\nCurrent PR review findings:\n" + json.dumps(
@@ -584,13 +604,19 @@ class Pipeline:
         return not failures, "\n\n".join(failures)
 
     def stage_submit(self):
-        if audit := queue_audit.current.get():
+        audit = queue_audit.current.get()
+        if audit:
             self._enforce_commit_scope(audit)
         if self.ci_feedback and not done_review.diff(
             self.worktree, self.ci_feedback["head"]
         ):
             return False, CI_REPAIR_NO_DIFF
         title = self.intent.splitlines()[0][:70]
+        env = None
+        if audit:
+            env = github_app_push.push_environment(
+                self.worktree, s5tools.repo_for_checkout(self.repo)
+            )
         payload = self._td(
             "agent",
             "submit-pr",
@@ -608,6 +634,7 @@ class Pipeline:
             "--skip-scope-check",
             "--body",
             f"{self.intent}\n\nCloses #{self.issue_id}",
+            env=env,
         )
         url = payload.get("url") or payload.get("pr_url")
         if not url:
@@ -689,9 +716,12 @@ class Pipeline:
             )
         if not (verified := audit.resolution_evidence(calls)):
             return "Evidence did not match executed calls. Copy the exact tool names and arguments."
+        if self.submit_url:
+            return "already_resolved cannot close an issue with a submitted PR."
         if self._diff_against_default():
             return (
-                "already_resolved requires no worktree diff against the default branch."
+                "already_resolved requires no worktree diff against the default branch. "
+                "Do not discard saved work to satisfy this check."
             )
         self.already_resolved = {
             "summary": audit.redact(summary.strip()),
@@ -741,6 +771,26 @@ class Pipeline:
             "question": audit.redact(question),
             "evidence": list(dict.fromkeys(evidence))[-3:],
         }
+        return ""
+
+    def _infeasible(self, claim, audit):
+        if audit is None:
+            return "infeasible requires a queue audit."
+        try:
+            value = json.loads(claim.removeprefix("infeasible ").strip())
+        except ValueError:
+            value = None
+        if not isinstance(value, dict):
+            return (
+                "Use infeasible followed by one JSON object with blocker and evidence."
+            )
+        fields = {}
+        for name in ("blocker", "evidence"):
+            text = value.get(name)
+            if not isinstance(text, str) or not 0 < len(text.strip()) <= 800:
+                return f"Provide a specific {name} for infeasible."
+            fields[name] = audit.redact(text.strip())
+        self.infeasible = fields
         return ""
 
     def stage_cleanup(self, worktree_root):
@@ -840,8 +890,9 @@ class Pipeline:
             system_prompt=(
                 "Choose one DONE ending; always finish with DONE #<issue> on its own line:\n"
                 "- DONE: implement the change and run the checks.\n"
-                '- Already satisfied on the default branch: no edits; put `already_resolved {"summary":"why it is satisfied","calls":[{"name":"grep","args":{"query":"...","path":"..."}}]}` immediately before DONE, citing exact grep, read_file, or ls calls you ran.\n'
-                '- Missing information, access, or an external prerequisite: put `needs_clarification {"question":"one concrete question?"}` immediately before DONE. Leave any unpublished changes in the saved worktree; they will not be submitted.\n\n'
+                '- Already satisfied on the default branch, with no pending changes: put `already_resolved {"summary":"why it is satisfied","calls":[{"name":"read_file","args":{"file_path":"...","ref":"default_branch"}}]}` immediately before DONE, citing exact repository reads you ran.\n'
+                '- If the request is unclear or missing information: put `needs_clarification {"question":"one concrete question?"}` immediately before DONE. Leave unpublished changes in the saved worktree; they will not be submitted.\n'
+                '- Before editing or running checks, assess prerequisites. If a required action is outside your authority or available access (such as an external account, repository settings, or a product decision), put `infeasible {"blocker":"specific prerequisite and what a human must do","evidence":"concrete issue, repository, or tool evidence"}` immediately before DONE. Do not guess that access is missing or give up on repo-only work. Do not include secrets. Save any unpublished work without submitting it.\n\n'
                 if audit
                 else ""
             )
@@ -914,6 +965,10 @@ class Pipeline:
                 detail = self._clarification(claim, audit)
                 if not detail:
                     return NO_CHANGES_NEEDED, self.needs_clarification["question"]
+            elif claim.startswith("infeasible"):
+                detail = self._infeasible(claim, audit)
+                if not detail:
+                    return NO_CHANGES_NEEDED, self.infeasible["blocker"]
             elif audit and not self._changed_files(f"origin/{self.base_branch}"):
                 detail = "No changes found. If the issue is already satisfied, use the already_resolved DONE format with evidence; otherwise implement the missing change."
             else:
@@ -974,6 +1029,7 @@ class Pipeline:
                 if self.needs_clarification
                 else {}
             ),
+            **({"infeasible": self.infeasible} if self.infeasible else {}),
             "cleaned": cleaned,
             "events": self.events,
             "elapsed_s": round(time.time() - started, 2),

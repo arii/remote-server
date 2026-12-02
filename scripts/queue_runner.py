@@ -19,6 +19,8 @@ import math
 import os
 from pathlib import Path
 import re
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -893,8 +895,9 @@ class QueueLedger:
         result = summary["result"]
         evidence = result.get("already_resolved")
         clarification = result.get("needs_clarification")
+        infeasible = result.get("infeasible")
         if result.get("status") != "NO_CHANGES_NEEDED" or not (
-            evidence or clarification
+            evidence or clarification or infeasible
         ):
             return self.track_pr(key, summary)
         if not self.session_base_url:
@@ -915,7 +918,15 @@ class QueueLedger:
         if not session:
             raise SafetyStop(f"no canonical run for no-change completion of {key}")
         session_url = f"{self.session_base_url.rstrip('/')}/api/agents/runs/{session}"
-        if clarification:
+        if infeasible:
+            lines = [
+                "Blocked on a prerequisite outside the coder's reach:",
+                "",
+                infeasible["blocker"],
+                "",
+                f"Evidence: {infeasible['evidence']}",
+            ]
+        elif clarification:
             lines = [
                 "Clarification needed before work can continue:",
                 "",
@@ -955,7 +966,7 @@ class QueueLedger:
                     self.gh + ["issue", "comment", url, "--body", body],
                     f"comment evidence for {key}",
                 )
-        if clarification:
+        if clarification or infeasible:
             if view["state"] != "OPEN":
                 raise SafetyStop(f"{key} closed before clarification")
             labels = {label["name"] for label in view["labels"]}
@@ -1000,7 +1011,7 @@ class QueueLedger:
         recon = summary.get("reconciliation") or {}
         if summary["exit_code"] == 0 and result.get("already_resolved"):
             return self.post(f"Already satisfied, {run}", "Done", link)
-        if summary["exit_code"] == 0 and result.get("needs_clarification"):
+        if summary["exit_code"] == 0 and awaits_human(result):
             return self.post(f"Needs information, {run}", "Later", link)
         if pr := self.track_pr(key, summary):
             cost = recon.get("cost_usd")
@@ -1473,11 +1484,11 @@ def worker_command(config, mode, directory):
     ]
 
 
-def verify_review_head(checkout, head, key, body):
+def verify_review_head(checkout, head, key, body, saved_pr_ci=None):
     from backend.shared import done_review, queue_audit, s5tools
 
     commands = {
-        match.strip().removeprefix("`").removesuffix("`").strip()
+        match.strip()
         for match in re.findall(
             r"^[ \t]*Verify:[ \t]*(.*)$", body, re.IGNORECASE | re.MULTILINE
         )
@@ -1486,12 +1497,60 @@ def verify_review_head(checkout, head, key, body):
         return None
     if len(commands) != 1 or not all(commands):
         raise done_review.ReviewUnavailable(
-            "issue has empty or conflicting Verify commands"
+            "issue has empty or conflicting Verify criteria"
         )
-    command = commands.pop()
+    criterion = commands.pop()
+    quoted = criterion.startswith("`") and criterion.endswith("`")
+    command = criterion[1:-1].strip() if quoted else criterion
     repo = key.rsplit("#", 1)[0]
     try:
         argv = s5tools.parse_check_command(command, repo)
+    except ValueError as error:
+        executable = command.split(maxsplit=1)[0] if command else ""
+        check_tools = {
+            prefix[0]
+            for prefix in (
+                *s5tools.check_prefixes(repo),
+                *s5tools.integration_commands(repo),
+            )
+        } | {"python3", "PYTHONPATH=./deep-agent"}
+        try:
+            words = shlex.split(command)
+        except ValueError:
+            words = []
+        if (
+            quoted
+            or executable in check_tools
+            or executable.startswith(("./", "/", "~"))
+            or (
+                words
+                and shutil.which(words[0])
+                and (len(words) == 1 or any(word.startswith("-") for word in words[1:]))
+            )
+        ):
+            raise done_review.ReviewUnavailable(
+                f"issue Verify command could not run: {ci_fetch_error(error)}"
+            ) from error
+        evidence = saved_pr_ci or {}
+        if (
+            evidence.get("head") != head
+            or evidence.get("fetch_error")
+            or not isinstance(evidence.get("required_contexts"), list)
+            or not isinstance(evidence.get("check_results"), list)
+            or any(
+                row.get("latest_observed", {}).get("commit") != head
+                for row in evidence["required_contexts"]
+            )
+        ):
+            raise done_review.ReviewUnavailable(
+                "issue Verify criterion requires complete ruleset and exact-head check evidence"
+            ) from error
+        return {
+            "head": head,
+            "criterion": criterion,
+            "required_checks_passed": required_checks_passed(evidence),
+        }
+    try:
         with tempfile.TemporaryDirectory(prefix="current-head-review-") as directory:
             worktree = str(Path(directory) / "checkout")
             checked_command(
@@ -1548,7 +1607,14 @@ def verify_review_head(checkout, head, key, body):
 def review_worker(directory):
     request = read_json(directory / "review-request.json")
     state = configure_worker(directory, request)
-    from backend.shared import done_review, queue_audit, twt_receipts
+    from backend.shared import done_review, queue_audit, s5tools, twt_receipts
+
+    s5tools.INTEGRATION_COMMANDS.set(
+        (
+            request["key"].rsplit("#", 1)[0],
+            s5tools.load_integration_commands(request["integration_commands"]),
+        )
+    )
 
     audit = queue_audit.QueueAudit(
         directory,
@@ -1586,7 +1652,11 @@ def review_worker(directory):
     with twt_receipts.run(request["attempt_id"]):
         try:
             verify = verify_review_head(
-                request["checkout"], head, request["key"], request["issue_body"]
+                request["checkout"],
+                head,
+                request["key"],
+                request["issue_body"],
+                request.get("saved_pr_ci"),
             )
             if verify is not None:
                 audit.emit("current_head_verify", **verify)
@@ -1632,7 +1702,7 @@ def review_worker(directory):
             for item in verdict["unmet"]
         ):
             verdict["unmet"].append(finding)
-    if verify and verify["exit_code"] != 0:
+    if verify and verify.get("exit_code", 0) != 0:
         path = re.search(r"^\+\+\+ b/(.+)$", patch, re.MULTILINE)
         verdict["unmet"].append(
             {
@@ -1664,16 +1734,8 @@ def review_pr(config, key, entry, view):
     directory = Path(config["state_dir"]) / name
     issue = issue_view(config, key, "title,body,comments")
     branch_ci = default_branch_ci(config.get("gh_command", ["gh"]), repo, history=False)
-    head_evidence = saved_pr_ci(config, repo, entry["pr"], branch_ci, view=view)
-    results = head_evidence.get("required_contexts") or []
-    observations = (row.get("latest_observed") or {} for row in results)
-    passing = results and all(
-        result.get("status") == "SUCCESS"
-        or (
-            result.get("status") == "COMPLETED"
-            and result.get("conclusion") == "SUCCESS"
-        )
-        for result in observations
+    head_evidence = saved_pr_ci(
+        config, repo, entry["pr"], branch_ci, view=view, include_all=True
     )
     write_json(
         directory / "review-request.json",
@@ -1689,11 +1751,15 @@ def review_pr(config, key, entry, view):
             "issue_body": issue.get("body") or "",
             "comments": issue_comments(config, key, issue),
             "saved_pr_ci": head_evidence,
+            "integration_commands": config.get("repo_integration_commands", {}).get(
+                repo, []
+            ),
             "post_merge_ci": {
                 "branch": branch_ci.get("branch"),
                 "required_contexts": branch_ci.get("required_contexts"),
             }
-            if passing
+            if head_evidence.get("required_contexts")
+            and required_checks_passed(head_evidence)
             else None,
         },
     )
@@ -1902,13 +1968,20 @@ def drop_issue_job(config, root, status, key):
         status.pop("retry")
 
 
+def awaits_human(result):
+    return bool(result.get("needs_clarification") or result.get("infeasible"))
+
+
 def finish_clarification(status, key, summary):
     result = summary["result"]
     status.get("stall_retries", {}).pop(key, None)
     if entry := status.get("ledger_open_prs", {}).get(key):
         entry["needs_clarification"] = True
     status["completed"].remove(key)
-    print(f"CLARIFY {key}: {result['needs_clarification']['question']}", flush=True)
+    if infeasible := result.get("infeasible"):
+        print(f"INFEASIBLE {key}: {infeasible['blocker']}", flush=True)
+    else:
+        print(f"CLARIFY {key}: {result['needs_clarification']['question']}", flush=True)
 
 
 def reconcile_completed(config, root, status):
@@ -1944,7 +2017,7 @@ def reconcile_completed(config, root, status):
         except (OSError, ValueError):
             summary = {}
         ok = summary.get("exit_code") == 0
-        if ok and summary.get("result", {}).get("needs_clarification"):
+        if ok and awaits_human(summary.get("result", {})):
             finish_clarification(status, key, summary)
             continue
         if not ok:
@@ -2268,7 +2341,17 @@ def default_branch_ci(gh, repo, *, history=True):
     return evidence
 
 
-def saved_pr_ci(config, repo, url, branch_ci, *, view=None):
+def required_checks_passed(evidence):
+    return all(
+        check.get("status") == "SUCCESS"
+        or (check.get("status") == "COMPLETED" and check.get("conclusion") == "SUCCESS")
+        for check in (
+            row.get("latest_observed") or {} for row in evidence["required_contexts"]
+        )
+    )
+
+
+def saved_pr_ci(config, repo, url, branch_ci, *, view=None, include_all=False):
     evidence = {"url": url}
     try:
         view = view or pr_head(config, repo, url)
@@ -2281,7 +2364,7 @@ def saved_pr_ci(config, repo, url, branch_ci, *, view=None):
             )
         required = branch_ci["required_contexts"]
         observations = collections.defaultdict(list)
-        if required:
+        if required or include_all:
             owner, name = repo.split("/", 1)
             args = config.get("gh_command", ["gh"]) + [
                 "api",
@@ -2332,6 +2415,17 @@ def saved_pr_ci(config, repo, url, branch_ci, *, view=None):
                 result["result_note"] = "No matching result on this PR head."
             results.append(result)
         evidence["required_contexts"] = results
+        if include_all:
+            evidence["check_results"] = [
+                {
+                    "context": context,
+                    **max(matches, key=lambda item: item["observed_at"]),
+                }
+                for (context, integration_id), matches in sorted(
+                    observations.items(), key=lambda row: row[0][0]
+                )
+                if integration_id is None
+            ]
     except (SafetyStop, ValueError, KeyError, TypeError) as error:
         evidence["fetch_error"] = ci_fetch_error(error)
     return evidence
@@ -2713,7 +2807,7 @@ def require_retryable(config, summary, job, *, automatic=False):
     if (
         summary["exit_code"] == 0
         and result.get("status") == "NO_CHANGES_NEEDED"
-        and result.get("needs_clarification")
+        and awaits_human(result)
         and summary.get("reconciliation", {}).get("reconciled") is True
     ):
         return
@@ -3100,9 +3194,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 ):
                     status["last"] = summary
                 write_json(status_path, status)
-                if current in status["completed"] and summary["result"].get(
-                    "needs_clarification"
-                ):
+                if current in status["completed"] and awaits_human(summary["result"]):
                     finish_clarification(status, current, summary)
                     write_json(status_path, status)
             except Exception as error:
@@ -3557,9 +3649,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 write_json(status_path, status)
                 if completion_failed:
                     continue
-                if summary["exit_code"] == 0 and summary["result"].get(
-                    "needs_clarification"
-                ):
+                if summary["exit_code"] == 0 and awaits_human(summary["result"]):
                     finish_clarification(status, key, summary)
                     write_json(status_path, status)
                 if was_held and key in status.get("skipped", {}):

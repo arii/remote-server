@@ -259,6 +259,10 @@ def build_snapshot_filesystem(worktree, backend, default_branch, merge_base):
     )
 
 
+class SnapshotPathNotFound(ValueError):
+    pass
+
+
 def snapshot_read_tool(live_read, worktree, default_branch, merge_base):
     from langchain.tools import ToolRuntime
     from langchain_core.messages import ToolMessage
@@ -287,6 +291,8 @@ def snapshot_read_tool(live_read, worktree, default_branch, merge_base):
                 offset,
                 limit,
             )
+        except SnapshotPathNotFound:
+            return f"File not found. {file_path} does not exist at {ref}."
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             return ToolMessage(
                 content=f"Historical read failed ({ref}): {exc}",
@@ -312,6 +318,14 @@ def read_snapshot_file(worktree, file_path, revision, offset, limit):
     kind = subprocess.run(
         [*git, "cat-file", "-t", obj], capture_output=True, text=True, timeout=5
     )
+    if kind.returncode:
+        listed = subprocess.check_output(
+            [*git, "--literal-pathspecs", "ls-tree", "-z", revision, "--", str(path)],
+            stderr=subprocess.PIPE,
+            timeout=5,
+        )
+        if not listed:
+            raise SnapshotPathNotFound(file_path)
     if kind.returncode or kind.stdout.strip() != "blob":
         raise ValueError(kind.stderr.strip() or f"Not a file: {file_path}")
     result = subprocess.run(

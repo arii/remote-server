@@ -145,7 +145,7 @@ def verdict_schema_errors(verdict):
     return errors
 
 
-def review_reply(model, messages, patch, audit, key):
+def review_reply(model, messages, patch, audit, key, *, require_pr_verify=False):
     from langchain_core.messages import ToolMessage
 
     remaining = MAX_PATCH_READS if len(patch) > INLINE_DIFF_CHARS else 0
@@ -169,7 +169,18 @@ def review_reply(model, messages, patch, audit, key):
                 verdict = json.loads(content)
             except (TypeError, ValueError):
                 return None
-            if not (errors := verdict_schema_errors(verdict)):
+            errors = verdict_schema_errors(verdict)
+            if require_pr_verify and isinstance(verdict, dict):
+                check = verdict.get("pr_verify")
+                if not isinstance(check, dict) or not (
+                    type(check.get("passed")) is bool
+                    and isinstance(check.get("evidence"), str)
+                    and check["evidence"].strip()
+                ):
+                    errors.append(
+                        "pr_verify must have a boolean passed and non-empty evidence."
+                    )
+            if not errors:
                 return verdict
             audit.emit(
                 "review_schema_error",
@@ -244,6 +255,7 @@ def pr_head_evidence_block(evidence):
 def review(key, body, comments, patch, models, audit, *, saved_pr_ci=None, verify=None):
     from openai import APIStatusError
 
+    require_pr_verify = bool(verify and "criterion" in verify)
     decision = {
         **(twt_receipts.routing_decision.get() or {}),
         "issue": key,
@@ -272,6 +284,11 @@ def review(key, body, comments, patch, models, audit, *, saved_pr_ci=None, verif
                 "on that exact PR head. "
                 "For a current-head review, use the exact-head Verify command "
                 "result when supplied as local verification evidence for that SHA. "
+                "When verify contains a criterion instead of a command, judge it from "
+                "the effective ruleset's required contexts and results on this exact "
+                "PR head, not from prose claims or older checks. Report it in pr_verify "
+                "with a boolean passed and evidence citing the required contexts and "
+                "matching check results. A missing or insufficient result is not a pass. "
                 "A change in a target file is still out of scope if it changes behavior "
                 "the issue says to preserve or introduces unrelated behavior or a silent fallback. "
                 "List each explicit preserve or must-not-change requirement separately. "
@@ -336,7 +353,9 @@ def review(key, body, comments, patch, models, audit, *, saved_pr_ci=None, verif
             ),
         ]
         try:
-            verdict = review_reply(model, messages, patch, audit, key)
+            verdict = review_reply(
+                model, messages, patch, audit, key, require_pr_verify=require_pr_verify
+            )
         except APIStatusError as error:
             response = twt_receipts.gateway_error(error)
             if response is None:
@@ -351,6 +370,16 @@ def review(key, body, comments, patch, models, audit, *, saved_pr_ci=None, verif
     finally:
         audit.reviewing = False
         twt_receipts.routing_decision.reset(token)
+    if require_pr_verify:
+        failure = None
+        if not verify["required_checks_passed"]:
+            failure = "Required checks did not all succeed on the exact PR head."
+        elif not verdict["pr_verify"]["passed"]:
+            failure = verdict["pr_verify"]["evidence"]
+        if failure:
+            verdict["unmet"].append(
+                {"item": f"Verify criterion not met: {failure}", "file": ".", "line": 1}
+            )
     audit.emit("done_review", issue=key, verdict=verdict)
     if verdict["unmet"]:
         audit.no_progress_turns += 1

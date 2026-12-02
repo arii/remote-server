@@ -37,7 +37,14 @@
     "arii/sf-promises#126": "Needs live database access unavailable in this sandbox (10 failed attempts); re-enable when an integration DB is reachable"
   },
   "repo_integration_commands": {
-    "arii/remote-server": ["pnpm install --frozen-lockfile"],
+    "arii/remote-server": [
+      "pnpm install --frozen-lockfile",
+      "bash scripts/check-format-diff.sh && npm run lint",
+      "bash scripts/check-format-diff.sh",
+      "npm run lint:python",
+      "pnpm --filter frontend lint",
+      "pnpm --filter buttons-pair lint"
+    ],
     "arii/boomtick": [
       "pnpm install --frozen-lockfile",
       "pnpm --filter @arii/boomtick-mcp run test src/mcp/http.test.ts src/lib/session_manager.roundtrip.test.ts",
