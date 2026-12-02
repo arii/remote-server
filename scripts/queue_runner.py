@@ -60,10 +60,14 @@ class ClarificationLabelError(SafetyStop):
     pass
 
 
+INFEASIBLE_HEADING = "Blocked on a prerequisite outside the coder's reach:"
+CLARIFICATION_HEADING = "Clarification needed before work can continue:"
+
+
 def clarification_lines(result):
     if report := result.get("infeasible"):
         return [
-            "Blocked on a prerequisite outside the coder's reach:",
+            INFEASIBLE_HEADING,
             "",
             report["blocker"],
             "",
@@ -72,7 +76,7 @@ def clarification_lines(result):
     report = result["needs_clarification"]
     evidence = "; ".join(report["evidence"]) or "no repository reads recorded."
     return [
-        "Clarification needed before work can continue:",
+        CLARIFICATION_HEADING,
         "",
         report["question"],
         "",
@@ -2081,7 +2085,23 @@ def issue_comments(config, key, issue):
     if not issue.get("comments"):
         return []
     repo, number = key.rsplit("#", 1)
-    return [comment["body"] for comment in issue_comment_rows(config, repo, number)]
+    return [
+        comment["body"]
+        for comment in issue_comment_rows(config, repo, number)
+        if not factory_clarification_comment(config, comment["body"])
+    ]
+
+
+def factory_clarification_comment(config, body):
+    if not (base := config.get("session_base_url")):
+        return None
+    marker = re.escape(f"[Session]({base.rstrip('/')}/api/agents/runs/")
+    return re.fullmatch(
+        rf"({re.escape(INFEASIBLE_HEADING)}|{re.escape(CLARIFICATION_HEADING)})"
+        rf"\n\n(.+)\n\nEvidence(?: from this attempt)?: .*\n\n{marker}[\w-]+\)",
+        body,
+        re.S,
+    )
 
 
 def issue_comment_rows(config, repo, number):
@@ -2342,68 +2362,99 @@ def factory_clarification(directory, summary):
         re.I | re.S,
     ):
         return True
-    log = directory / f"audit-{summary['attempt_id']}.jsonl"
+    return factory_tool_blocker(
+        directory / f"audit-{summary['attempt_id']}.jsonl", reason
+    )
+
+
+def factory_tool_blocker(log, *reasons):
     if not log.is_file():
         return False
     with log.open() as handle:
         for line in handle:
             row = json.loads(line)
-            if row["type"] != "tool":
-                continue
-            output = str(row.get("result", ""))
-            command = (row.get("args") or {}).get("command")
-            if (
-                row.get("status") == "not_found"
-                and row.get("path")
-                and row["path"] in reason
-                and re.search(
-                    r"\b(absent|missing|generat\w*|does not exist)\b", reason, re.I
-                )
-            ):
-                return True
-            if (
-                row.get("status") == "rejected"
-                and re.search(
-                    r"\b(scope|explicitly named|target paths?|target files?)\b",
-                    reason,
-                    re.I,
-                )
-                and output.startswith(
-                    (
-                        "REJECTED: write outside brief scope:",
-                        "REJECTED: unit or mock test must be named explicitly",
-                        "REJECTED: protected or untracked path not named in issue:",
-                    )
-                )
-            ):
-                return True
-            if row.get("name") == "run_check" and (
-                row.get("status") == "rejected"
-                and re.search(
-                    r"\b(command|verify|verification|allowlist)\b", reason, re.I
-                )
-                or row.get("status") in {"check_failed", "error"}
-                and (
-                    "FileNotFoundError" in output
-                    or "No such file or directory" in output
-                    or "ModuleNotFoundError:" in output
-                    or "npx canceled due to missing packages" in output
-                )
-                and (
-                    (command and command in reason)
-                    or re.search(
-                        r"\b(file|absent|missing|generat\w*|command|check|dependenc\w*|setup|environment)\b",
-                        reason,
-                        re.I,
-                    )
-                )
-                or row.get("status") in {"blocked", "replayed"}
-                and re.search(
-                    r"\b(re-run\w*|refus\w*|cach\w*|repeat\w*)\b", reason, re.I
-                )
+            if row["type"] == "tool" and all(
+                matches_factory_tool_blocker(row, reason) for reason in reasons
             ):
                 return True
     return False
+
+
+def matches_factory_tool_blocker(row, reason):
+    output = str(row.get("result", ""))
+    command = (row.get("args") or {}).get("command")
+    return (
+        (
+            row.get("status") == "not_found"
+            and row.get("path")
+            and row["path"] in reason
+            and re.search(
+                r"\b(absent|missing|generat\w*|does not exist)\b", reason, re.I
+            )
+        )
+        or (
+            row.get("status") == "rejected"
+            and re.search(
+                r"\b(scope|explicitly named|target paths?|target files?)\b",
+                reason,
+                re.I,
+            )
+            and output.startswith(
+                (
+                    "REJECTED: write outside brief scope:",
+                    "REJECTED: unit or mock test must be named explicitly",
+                    "REJECTED: protected or untracked path not named in issue:",
+                )
+            )
+        )
+        or row.get("name") == "run_check"
+        and (
+            row.get("status") == "rejected"
+            and re.search(r"\b(command|verify|verification|allowlist)\b", reason, re.I)
+            or row.get("status") in {"check_failed", "error"}
+            and (
+                "FileNotFoundError" in output
+                or "No such file or directory" in output
+                or "ModuleNotFoundError:" in output
+                or "npx canceled due to missing packages" in output
+            )
+            and (
+                (command and command in reason)
+                or re.search(
+                    r"\b(file|absent|missing|generat\w*|command|check|dependenc\w*|setup|environment)\b",
+                    reason,
+                    re.I,
+                )
+            )
+            or row.get("status") in {"blocked", "replayed"}
+            and re.search(r"\b(re-run\w*|refus\w*|cach\w*|repeat\w*)\b", reason, re.I)
+        )
+    )
+
+
+def inherited_factory_blocker(config, directory, job, summary):
+    result = summary.get("result") or {}
+    reason = (result.get("infeasible") or {}).get("blocker")
+    if (
+        not reason
+        or summary.get("halt_queue") is not False
+        or not summary.get("reconciliation", {}).get("reconciled")
+    ):
+        return False
+    earlier_reasons = [
+        marker[2]
+        for body in job["issue"].get("comments", [])
+        if (marker := factory_clarification_comment(config, body))
+        and marker[1] == INFEASIBLE_HEADING
+    ]
+    if not earlier_reasons:
+        return False
+    return any(
+        factory_tool_blocker(log, reason, earlier)
+        for log in directory.glob("audit-*.jsonl")
+        if log.name != f"audit-{summary['attempt_id']}.jsonl"
+        for earlier in earlier_reasons
+    )
 
 
 def factory_label_provenance(config, repo, number, summary):
@@ -2492,6 +2543,7 @@ def reconcile_factory_clarifications(config, root, status, status_path, only, re
             saved.get(key) == at
             or summary.get("factory_clarification_revision") == at
             or factory_clarification(directory, summary)
+            or inherited_factory_blocker(config, directory, job, summary)
         ):
             continue
         saved[key] = at

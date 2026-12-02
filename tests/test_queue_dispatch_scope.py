@@ -274,6 +274,58 @@ class ClarificationDispatch(unittest.TestCase):
         self.assertEqual(status["resume"], ["owner/repo#1"])
         self.assertEqual(list(status["skipped"]), ["owner/repo#2"])
 
+    def test_stale_factory_blocker_is_not_redispatched_as_issue_context(self):
+        config = {"session_base_url": "https://factory.example"}
+        result = {
+            "infeasible": {
+                "blocker": "A human must expand the scope to include tests/test_app.py.",
+                "evidence": "The write tool refused the test.",
+            }
+        }
+        comment = "\n".join(
+            [
+                *queue_runner.clarification_lines(result),
+                "",
+                "[Session](https://factory.example/api/agents/runs/run-1)",
+            ]
+        )
+        human = "Clarification: the existing tests may be updated."
+        job = {"issue": {"comments": [comment, human]}}
+        summary = {
+            "attempt_id": "current",
+            "result": result,
+            "halt_queue": False,
+            "reconciliation": {"reconciled": True},
+        }
+        with patch.object(
+            queue_runner,
+            "issue_comment_rows",
+            return_value=[{"body": comment}, {"body": human}],
+        ):
+            self.assertEqual(
+                queue_runner.issue_comments(config, "owner/repo#1", {"comments": 2}),
+                [human],
+            )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.assertFalse(queue_runner.factory_clarification(root, summary))
+            self.assertFalse(
+                queue_runner.inherited_factory_blocker(config, root, job, summary)
+            )
+            (root / "audit-previous.jsonl").write_text(
+                queue_runner.json.dumps(
+                    {
+                        "type": "tool",
+                        "status": "rejected",
+                        "result": "REJECTED: unit or mock test must be named explicitly",
+                    }
+                )
+            )
+            self.assertTrue(
+                queue_runner.inherited_factory_blocker(config, root, job, summary)
+            )
+
     def test_factory_label_recovery_leaves_human_label_alone(self):
         key = "owner/repo#1"
         with tempfile.TemporaryDirectory() as directory:
