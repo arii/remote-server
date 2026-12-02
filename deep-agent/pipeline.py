@@ -1,5 +1,6 @@
 """Resume an issue worktree, code, verify and submit."""
 
+from contextlib import contextmanager
 import json
 import os
 import shlex
@@ -274,9 +275,9 @@ class Pipeline:
             finally:
                 temporary.unlink(missing_ok=True)
 
-    def _td(self, *args, env=None):
+    def _td(self, *args, env=None, cwd=None):
         options = {"env": env} if env is not None else {}
-        code, out = self.td_run(["--json", *args], self.repo, **options)
+        code, out = self.td_run(["--json", *args], cwd or self.repo, **options)
         if code:
             raise RuntimeError(out or f"td {args[0]} exited {code}")
         payload, error = parse_json_output(out)
@@ -501,30 +502,19 @@ class Pipeline:
         self._run_setup_commands(repo, commands)
 
     def _run_setup_commands(self, repo, commands):
-        with s5tools.verification_env(self.worktree, repo) as env:
-            for name, command in commands:
-                result = subprocess.run(
-                    command,
-                    cwd=self.worktree,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=s5tools.CHECK_TIMEOUT,
-                    check=False,
+        for name, command in commands:
+            result = s5tools.run_verification(self.worktree, command, repo)
+            ok = result.partition("\n")[0] == "exit=0"
+            if audit := queue_audit.current.get():
+                audit.emit(
+                    "tool",
+                    name=name,
+                    command=shlex.join(command),
+                    status="success" if ok else "error",
+                    result=result,
                 )
-                if audit := queue_audit.current.get():
-                    audit.emit(
-                        "tool",
-                        name=name,
-                        command=shlex.join(command),
-                        status="error" if result.returncode else "success",
-                        exit_code=result.returncode,
-                    )
-                if result.returncode:
-                    output = result.stdout + result.stderr
-                    raise RuntimeError(
-                        f"{shlex.join(command)} exited {result.returncode}\n{output[-2000:]}"
-                    )
+            if not ok:
+                raise RuntimeError(f"{shlex.join(command)}: {result}")
 
     def _changed_files(self, base):
         diff = ["git", "-C", self.worktree, "diff", "--name-only", "-z", base, "--"]
@@ -623,6 +613,19 @@ class Pipeline:
                 failures.append(f"{command}\n{output}")
         return not failures, "\n\n".join(failures)
 
+    @contextmanager
+    def _submission_config(self):
+        overrides = s5tools.SUBMIT_CONFIG.get()
+        if not overrides:
+            yield self.repo
+            return
+        project = json.loads((Path(self.repo) / "project_config.json").read_text())
+        with tempfile.TemporaryDirectory(prefix="factory-submit-") as cwd:
+            (Path(cwd) / "project_config.json").write_text(
+                json.dumps(project | overrides)
+            )
+            yield cwd
+
     def stage_submit(self):
         audit = queue_audit.current.get()
         if audit:
@@ -639,25 +642,27 @@ class Pipeline:
             env = github_app_push.push_environment(
                 self.worktree, s5tools.repo_for_checkout(self.repo)
             )
-        payload = self._td(
-            "agent",
-            "submit-pr",
-            "--base",
-            self.base_branch,
-            "--worktree",
-            self.worktree,
-            "--issue",
-            str(self.issue_id),
-            "--title",
-            title,
-            "--expected-branch",
-            self.branch,
-            "--no-draft",
-            "--skip-scope-check",
-            "--body",
-            f"{self.intent}\n\nCloses #{self.issue_id}",
-            env=env,
-        )
+        with self._submission_config() as cwd:
+            payload = self._td(
+                "agent",
+                "submit-pr",
+                "--base",
+                self.base_branch,
+                "--worktree",
+                self.worktree,
+                "--issue",
+                str(self.issue_id),
+                "--title",
+                title,
+                "--expected-branch",
+                self.branch,
+                "--no-draft",
+                "--skip-scope-check",
+                "--body",
+                f"{self.intent}\n\nCloses #{self.issue_id}",
+                env=env,
+                cwd=cwd,
+            )
         url = payload.get("url") or payload.get("pr_url")
         if not url:
             return False, f"td agent submit-pr returned no PR URL: {payload}"

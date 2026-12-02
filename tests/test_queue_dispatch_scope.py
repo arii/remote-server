@@ -1,11 +1,15 @@
 """Regression coverage for review dispatch and scoped coder writes."""
 
+from contextlib import redirect_stdout
+import io
+import json
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
+from backend.shared import s5tools
 from backend.shared.queue_audit import IssueHold, QueueAudit
 from scripts import queue_runner
 
@@ -96,6 +100,61 @@ class CoderScope(unittest.TestCase):
             audit.before_tool("run_check", args)
             with self.assertRaises(IssueHold):
                 audit.before_tool("run_check", args)
+
+
+class VerifyCanaryDispatch(unittest.TestCase):
+    def test_default_branch_failure_blocks_dispatch_until_new_revision_passes(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            root = Path(directory)
+            origin = root / "origin"
+            origin.mkdir()
+            subprocess.run(["git", "init", "-q", "-b", "main", origin], check=True)
+            verify = origin / "verify.py"
+            git = [
+                "git",
+                "-C",
+                origin,
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+            ]
+            verify.write_text("raise SystemExit(17)\n")
+            subprocess.run([*git, "add", "verify.py"], check=True)
+            subprocess.run([*git, "commit", "-qm", "Factory baseline"], check=True)
+            local = root / "local"
+            subprocess.run(["git", "clone", "-q", origin, local], check=True)
+            (local / "verify.py").write_text("raise SystemExit(0)\n")
+            repo, key = "arii/repo", "arii/repo#42"
+            command = "python3 verify.py"
+            request = root / "request.json"
+            queue_runner.write_json(
+                request,
+                {
+                    "repo": repo,
+                    "checkout": str(local),
+                    "integration_commands": [command],
+                    "setup_commands": [],
+                },
+            )
+            integration = s5tools.INTEGRATION_COMMANDS.set((None, ()))
+            setup = s5tools.SETUP_COMMANDS.set(())
+            try:
+                queue_runner.canary_worker(request)
+            finally:
+                s5tools.INTEGRATION_COMMANDS.reset(integration)
+                s5tools.SETUP_COMMANDS.reset(setup)
+            result = json.loads(output.getvalue())
+            self.assertIn("exit=17", result["broken"][command])
+            status = {"verify_canary": {"repos": {repo: result}}}
+            self.assertTrue(queue_runner.factory_verify_block(status, key, "old"))
+            result["broken"].clear()
+            self.assertTrue(queue_runner.factory_verify_block(status, key, "old"))
+            self.assertFalse(queue_runner.factory_verify_block(status, key, "new"))
+            self.assertEqual(status["resume"], [key])
 
 
 class ClarificationDispatch(unittest.TestCase):

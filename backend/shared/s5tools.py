@@ -64,6 +64,7 @@ REPO_CHECK_PREFIXES = {
 }
 INTEGRATION_COMMANDS = ContextVar("integration_commands", default=(None, ()))
 SETUP_COMMANDS = ContextVar("setup_commands", default=())
+SUBMIT_CONFIG = ContextVar("submit_config", default=None)
 PNPM_FROZEN_INSTALL = ("pnpm", "install", "--frozen-lockfile")
 REMOTE_SERVER_SMOKE = (
     "bash",
@@ -450,6 +451,10 @@ def verification_env(checkout, repo=None):
         path = env.get("PATH", "")
         if cur_bin and not path.startswith(cur_bin + os.pathsep) and path != cur_bin:
             env["PATH"] = cur_bin + os.pathsep + path
+        venv_bin = os.path.join(checkout, ".venv", "bin")
+        if os.path.isfile(os.path.join(venv_bin, "python")):
+            env["PATH"] = venv_bin + os.pathsep + env.get("PATH", "")
+            env["VIRTUAL_ENV"] = os.path.dirname(venv_bin)
         env.pop("GIT_EXTERNAL_DIFF", None)
         yield env
 
@@ -505,11 +510,22 @@ def exec_argv(argv):
 
 
 def check_invocation(checkout, argv, repo):
-    if repo == "arii/remote-server" and tuple(argv) == ("npx", "tsc", "--noEmit"):
-        return ["npx", "--no-install", "tsc", "--noEmit"], os.path.join(
-            checkout, "frontend"
-        )
+    if repo == "arii/remote-server" and tuple(argv) == (
+        "frontend/node_modules/.bin/tsc",
+        "--noEmit",
+    ):
+        frontend = os.path.join(checkout, "frontend")
+        return [
+            os.path.join(frontend, "node_modules", ".bin", "tsc"),
+            "--noEmit",
+        ], frontend
     return exec_argv(argv), checkout
+
+
+def worktree_setup_commands(repo):
+    if pnpm_configured(repo):
+        yield "dependency_install", PNPM_FROZEN_INSTALL
+    yield from (("worktree_setup", argv) for argv in SETUP_COMMANDS.get())
 
 
 def run_repo_command(checkout, command, repo=None):
@@ -521,6 +537,10 @@ def run_repo_command(checkout, command, repo=None):
         argv = parse_check_command(command, repo)
     except ValueError as exc:
         return f"REJECTED: bad command line: {exc}"
+    return run_verification(checkout, argv, repo)
+
+
+def run_verification(checkout, argv, repo):
     try:
         with verification_env(checkout, repo) as env:
             argv, cwd = check_invocation(checkout, argv, repo)
@@ -534,7 +554,7 @@ def run_repo_command(checkout, command, repo=None):
                 check=False,
             )
     except subprocess.TimeoutExpired:
-        return f"TIMEOUT after {CHECK_TIMEOUT}s: {command[:200]}"
+        return f"TIMEOUT after {CHECK_TIMEOUT}s: {shlex.join(argv)[:200]}"
     except OSError as exc:
         return f"exec failed: {exc}"
     out = ((proc.stdout or "") + (proc.stderr or ""))[-CHECK_OUTPUT_LIMIT:]

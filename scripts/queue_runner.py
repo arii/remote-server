@@ -8,6 +8,7 @@ No provider credentials belong in queue configuration.
 
 import argparse
 import collections
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 import datetime
 from decimal import Decimal, ROUND_FLOOR
@@ -19,6 +20,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -30,6 +32,7 @@ import zoneinfo
 
 
 MAX_ISSUE_CAP_USD = 5.0
+RELOAD_FACTORY_REVISION = object()
 ANSI_ESCAPE = re.compile(
     r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])"
 )
@@ -1324,6 +1327,7 @@ def worker(job_dir):
         s5tools.SETUP_COMMANDS.set(
             s5tools.load_integration_commands(job.get("setup_commands", []))
         )
+        s5tools.SUBMIT_CONFIG.set(job.get("submit_config", {}))
         audit = queue_audit.QueueAudit(
             directory,
             job["attempt_id"],
@@ -1556,6 +1560,166 @@ def worker_command(config, mode, directory):
         mode,
         str(directory),
     ]
+
+
+def repo_environment(config, repo):
+    return config.get("environment", {}) | config.get("repo_environment", {}).get(
+        repo, {}
+    )
+
+
+def canary_worker(request_path):
+    from backend.shared import queue_audit, s5tools
+
+    request = read_json(request_path)
+    repo, checkout = request["repo"], request["checkout"]
+    os.environ.update(request.get("environment", {}))
+    commands = s5tools.load_integration_commands(request["integration_commands"])
+    s5tools.INTEGRATION_COMMANDS.set((repo, commands))
+    s5tools.SETUP_COMMANDS.set(
+        s5tools.load_integration_commands(request["setup_commands"])
+    )
+    checks = {}
+    sha = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="verify-canary-") as directory:
+            worktree = str(Path(directory) / "checkout")
+            clone = str(Path(directory) / "origin")
+            origin = checked_command(
+                ["git", "-C", checkout, "remote", "get-url", "origin"],
+                "resolve canary origin",
+            ).strip()
+            checked_command(
+                [
+                    "git",
+                    "-C",
+                    checkout,
+                    "clone",
+                    "--quiet",
+                    "--depth=1",
+                    "--no-checkout",
+                    "--",
+                    origin,
+                    clone,
+                ],
+                "clone default branch for canary",
+            )
+            checked_command(
+                ["git", "-C", clone, "worktree", "add", "--detach", worktree, "HEAD"],
+                "create fresh default-branch worktree",
+            )
+            sha = checked_command(
+                ["git", "-C", worktree, "rev-parse", "HEAD"], "read canary HEAD"
+            ).strip()
+            for _, argv in s5tools.worktree_setup_commands(repo):
+                command = shlex.join(argv)
+                checks[command] = s5tools.run_verification(worktree, argv, repo)
+            for argv in dict.fromkeys(commands):
+                command = shlex.join(argv)
+                if command not in checks:
+                    checks[command] = s5tools.run_repo_command(worktree, command, repo)
+    except (OSError, SafetyStop) as error:
+        checks["default-branch worktree"] = str(error)
+    findings = {
+        cmd: queue_audit.QueueAudit.redact(result)[-1200:]
+        for cmd, result in checks.items()
+        if result.partition("\n")[0] != "exit=0"
+    }
+    print(json.dumps({"head": sha, "checked": list(checks), "broken": findings}))
+    return 0
+
+
+def run_verify_canaries(config, root, status, status_path, revision, source):
+    repos = config.get("repo_integration_commands", {})
+    if not repos:
+        return
+    status["verify_canary"] = {"revision": revision, "running": True, "repos": {}}
+    write_json(status_path, status)
+    with tempfile.TemporaryDirectory(prefix="verify-canaries-", dir=root) as directory:
+        path = Path(directory)
+        runtime = Path(config["runtime_state_dir"]) / path.name
+
+        def check_repo(repo):
+            try:
+                request = {
+                    "repo": repo,
+                    "checkout": config["repo_paths"][repo],
+                    "integration_commands": repos[repo],
+                    "setup_commands": config.get("repo_setup_commands", {}).get(
+                        repo, []
+                    ),
+                    "environment": repo_environment(config, repo),
+                }
+                request_name = repo.replace("/", "_") + ".json"
+                write_json(path / request_name, request)
+                result = subprocess.run(
+                    worker_command(config, "--canary", runtime / request_name),
+                    input=source,
+                    text=True,
+                    capture_output=True,
+                    check=True,
+                    timeout=90
+                    + 300 * (len(repos[repo]) + len(request["setup_commands"])),
+                )
+                return json.loads(result.stdout)
+            except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
+                detail = str(error)
+                if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+                    detail += "\n" + error.stderr[-1200:]
+                return {
+                    "head": None,
+                    "checked": [],
+                    "broken": {"canary worker": detail},
+                }
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futures = {pool.submit(check_repo, repo): repo for repo in repos}
+            for future in as_completed(futures):
+                repo = futures[future]
+                result = future.result()
+                status["verify_canary"]["repos"][repo] = result
+                if result["broken"]:
+                    for command, evidence in result["broken"].items():
+                        print(
+                            f"VERIFY CANARY BROKEN {repo} {command}: {evidence}",
+                            flush=True,
+                        )
+                else:
+                    print(
+                        f"VERIFY CANARY PASS {repo} {result['head']}: {len(result['checked'])} commands",
+                        flush=True,
+                    )
+                write_json(status_path, status)
+    status["verify_canary"]["running"] = False
+    write_json(status_path, status)
+
+
+def factory_verify_block(status, key, revision):
+    repo = key.rsplit("#", 1)[0]
+    checks = (
+        status.get("verify_canary", {}).get("repos", {}).get(repo, {}).get("broken", {})
+    )
+    blocked = status.setdefault("factory_verify_blocked", {})
+    if checks:
+        entry = {"revision": revision, "commands": list(checks)}
+        if blocked.get(key) != entry:
+            blocked[key] = entry
+            print(
+                f"FACTORY BLOCKED {key}: failing default-branch checks: {', '.join(checks)}",
+                flush=True,
+            )
+        return True
+    if previous := blocked.get(key):
+        if previous["revision"] == revision:
+            return True
+        blocked.pop(key)
+        if key not in status.setdefault("resume", []):
+            status["resume"].append(key)
+        print(
+            f"RESUME {key}: default-branch verify canary passed on the new revision",
+            flush=True,
+        )
+    return False
 
 
 def verify_review_head(checkout, head, key, body, saved_pr_ci=None):
@@ -1794,7 +1958,7 @@ def review_pr(config, key, entry, view):
             "key": key,
             "checkout": config["repo_paths"][repo],
             "cap_usd": checked_cap(config["cap_usd"]),
-            "environment": config.get("environment", {}),
+            "environment": repo_environment(config, repo),
             "head": view["headRefOid"],
             "base": view["baseRefOid"],
             "body": issue["title"] + "\n\n" + (issue.get("body") or ""),
@@ -2039,7 +2203,13 @@ def drop_issue_job(config, root, status, key):
     name = repo.replace("/", "_") + "-" + number
     for state_dir in {root, Path(config["runtime_state_dir"])}:
         (state_dir / name / "job.json").unlink(missing_ok=True)
-    for field in ("skipped", "deferred", "stall_retries", "factory_clarifications"):
+    for field in (
+        "skipped",
+        "deferred",
+        "stall_retries",
+        "factory_clarifications",
+        "factory_verify_blocked",
+    ):
         status.get(field, {}).pop(key, None)
     if key in status.get("resume", []):
         status["resume"].remove(key)
@@ -2141,6 +2311,7 @@ def factory_clarification(directory, summary):
             if row["type"] != "tool":
                 continue
             output = str(row.get("result", ""))
+            command = (row.get("args") or {}).get("command")
             if (
                 row.get("status") == "not_found"
                 and row.get("path")
@@ -2175,9 +2346,16 @@ def factory_clarification(directory, summary):
                 and (
                     "FileNotFoundError" in output
                     or "No such file or directory" in output
+                    or "ModuleNotFoundError:" in output
+                    or "npx canceled due to missing packages" in output
                 )
-                and re.search(
-                    r"\b(file|absent|missing|generat\w*|command)\b", reason, re.I
+                and (
+                    (command and command in reason)
+                    or re.search(
+                        r"\b(file|absent|missing|generat\w*|command|check|dependenc\w*|setup|environment)\b",
+                        reason,
+                        re.I,
+                    )
                 )
                 or row.get("status") in {"blocked", "replayed"}
                 and re.search(
@@ -2358,6 +2536,7 @@ def reconcile_parked(config, root, status, status_path, discovered, only, revisi
             *status.get("skipped", {}),
             *status.get("resume", []),
             *status.get("deferred", {}),
+            *status.get("factory_verify_blocked", {}),
             *status.get("closed_cleanup_pending", {}),
             status.get("retry"),
         ]
@@ -2368,10 +2547,18 @@ def reconcile_parked(config, root, status, status_path, discovered, only, revisi
         if key in active_claims(status):
             continue
         if key in discovered:
+            repo = key.rsplit("#", 1)[0]
             park = status.get("skipped", {}).get(key)
             updated_revision = (
                 isinstance(park, dict)
-                and park.get("stop_class") in {"factory_failure", "model_failure"}
+                and (
+                    park.get("stop_class") in {"factory_failure", "model_failure"}
+                    or any(
+                        f"agent submit-pr: Missing required configuration: {name}."
+                        in park["reason"]
+                        for name in config.get("repo_submit_config", {}).get(repo, {})
+                    )
+                )
                 and park.get("revision")
                 and park["revision"] != revision
             )
@@ -2393,7 +2580,7 @@ def reconcile_parked(config, root, status, status_path, discovered, only, revisi
                 print(
                     f"RESUME {key}: "
                     + (
-                        f"{park['stop_class']} parked at {park['revision'][:8]}"
+                        f"factory/model blocker parked at {park['revision'][:8]}"
                         if updated_revision
                         else "issue clarification changed the saved input"
                     ),
@@ -3414,6 +3601,13 @@ def completed_workers(batch, reconcile):
         time.sleep(min(1, max(0, reconcile_at - time.monotonic())))
 
 
+def factory_revision(checkout):
+    return checked_command(
+        ["git", "-C", str(checkout), "rev-parse", "HEAD"],
+        "identify deployed pipeline revision",
+    ).strip()
+
+
 def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
     config = read_json(config_path)
     cap = checked_cap(config["cap_usd"])
@@ -3428,10 +3622,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
     pipeline_checkout = Path(config["pipeline_checkout"])
     if not pipeline_checkout.is_absolute():
         raise ValueError("pipeline_checkout must be absolute")
-    revision = checked_command(
-        ["git", "-C", str(pipeline_checkout), "rev-parse", "HEAD"],
-        "identify deployed pipeline revision",
-    ).strip()
+    revision = factory_revision(pipeline_checkout)
     source = Path(__file__).read_text()
     status_path = root / "status.json"
     with supervisor_lock(root, status_path), draining_workers() as workers:
@@ -3564,9 +3755,6 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     return 2
             (root / "STOP").unlink(missing_ok=True)
             write_json(status_path, status)
-        reconcile_factory_clarifications(
-            config, root, status, status_path, only, revision
-        )
         stopping = []
 
         def stop(_number, _frame):
@@ -3575,6 +3763,11 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
 
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGINT, stop)
+        run_verify_canaries(config, root, status, status_path, revision, source)
+        if not stopping and not (root / "STOP").exists():
+            reconcile_factory_clarifications(
+                config, root, status, status_path, only, revision
+            )
         is_standing = (
             bool(
                 config.get("standing", False)
@@ -3593,6 +3786,12 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 status.update(stopped=True, current=None)
                 write_json(status_path, status)
                 return 0
+            if factory_revision(pipeline_checkout) != revision:
+                print(
+                    "FACTORY REVISION changed; restarting at a drained boundary",
+                    flush=True,
+                )
+                return RELOAD_FACTORY_REVISION
             try:
                 waiting = ledger.reconcile_prs(config, only)
                 if stopping or (root / "STOP").exists():
@@ -3744,6 +3943,10 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     ):
                         print(f"SKIP {key} operator hold", flush=True)
                         continue
+                    if factory_verify_block(status, key, revision):
+                        write_json(status_path, status)
+                        continue
+                    resume = key in status.get("resume", []) or key in deferred
                     try:
                         comments = issue_comments(config, key, fresh)
                     except (SafetyStop, OSError, ValueError, KeyError) as e:
@@ -3892,7 +4095,10 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         "setup_commands": config.get("repo_setup_commands", {}).get(
                             issue["repo"], []
                         ),
-                        "environment": config.get("environment", {}),
+                        "submit_config": config.get("repo_submit_config", {}).get(
+                            issue["repo"], {}
+                        ),
+                        "environment": repo_environment(config, issue["repo"]),
                         "model_tier": tier,
                         "tier_reason": tier_reason,
                         "stall_reason": stall.get("reason") if retry_stall else None,
@@ -4126,7 +4332,18 @@ def ledger_stamp_warning(config, now=None):
 
 def queue_status(config, now=None):
     """Name the runner state and the operator's next action, plus a stamp-daemon warning."""
-    return _queue_state(config, now) + ledger_stamp_warning(config, now)
+    path = Path(config["state_dir"]) / "status.json"
+    status = read_json(path) if path.exists() else {}
+    canary = status.get("verify_canary", {})
+    output = _queue_state(config, now) + ledger_stamp_warning(config, now)
+    if canary.get("running"):
+        output += " | VERIFY CANARY running"
+    for repo, result in canary.get("repos", {}).items():
+        if result["broken"]:
+            output += f"\nVERIFY CANARY BROKEN {repo}: {', '.join(result['broken'])}"
+    if blocked := status.get("factory_verify_blocked"):
+        output += f"\nFACTORY BLOCKED: {', '.join(sorted(blocked))}"
+    return output
 
 
 def _queue_state(config, now=None):
@@ -4299,6 +4516,7 @@ def main():
     group.add_argument("--worker", type=Path)
     group.add_argument("--reconcile", type=Path)
     group.add_argument("--review", type=Path)
+    group.add_argument("--canary", type=Path)
     parser.add_argument(
         "--retry",
         action="append",
@@ -4333,6 +4551,8 @@ def main():
         help="acknowledge saved halts after successful reconciliation and resume",
     )
     args = parser.parse_args()
+    if args.canary:
+        return canary_worker(args.canary)
     if args.review:
         return review_worker(args.review)
     if args.stop:
@@ -4407,4 +4627,10 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    result = main()
+    if result is RELOAD_FACTORY_REVISION:
+        os.execv(
+            sys.executable,
+            [arg for arg in sys.orig_argv if arg != "--clear-halt"],
+        )
+    sys.exit(result)
