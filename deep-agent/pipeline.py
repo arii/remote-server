@@ -386,6 +386,10 @@ class Pipeline:
             "old test is evidence of its absence, not proof of other requirements. "
             "If the default branch satisfies the issue, use already_resolved with "
             "those reads; do not rerun a missing check or discard saved changes."
+            "\n\nAdd a test for new code only when it guards money, permissions, "
+            "or dispatch. Do not add tests that merely re-check copy text or "
+            "markup. A PR that mainly adds tests or comments without changing "
+            "behavior fails review."
         )
         if self.review_feedback:
             issue += "\n\nCurrent PR review findings:\n" + json.dumps(
