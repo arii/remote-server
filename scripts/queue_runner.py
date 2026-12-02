@@ -1694,6 +1694,15 @@ def run_verify_canaries(config, root, status, status_path, revision, source):
     write_json(status_path, status)
 
 
+def factory_worktree_failure(reason):
+    return reason.startswith(
+        (
+            "RuntimeError: python3 -m venv --system-site-packages .venv: ",
+            'RuntimeError: {"status": "error", "message": "Failed to push ',
+        )
+    )
+
+
 def factory_verify_block(status, key, revision):
     repo = key.rsplit("#", 1)[0]
     checks = (
@@ -2553,6 +2562,7 @@ def reconcile_parked(config, root, status, status_path, discovered, only, revisi
                 isinstance(park, dict)
                 and (
                     park.get("stop_class") in {"factory_failure", "model_failure"}
+                    or factory_worktree_failure(park["reason"])
                     or any(
                         f"agent submit-pr: Missing required configuration: {name}."
                         in park["reason"]
@@ -3431,6 +3441,7 @@ def record_park(status, key, job, summary, reason):
         if (
             stall_reason(summary)
             or result.get("status") == "RUNNER_ERROR"
+            or factory_worktree_failure(reason)
             or reason.startswith(("FileNotFoundError:", "ModuleNotFoundError:"))
         ):
             stop_class = "factory_failure"

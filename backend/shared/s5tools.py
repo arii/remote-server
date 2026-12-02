@@ -66,6 +66,7 @@ INTEGRATION_COMMANDS = ContextVar("integration_commands", default=(None, ()))
 SETUP_COMMANDS = ContextVar("setup_commands", default=())
 SUBMIT_CONFIG = ContextVar("submit_config", default=None)
 PNPM_FROZEN_INSTALL = ("pnpm", "install", "--frozen-lockfile")
+WORKTREE_VENV_SETUP = ("python3", "-m", "venv", "--system-site-packages", ".venv")
 REMOTE_SERVER_SMOKE = (
     "bash",
     "scripts/check-format-diff.sh",
@@ -542,6 +543,11 @@ def run_repo_command(checkout, command, repo=None):
 
 def run_verification(checkout, argv, repo):
     try:
+        if tuple(argv) == WORKTREE_VENV_SETUP:
+            venv = os.path.join(checkout, ".venv")
+            if os.path.islink(venv):
+                os.unlink(venv)
+            argv = (sys.executable, *argv[1:])
         with verification_env(checkout, repo) as env:
             argv, cwd = check_invocation(checkout, argv, repo)
             proc = subprocess.run(

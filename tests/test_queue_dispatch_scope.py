@@ -3,15 +3,99 @@
 from contextlib import redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from backend.shared import s5tools
+from backend.shared import github_app_push, s5tools
 from backend.shared.queue_audit import IssueHold, QueueAudit
 from scripts import queue_runner
+
+
+class FactoryWorktreeSetup(unittest.TestCase):
+    def test_factory_setup_and_push_parks_resume_only_on_new_revision(self):
+        setup = "owner/one#1"
+        push = "owner/two#2"
+        parks = {
+            setup: "RuntimeError: python3 -m venv --system-site-packages .venv: exit=1",
+            push: 'RuntimeError: {"status": "error", "message": "Failed to push branch"}',
+        }
+        status = {
+            "skipped": {
+                key: {"stop_class": "blocked", "revision": "old", "reason": reason}
+                for key, reason in parks.items()
+            }
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = ({}, root, status, root / "status.json", parks.keys(), None)
+            queue_runner.reconcile_parked(*args, "old")
+            self.assertEqual(status["skipped"].keys(), parks.keys())
+            queue_runner.reconcile_parked(*args, "new")
+        self.assertFalse(status["skipped"])
+        self.assertCountEqual(status["resume"], parks)
+
+    def test_venv_setup_replaces_warm_link_not_shared_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shared = root / "shared"
+            shared.mkdir()
+            (shared / "sentinel").touch()
+            checkout = root / "worktree"
+            checkout.mkdir()
+            venv = checkout / ".venv"
+            venv.symlink_to(shared, target_is_directory=True)
+            with patch.object(s5tools.subprocess, "run") as run:
+                run.return_value = subprocess.CompletedProcess([], 0, "", "")
+                self.assertEqual(
+                    s5tools.run_verification(
+                        checkout, s5tools.WORKTREE_VENV_SETUP, "arii/boomtick"
+                    ),
+                    "exit=0\n",
+                )
+            self.assertFalse(venv.exists())
+            self.assertFalse(venv.is_symlink())
+            self.assertTrue((shared / "sentinel").is_file())
+
+
+class GitHubAppPush(unittest.TestCase):
+    def test_accepts_opaque_token_format_and_rejects_protocol_newlines(self):
+        installation = {
+            "id": 1,
+            "permissions": {"contents": "write", "workflows": "write"},
+        }
+        with (
+            patch.object(github_app_push, "app_jwt"),
+            patch.object(
+                github_app_push,
+                "github_api",
+                side_effect=[
+                    installation,
+                    {"token": "opaque.test-token"},
+                    installation,
+                    {"token": "opaque\nprotocol-injection"},
+                ],
+            ),
+        ):
+            self.assertEqual(
+                github_app_push.installation_token("owner/repo"), "opaque.test-token"
+            )
+            with self.assertRaisesRegex(RuntimeError, "no usable"):
+                github_app_push.installation_token("owner/repo")
+
+    def test_does_not_inherit_trace_environment(self):
+        with patch.dict(os.environ, {"GIT_CURL_VERBOSE": "1", "GIT_TRACE_CURL": "1"}):
+            with patch.object(
+                github_app_push.subprocess,
+                "check_output",
+                return_value="git@github.com:owner/repo.git\n",
+            ):
+                env = github_app_push.push_environment("/checkout", "owner/repo")
+        self.assertNotIn("GIT_CURL_VERBOSE", env)
+        self.assertNotIn("GIT_TRACE_CURL", env)
 
 
 class CoderScope(unittest.TestCase):

@@ -46,15 +46,13 @@ def push_environment(worktree, repo):
     env = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith("GIT_CONFIG_")
+        if not key.startswith(("GIT_CONFIG_", "GIT_TRACE"))
+        and key != "GIT_CURL_VERBOSE"
     }
     env.update(
         GIT_CONFIG_COUNT=str(len(config)),
         GIT_TERMINAL_PROMPT="0",
         GIT_ASKPASS="/bin/false",
-        GIT_TRACE="0",
-        GIT_TRACE_CURL="0",
-        GIT_CURL_VERBOSE="0",
     )
     for index, (key, value) in enumerate(config):
         env[f"GIT_CONFIG_KEY_{index}"] = key
@@ -130,7 +128,7 @@ def installation_token(repo):
         {"repositories": [repo.split("/", 1)[1]], "permissions": permissions},
     )
     token = response.get("token")
-    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_]+", token):
+    if not isinstance(token, str) or not re.fullmatch(r"[!-~]+", token):
         raise RuntimeError(
             f"GitHub returned no usable App installation token for {repo}"
         )
