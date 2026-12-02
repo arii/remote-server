@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -376,7 +377,9 @@ class Pipeline:
             )
         if self.default_branch_ci:
             issue += (
-                "\n\nGitHub evidence captured at dispatch: effective ruleset checks "
+                "\n\n"
+                + done_review.POST_MERGE_CI_POLICY
+                + "\n\nGitHub evidence captured at dispatch: effective ruleset checks "
                 "and their latest observed default-branch results. These are evidence "
                 "about the default branch, not proof that this worktree passed CI:\n"
                 + json.dumps(self.default_branch_ci, ensure_ascii=False)
@@ -664,6 +667,7 @@ class Pipeline:
             patch,
             audit.coder_models | self.prior_coder_models,
             audit,
+            saved_pr_ci=self.saved_pr_ci,
         )
         print(done_review.log_line(key, verdict), flush=True)
         return not verdict["unmet"], json.dumps(verdict)
@@ -720,6 +724,23 @@ class Pipeline:
             or not question.endswith("?")
         ):
             return "Provide one concrete question about what is missing or ambiguous."
+        if self.default_branch_ci:
+            branch = self.default_branch_ci.get("branch")
+            branch_pattern = r"default[ -]branch"
+            if branch:
+                branch_pattern += "|" + re.escape(branch)
+            if (
+                re.search(rf"\b(?:{branch_pattern})\b", question, re.IGNORECASE)
+                and re.search(
+                    r"\b(?:CI|actions|workflows?|checks?|integration|runs?|jobs?|E2E)\b",
+                    question,
+                    re.IGNORECASE,
+                )
+                and re.search(
+                    r"\b(?:after|post[ -]?merge|once)\b", question, re.IGNORECASE
+                )
+            ):
+                return done_review.POST_MERGE_CI_POLICY
         evidence = []
         if audit.log.exists():
             with audit.log.open() as handle:

@@ -15,6 +15,13 @@ INLINE_DIFF_CHARS = 12_000
 PATCH_READ_CHARS = 8_000
 MAX_PATCH_READS = 4
 TEST_ASSERTION_PRESERVATION = "Existing test assertion coverage"
+POST_MERGE_CI_POLICY = (
+    "If acceptance explicitly requires the default-branch suite to pass after the "
+    "change lands, the queue owns that verification after merge. Before merge, "
+    "evaluate the required checks on the current PR head; a successful older "
+    "default-branch run is not evidence for this change. Do not ask for or require "
+    "post-merge evidence before merge. This does not waive any other requirement."
+)
 READ_PATCH = {
     "name": "read_patch",
     "description": "Read the next excerpt of the exact saved diff, starting at a character offset.",
@@ -86,6 +93,8 @@ def verdict_schema_errors(verdict):
     if not isinstance(unmet := verdict["unmet"], list):
         return [f"unmet must be an array; got {type(unmet).__name__}."]
     errors = []
+    if type(verdict.get("post_merge_default_branch_ci")) is not bool:
+        errors.append("post_merge_default_branch_ci must be a boolean.")
     for index, item in enumerate(unmet):
         path = f"unmet[{index}]"
         if not isinstance(item, dict):
@@ -218,7 +227,7 @@ def review_reply(model, messages, patch, audit, key):
             remaining = max(0, remaining - 1)
 
 
-def review(key, body, comments, patch, models, audit):
+def review(key, body, comments, patch, models, audit, *, saved_pr_ci=None):
     from openai import APIStatusError
 
     decision = {
@@ -241,6 +250,12 @@ def review(key, body, comments, patch, models, audit):
                 "The inline diff can be capped. Use the file offsets and read_patch to inspect "
                 "omitted changes relevant to the done-when list before giving a verdict. "
                 "Check explicit scope exclusions independently of the done-when list. "
+                + POST_MERGE_CI_POLICY
+                + " Set post_merge_default_branch_ci to true only if the issue acceptance "
+                "criteria explicitly require successful default-branch CI after this "
+                "change lands; otherwise set it to false. For a pre-submission patch, "
+                "use local verification and the proposed workflow until GitHub runs CI "
+                "on that exact PR head. "
                 "A change in a target file is still out of scope if it changes behavior "
                 "the issue says to preserve or introduces unrelated behavior or a silent fallback. "
                 "List each explicit preserve or must-not-change requirement separately. "
@@ -262,7 +277,8 @@ def review(key, body, comments, patch, models, audit):
                 "Reject changes that add or broaden type-check baseline exemptions "
                 "to hide errors instead of fixing their causes. Baseline removals "
                 "must correspond to type errors actually fixed by the patch. "
-                'Return only JSON with "unmet" (empty for pass, otherwise entries with '
+                'Return only JSON with "post_merge_default_branch_ci", "unmet" '
+                "(empty for pass, otherwise entries with "
                 '"item", "file", and "line") and "preservation_checks" (one entry with '
                 '"requirement", "finding", and "evidence" per preservation requirement). '
                 "Cite patch file and line references in "
@@ -275,6 +291,7 @@ def review(key, body, comments, patch, models, audit):
                     {
                         "issue": body,
                         "comments": comments,
+                        "saved_pr_ci": saved_pr_ci,
                         "diff": patch[:INLINE_DIFF_CHARS],
                         "next_offset": INLINE_DIFF_CHARS
                         if len(patch) > INLINE_DIFF_CHARS

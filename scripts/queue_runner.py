@@ -539,6 +539,7 @@ class QueueLedger:
     def reconcile_prs(self, config, only):
         from backend.shared.done_review import verdict_schema_errors
 
+        self.reconcile_post_merge_ci(config, only)
         waiting = False
         for key, entry in list(self.status.get("ledger_open_prs", {}).items()):
             if (Path(config["state_dir"]) / "STOP").exists():
@@ -633,6 +634,20 @@ class QueueLedger:
                     for label in pr_head(config, repo, url)["labels"]
                 ):
                     continue
+                if review["verdict"]["post_merge_default_branch_ci"]:
+                    target = review.get("post_merge_ci") or {}
+                    if target.get("branch") != view["baseRefName"] or not target.get(
+                        "required_contexts"
+                    ):
+                        entry.pop("review")
+                        entry["review_retry_at"] = review_retry_at(None)
+                        write_json(self.status_path, self.status)
+                        print(
+                            f"REVIEW {key}: cannot verify required default-branch contexts for post-merge CI",
+                            flush=True,
+                        )
+                        waiting = True
+                        continue
                 checked_command(
                     self.gh
                     + [
@@ -654,17 +669,109 @@ class QueueLedger:
                         f"GitHub did not confirm the squash merge of {url}"
                     )
             if view.get("state") == "MERGED":
+                sha = (view.get("mergeCommit") or {}).get("oid")
+                review = entry.get("review") or {}
+                planned = review.get("post_merge_ci")
+                if planned and review.get("head") == view["headRefOid"]:
+                    if not re.fullmatch(r"[a-f0-9]{40}", sha or ""):
+                        raise SafetyStop(f"missing merge commit for {url}")
+                    records = self.status.setdefault("post_merge_ci", {})
+                    if records.get(key, {}).get("merge_commit") != sha:
+                        records[key] = {
+                            **planned,
+                            "merge_commit": sha,
+                            "pr": url,
+                            "issue": entry["issue"],
+                        }
+                        write_json(self.status_path, self.status)
                 if worktree:
                     remove_merged_worktree(config["repo_paths"][repo], worktree, view)
-                sha = str((view.get("mergeCommit") or {}).get("oid") or "")[:7]
                 self.post(
-                    f"merged {sha or 'unknown'} {entry['pr']}", "Done", entry["issue"]
+                    f"merged {sha[:7] if sha else 'unknown'} {url}"
+                    + ("; post-merge default-branch CI pending" if planned else ""),
+                    "Later" if planned else "Done",
+                    entry["issue"],
                 )
-                print(f"MERGED {key} {sha} {url}", flush=True)
+                print(f"MERGED {key} {(sha or '')[:7]} {url}", flush=True)
             if view.get("state") in ("MERGED", "CLOSED"):
                 self.status["ledger_open_prs"].pop(key)
                 write_json(self.status_path, self.status)
         return waiting
+
+    def reconcile_post_merge_ci(self, config, only):
+        for key, record in self.status.get("post_merge_ci", {}).items():
+            if (Path(config["state_dir"]) / "STOP").exists():
+                return
+            if record.get("outcome") or key in self.status.get("ledger_open_prs", {}):
+                continue
+            if only is not None and key not in only:
+                continue
+            repo, number = key.rsplit("#", 1)
+            try:
+                results = first_merge_checks(self.gh, repo, record)
+            except (SafetyStop, ValueError, KeyError, TypeError) as error:
+                detail = ci_fetch_error(error)
+                if record.get("fetch_error") != detail:
+                    record["fetch_error"] = detail
+                    write_json(self.status_path, self.status)
+                    print(f"POST-MERGE CI {key}: fetch failed: {detail}", flush=True)
+                continue
+            if (
+                record.pop("fetch_error", None) is not None
+                or record.get("results") != results
+            ):
+                record["results"] = results
+                write_json(self.status_path, self.status)
+            failed = [
+                row
+                for row in results
+                if row["status"] == "COMPLETED"
+                and row["conclusion"] not in (None, "SUCCESS")
+            ]
+            if not failed and not all(
+                row["conclusion"] == "SUCCESS" for row in results
+            ):
+                continue
+            if failed:
+                body = "\n".join(
+                    [
+                        f"Post-merge default-branch CI did not pass on `{record['branch']}` "
+                        f"at [`{record['merge_commit'][:7]}`](https://github.com/{repo}/commit/{record['merge_commit']}) "
+                        f"after {record['pr']}. First observed run of each failing required context:",
+                        "",
+                        *(
+                            f"- {row['context']}: {row['conclusion']}"
+                            + (f" ([check]({row['url']}))" if row["url"] else "")
+                            for row in failed
+                        ),
+                    ]
+                )
+                if not any(
+                    row["body"] == body
+                    for row in issue_comment_rows(config, repo, number)
+                ):
+                    checked_command(
+                        self.gh + ["issue", "comment", record["issue"], "--body", body],
+                        f"post failed post-merge checks for {key}",
+                    )
+                if issue_view(config, key)["state"] == "CLOSED":
+                    checked_command(
+                        self.gh + ["issue", "reopen", record["issue"]],
+                        f"reopen {key} after post-merge CI failure",
+                    )
+                if issue_view(config, key)["state"] != "OPEN":
+                    raise SafetyStop(f"GitHub did not confirm reopening {key}")
+                outcome, ledger_state = "failed; issue open", "Later"
+            else:
+                outcome, ledger_state = "passed", "Done"
+            record["outcome"] = outcome
+            write_json(self.status_path, self.status)
+            self.post(
+                f"post-merge CI {outcome}: {record['pr']}",
+                ledger_state,
+                record["issue"],
+            )
+            print(f"POST-MERGE CI {key}: {outcome}", flush=True)
 
     def claim(self, key):
         link = self.url(key)
@@ -1367,6 +1474,7 @@ def review_worker(directory):
                 patch,
                 prior_coder_models(directory),
                 audit,
+                saved_pr_ci=request.get("saved_pr_ci"),
             )
         except done_review.ReviewUnavailable as error:
             unavailable = error
@@ -1407,6 +1515,9 @@ def review_worker(directory):
             "head": head,
             "base": base,
             "verdict": verdict,
+            "post_merge_ci": request.get("post_merge_ci")
+            if verdict["post_merge_default_branch_ci"] and not verdict["unmet"]
+            else None,
             "line": done_review.log_line(request["key"], verdict),
         },
     )
@@ -1418,6 +1529,18 @@ def review_pr(config, key, entry, view):
     name = repo.replace("/", "_") + "-" + number
     directory = Path(config["state_dir"]) / name
     issue = issue_view(config, key, "title,body,comments")
+    branch_ci = default_branch_ci(config.get("gh_command", ["gh"]), repo, history=False)
+    head_evidence = saved_pr_ci(config, repo, entry["pr"], branch_ci, view=view)
+    results = head_evidence.get("required_contexts") or []
+    observations = (row.get("latest_observed") or {} for row in results)
+    passing = results and all(
+        result.get("status") == "SUCCESS"
+        or (
+            result.get("status") == "COMPLETED"
+            and result.get("conclusion") == "SUCCESS"
+        )
+        for result in observations
+    )
     write_json(
         directory / "review-request.json",
         {
@@ -1430,6 +1553,13 @@ def review_pr(config, key, entry, view):
             "base": view["baseRefOid"],
             "body": issue["title"] + "\n\n" + (issue.get("body") or ""),
             "comments": issue_comments(config, key, issue),
+            "saved_pr_ci": head_evidence,
+            "post_merge_ci": {
+                "branch": branch_ci.get("branch"),
+                "required_contexts": branch_ci.get("required_contexts"),
+            }
+            if passing
+            else None,
         },
     )
     output = directory / "review-result.json"
@@ -1886,23 +2016,24 @@ def collect_check_observations(observations, head, checks, branch=None):
                 observations[(context, None)].append(observation)
 
 
-def default_branch_ci(gh, repo):
-    from urllib.parse import quote
-
+def ci_fetch_error(error):
     from backend.shared.queue_audit import QueueAudit
+
+    return QueueAudit.redact(ANSI_ESCAPE.sub("", str(error)))[:350]
+
+
+def default_branch_ci(gh, repo, *, history=True):
+    from urllib.parse import quote
 
     def query(args, operation):
         return json.loads(checked_command(gh + ["api", *args], operation))
-
-    def error_detail(error):
-        return QueueAudit.redact(ANSI_ESCAPE.sub("", str(error)))[:350]
 
     try:
         branch = query([f"repos/{repo}"], "fetch default branch")["default_branch"]
         if not isinstance(branch, str) or not branch:
             raise ValueError("GitHub returned no default branch")
     except (SafetyStop, ValueError, KeyError, TypeError) as error:
-        return {"fetch_error": error_detail(error)}
+        return {"fetch_error": ci_fetch_error(error)}
 
     evidence = {"branch": branch}
     try:
@@ -1923,10 +2054,10 @@ def default_branch_ci(gh, repo):
             for check in rule["parameters"]["required_status_checks"]
         ]
     except (SafetyStop, ValueError, KeyError, TypeError) as error:
-        return {**evidence, "fetch_error": error_detail(error)}
+        return {**evidence, "fetch_error": ci_fetch_error(error)}
 
     evidence["required_contexts"] = required
-    if not required:
+    if not required or not history:
         return evidence
     owner, name = repo.split("/", 1)
     try:
@@ -1972,16 +2103,14 @@ def default_branch_ci(gh, repo):
                     "No matching result found in the fetched default-branch history."
                 )
     except (SafetyStop, ValueError, KeyError, TypeError) as error:
-        evidence["history_fetch_error"] = error_detail(error)
+        evidence["history_fetch_error"] = ci_fetch_error(error)
     return evidence
 
 
-def saved_pr_ci(config, repo, url, branch_ci):
-    from backend.shared.queue_audit import QueueAudit
-
+def saved_pr_ci(config, repo, url, branch_ci, *, view=None):
     evidence = {"url": url}
     try:
-        view = pr_head(config, repo, url)
+        view = view or pr_head(config, repo, url)
         if view["state"] != "OPEN":
             raise ValueError(f"Saved PR is {view['state']}, not open")
         head = evidence["head"] = view["headRefOid"]
@@ -2043,10 +2172,162 @@ def saved_pr_ci(config, repo, url, branch_ci):
             results.append(result)
         evidence["required_contexts"] = results
     except (SafetyStop, ValueError, KeyError, TypeError) as error:
-        evidence["fetch_error"] = QueueAudit.redact(ANSI_ESCAPE.sub("", str(error)))[
-            :350
-        ]
+        evidence["fetch_error"] = ci_fetch_error(error)
     return evidence
+
+
+MERGE_CHECK_SUITES = """
+query($owner:String!,$repo:String!,$head:GitObjectID!,$cursor:String) {
+  repository(owner:$owner,name:$repo) {
+    object(oid:$head) {
+      ... on Commit {
+        oid
+        checkSuites(first:30,after:$cursor) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            id createdAt branch { name } app { databaseId }
+            workflowRun { workflow { name } }
+            checkRuns(first:100,filterBy:{checkType:ALL}) {
+              pageInfo { hasNextPage endCursor }
+              nodes { databaseId name status conclusion detailsUrl }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+MERGE_SUITE_CHECKS = """
+query($suite:ID!,$cursor:String) {
+  node(id:$suite) {
+    ... on CheckSuite {
+      checkRuns(first:100,after:$cursor,filterBy:{checkType:ALL}) {
+        pageInfo { hasNextPage endCursor }
+        nodes { databaseId name status conclusion detailsUrl }
+      }
+    }
+  }
+}
+"""
+
+
+def graphql_pages(gh, query, fields, connection, *, cursor=None):
+    args = gh + ["api", "graphql", "-f", f"query={query}"]
+    for key, value in fields.items():
+        args.extend(["-f", f"{key}={value}"])
+    seen = set()
+    while True:
+        if cursor in seen:
+            raise ValueError("repeated GitHub pagination cursor")
+        seen.add(cursor)
+        page = connection(
+            json.loads(
+                checked_command(
+                    args + (["-f", f"cursor={cursor}"] if cursor else []),
+                    "fetch first default-branch checks",
+                )
+            )["data"]
+        )
+        yield from page["nodes"]
+        if not page["pageInfo"]["hasNextPage"]:
+            return
+        cursor = page["pageInfo"]["endCursor"]
+        if not cursor:
+            raise ValueError("GitHub omitted the next check-results cursor")
+
+
+def first_merge_checks(gh, repo, record):
+    owner, name = repo.split("/", 1)
+    head = record["merge_commit"]
+    required = record["required_contexts"]
+    if not required:
+        raise ValueError("no required contexts recorded for post-merge CI")
+    observed = collections.defaultdict(list)
+
+    def suites(data):
+        commit = data["repository"]["object"]
+        if commit["oid"] != head:
+            raise ValueError("GitHub returned check suites for a different commit")
+        return commit["checkSuites"]
+
+    for suite in graphql_pages(
+        gh, MERGE_CHECK_SUITES, {"owner": owner, "repo": name, "head": head}, suites
+    ):
+        if (suite.get("branch") or {}).get("name") != record["branch"]:
+            continue
+        workflow = ((suite.get("workflowRun") or {}).get("workflow") or {}).get("name")
+        app = (suite.get("app") or {}).get("databaseId")
+        runs = suite["checkRuns"]
+        checks = runs["nodes"]
+        if runs["pageInfo"]["hasNextPage"]:
+            cursor = runs["pageInfo"]["endCursor"]
+            if not cursor:
+                raise ValueError("GitHub omitted the next suite-check cursor")
+            checks.extend(
+                graphql_pages(
+                    gh,
+                    MERGE_SUITE_CHECKS,
+                    {"suite": suite["id"]},
+                    lambda data: data["node"]["checkRuns"],
+                    cursor=cursor,
+                )
+            )
+        for check in checks:
+            row = {
+                "status": check["status"],
+                "conclusion": check["conclusion"],
+                "url": check["detailsUrl"],
+            }
+            order = (suite["createdAt"], check["databaseId"])
+            names = [check["name"]]
+            if workflow:
+                names.append(f"{workflow} / {check['name']}")
+            for context in names:
+                for integration in {app, None}:
+                    observed[(context, integration)].append((order, row))
+
+    if any(row["integration_id"] is None for row in required):
+        statuses = json.loads(
+            checked_command(
+                gh
+                + [
+                    "api",
+                    "--paginate",
+                    "--slurp",
+                    f"repos/{repo}/commits/{head}/statuses?per_page=100",
+                ],
+                "fetch legacy statuses on the merge commit",
+            )
+        )
+        for page in statuses:
+            for status in page:
+                state = status["state"].upper()
+                if state == "PENDING":
+                    continue
+                observed[(status["context"], None)].append(
+                    (
+                        (status["created_at"], status["id"]),
+                        {
+                            "status": "COMPLETED",
+                            "conclusion": state,
+                            "url": status["target_url"],
+                        },
+                    )
+                )
+
+    return [
+        {
+            "context": row["context"],
+            **min(
+                observed[(row["context"], row["integration_id"])],
+                key=lambda observation: observation[0],
+                default=(None, {"status": "PENDING", "conclusion": None, "url": None}),
+            )[1],
+        }
+        for row in required
+    ]
 
 
 def pr_head(config, repo, url):
@@ -2065,7 +2346,7 @@ def pr_head(config, repo, url):
                     repo,
                     "--json",
                     "url,state,headRefOid,isCrossRepository,statusCheckRollup,"
-                    "headRefName,isDraft,mergeStateStatus,mergeCommit,body,baseRefOid,labels",
+                    "headRefName,isDraft,mergeStateStatus,mergeCommit,body,baseRefOid,baseRefName,labels",
                 ],
                 text=True,
                 timeout=30,
