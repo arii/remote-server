@@ -60,10 +60,14 @@ class ClarificationLabelError(SafetyStop):
     pass
 
 
+INFEASIBLE_HEADING = "Blocked on a prerequisite outside the coder's reach:"
+CLARIFICATION_HEADING = "Clarification needed before work can continue:"
+
+
 def clarification_lines(result):
     if report := result.get("infeasible"):
         return [
-            "Blocked on a prerequisite outside the coder's reach:",
+            INFEASIBLE_HEADING,
             "",
             report["blocker"],
             "",
@@ -72,7 +76,7 @@ def clarification_lines(result):
     report = result["needs_clarification"]
     evidence = "; ".join(report["evidence"]) or "no repository reads recorded."
     return [
-        "Clarification needed before work can continue:",
+        CLARIFICATION_HEADING,
         "",
         report["question"],
         "",
@@ -354,7 +358,7 @@ def open_ledger_issues(repo, gh=("gh",), timeout=30):
                 "api",
                 "--paginate",
                 "--slurp",
-                f"repos/{repo}/issues?state=open&labels=ledger-intake&per_page=100",
+                f"repos/{repo}/issues?state=open&per_page=100",
             ],
             text=True,
             timeout=timeout,
@@ -365,7 +369,13 @@ def open_ledger_issues(repo, gh=("gh",), timeout=30):
         for page in pages
     ):
         raise ValueError("GitHub issue listing did not return issue pages")
-    return [row for page in pages for row in page if "pull_request" not in row]
+    return [
+        row
+        for page in pages
+        for row in page
+        if "pull_request" not in row
+        and any(label.get("name") == "ledger-intake" for label in row.get("labels", []))
+    ]
 
 
 def eligible_ledger_issue(config, repo, number, labels):
@@ -675,6 +685,12 @@ class QueueLedger:
                         raise SafetyStop(f"missing issue worktree for {url}")
                     if view["isDraft"]:
                         raise SafetyStop(f"factory PR is still a draft: {url}")
+                    if (
+                        entry.get("upstream_ci_refresh", {}).get("previous_head")
+                        == view["headRefOid"]
+                    ):
+                        waiting = True
+                        continue
                     findings = comment_review(config, key, view)
                     if findings:
                         if entry.get("review") != findings:
@@ -682,11 +698,21 @@ class QueueLedger:
                     ci = head_ci(view)
                     if ci == "failed":
                         head = view["headRefOid"]
+                        if refresh_failed_ci_from_default(config, key, entry, view):
+                            entry.pop("ci_repair", None)
+                            entry.pop("failed_head", None)
+                            if key not in self.status["completed"]:
+                                self.status["completed"].append(key)
+                            write_json(self.status_path, self.status)
+                            waiting = True
+                            continue
                         if entry.get("ci_repair", {}).get("head") != head:
                             entry["ci_repair"] = {
                                 "head": head,
                                 "checks": failed_ci_feedback(self.gh, repo, view),
                             }
+                            if entry.get("upstream_ci_refresh", {}).get("head") == head:
+                                entry["ci_repair"]["upstream_refresh_head"] = head
                             write_json(self.status_path, self.status)
                         if entry.get("failed_head") != head:
                             entry["failed_head"] = head
@@ -2081,7 +2107,23 @@ def issue_comments(config, key, issue):
     if not issue.get("comments"):
         return []
     repo, number = key.rsplit("#", 1)
-    return [comment["body"] for comment in issue_comment_rows(config, repo, number)]
+    return [
+        comment["body"]
+        for comment in issue_comment_rows(config, repo, number)
+        if not factory_clarification_comment(config, comment["body"])
+    ]
+
+
+def factory_clarification_comment(config, body):
+    if not (base := config.get("session_base_url")):
+        return None
+    marker = re.escape(f"[Session]({base.rstrip('/')}/api/agents/runs/")
+    return re.fullmatch(
+        rf"({re.escape(INFEASIBLE_HEADING)}|{re.escape(CLARIFICATION_HEADING)})"
+        rf"\n\n(.+)\n\nEvidence(?: from this attempt)?: .*\n\n{marker}[\w-]+\)",
+        body,
+        re.S,
+    )
 
 
 def issue_comment_rows(config, repo, number):
@@ -2342,68 +2384,99 @@ def factory_clarification(directory, summary):
         re.I | re.S,
     ):
         return True
-    log = directory / f"audit-{summary['attempt_id']}.jsonl"
+    return factory_tool_blocker(
+        directory / f"audit-{summary['attempt_id']}.jsonl", reason
+    )
+
+
+def factory_tool_blocker(log, *reasons):
     if not log.is_file():
         return False
     with log.open() as handle:
         for line in handle:
             row = json.loads(line)
-            if row["type"] != "tool":
-                continue
-            output = str(row.get("result", ""))
-            command = (row.get("args") or {}).get("command")
-            if (
-                row.get("status") == "not_found"
-                and row.get("path")
-                and row["path"] in reason
-                and re.search(
-                    r"\b(absent|missing|generat\w*|does not exist)\b", reason, re.I
-                )
-            ):
-                return True
-            if (
-                row.get("status") == "rejected"
-                and re.search(
-                    r"\b(scope|explicitly named|target paths?|target files?)\b",
-                    reason,
-                    re.I,
-                )
-                and output.startswith(
-                    (
-                        "REJECTED: write outside brief scope:",
-                        "REJECTED: unit or mock test must be named explicitly",
-                        "REJECTED: protected or untracked path not named in issue:",
-                    )
-                )
-            ):
-                return True
-            if row.get("name") == "run_check" and (
-                row.get("status") == "rejected"
-                and re.search(
-                    r"\b(command|verify|verification|allowlist)\b", reason, re.I
-                )
-                or row.get("status") in {"check_failed", "error"}
-                and (
-                    "FileNotFoundError" in output
-                    or "No such file or directory" in output
-                    or "ModuleNotFoundError:" in output
-                    or "npx canceled due to missing packages" in output
-                )
-                and (
-                    (command and command in reason)
-                    or re.search(
-                        r"\b(file|absent|missing|generat\w*|command|check|dependenc\w*|setup|environment)\b",
-                        reason,
-                        re.I,
-                    )
-                )
-                or row.get("status") in {"blocked", "replayed"}
-                and re.search(
-                    r"\b(re-run\w*|refus\w*|cach\w*|repeat\w*)\b", reason, re.I
-                )
+            if row["type"] == "tool" and all(
+                matches_factory_tool_blocker(row, reason) for reason in reasons
             ):
                 return True
     return False
+
+
+def matches_factory_tool_blocker(row, reason):
+    output = str(row.get("result", ""))
+    command = (row.get("args") or {}).get("command")
+    return (
+        (
+            row.get("status") == "not_found"
+            and row.get("path")
+            and row["path"] in reason
+            and re.search(
+                r"\b(absent|missing|generat\w*|does not exist)\b", reason, re.I
+            )
+        )
+        or (
+            row.get("status") == "rejected"
+            and re.search(
+                r"\b(scope|explicitly named|target paths?|target files?|restor\w*)\b",
+                reason,
+                re.I,
+            )
+            and output.startswith(
+                (
+                    "REJECTED: write outside brief scope:",
+                    "REJECTED: unit or mock test must be named explicitly",
+                    "REJECTED: protected or untracked path not named in issue:",
+                )
+            )
+        )
+        or row.get("name") == "run_check"
+        and (
+            row.get("status") == "rejected"
+            and re.search(r"\b(command|verify|verification|allowlist)\b", reason, re.I)
+            or row.get("status") in {"check_failed", "error"}
+            and (
+                "FileNotFoundError" in output
+                or "No such file or directory" in output
+                or "ModuleNotFoundError:" in output
+                or "npx canceled due to missing packages" in output
+            )
+            and (
+                (command and command in reason)
+                or re.search(
+                    r"\b(file|absent|missing|generat\w*|command|check|dependenc\w*|setup|environment)\b",
+                    reason,
+                    re.I,
+                )
+            )
+            or row.get("status") in {"blocked", "replayed"}
+            and re.search(r"\b(re-run\w*|refus\w*|cach\w*|repeat\w*)\b", reason, re.I)
+        )
+    )
+
+
+def inherited_factory_blocker(config, directory, job, summary):
+    result = summary.get("result") or {}
+    reason = (result.get("infeasible") or {}).get("blocker")
+    if (
+        not reason
+        or summary.get("halt_queue") is not False
+        or not summary.get("reconciliation", {}).get("reconciled")
+    ):
+        return False
+    earlier_reasons = [
+        marker[2]
+        for body in job["issue"].get("comments", [])
+        if (marker := factory_clarification_comment(config, body))
+        and marker[1] == INFEASIBLE_HEADING
+    ]
+    if not earlier_reasons:
+        return False
+    return any(
+        factory_tool_blocker(log, reason, earlier)
+        for log in directory.glob("audit-*.jsonl")
+        if log.name != f"audit-{summary['attempt_id']}.jsonl"
+        for earlier in earlier_reasons
+    )
 
 
 def factory_label_provenance(config, repo, number, summary):
@@ -2492,6 +2565,7 @@ def reconcile_factory_clarifications(config, root, status, status_path, only, re
             saved.get(key) == at
             or summary.get("factory_clarification_revision") == at
             or factory_clarification(directory, summary)
+            or inherited_factory_blocker(config, directory, job, summary)
         ):
             continue
         saved[key] = at
@@ -2592,6 +2666,28 @@ def invalid_saved_coder_completion(root, key, park):
     )
 
 
+def saved_repeat_guard_failure(root, key, park):
+    prefix = "RuntimeError: exact repeated tool call: "
+    reason = park["reason"]
+    if not reason.startswith(prefix):
+        return False
+    directory = root / key.replace("/", "_").replace("#", "-")
+    try:
+        summary = read_json(directory / "summary.json")
+        job = read_json(directory / "job.json")
+    except FileNotFoundError:
+        return False
+    result = summary.get("result", {})
+    return (
+        bool(job.get("attempt_id"))
+        and summary.get("attempt_id") == job["attempt_id"]
+        and summary.get("halt_queue") is False
+        and summary.get("reconciliation", {}).get("reconciled") is True
+        and result.get("status") == "BLOCKED"
+        and result.get("detail") == reason
+    )
+
+
 def reconcile_parked(config, root, status, status_path, discovered, only, revision):
     parked = dict.fromkeys(
         [
@@ -2611,6 +2707,11 @@ def reconcile_parked(config, root, status, status_path, discovered, only, revisi
         if key in discovered:
             repo = key.rsplit("#", 1)[0]
             park = status.get("skipped", {}).get(key)
+            repeat_recovery = (
+                isinstance(park, dict)
+                and park.get("revision") != revision
+                and saved_repeat_guard_failure(root, key, park)
+            )
             updated_revision = (
                 isinstance(park, dict)
                 and park.get("revision")
@@ -2630,7 +2731,7 @@ def reconcile_parked(config, root, status, status_path, discovered, only, revisi
                 )
             )
             with issue_safety(status, status_path, key, park=False):
-                if not updated_revision:
+                if not (updated_revision or repeat_recovery):
                     try:
                         if not clarified_park(config, root, key, park):
                             continue
@@ -2639,7 +2740,7 @@ def reconcile_parked(config, root, status, status_path, discovered, only, revisi
                             f"cannot verify clarification for {key}: {error}"
                         ) from error
                 status["skipped"].pop(key)
-                if updated_revision:
+                if updated_revision or repeat_recovery:
                     status.get("stall_retries", {}).pop(key, None)
                 if key not in status.setdefault("resume", []):
                     status["resume"].append(key)
@@ -2647,7 +2748,9 @@ def reconcile_parked(config, root, status, status_path, discovered, only, revisi
                 print(
                     f"RESUME {key}: "
                     + (
-                        f"factory/model blocker parked at {park['revision'][:8]}"
+                        "saved repeat-guard failure"
+                        if repeat_recovery
+                        else f"factory/model blocker parked at {park['revision'][:8]}"
                         if updated_revision
                         else "issue clarification changed the saved input"
                     ),
@@ -3242,6 +3345,156 @@ def failed_ci_checks(pr):
         )
         or check.get("state") in ("FAILURE", "ERROR")
     ]
+
+
+def upstream_workflow_fixes(gh, repo, pr, git, merge_base):
+    def query(endpoint):
+        return json.loads(checked_command(gh + ["api", endpoint], endpoint))
+
+    base, head = pr["baseRefOid"], pr["headRefOid"]
+    branch = pr["baseRefName"]
+    fixes = set()
+    if query(f"repos/{repo}")["default_branch"] != branch:
+        return fixes
+    for check in failed_ci_checks(pr):
+        link = re.fullmatch(
+            rf"https://github\.com/{re.escape(repo)}/actions/runs/(\d+)/job/(\d+)",
+            str(check.get("detailsUrl")),
+        )
+        if not link or not check.get("name"):
+            return set()
+        run = query(f"repos/{repo}/actions/runs/{link[1]}")
+        workflow = run.get("path", "").partition("@")[0]
+        if (
+            run.get("head_sha") != head
+            or not re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", workflow)
+            or not isinstance(run.get("workflow_id"), int)
+        ):
+            return set()
+
+        def changed(tip):
+            return checked_command(
+                git + ["diff", "--name-only", merge_base, tip, "--", workflow],
+                f"compare {workflow} with PR merge base",
+            )
+
+        if changed(head) or not changed(base):
+            return set()
+        runs = query(
+            f"repos/{repo}/actions/workflows/{run['workflow_id']}/runs"
+            f"?head_sha={base}&status=completed&per_page=100"
+        )["workflow_runs"]
+        passed = False
+        for candidate in runs:
+            if candidate["head_sha"] != base or candidate["head_branch"] != branch:
+                continue
+            jobs = query(
+                f"repos/{repo}/actions/runs/{candidate['id']}/jobs?per_page=100"
+            )["jobs"]
+            if any(
+                job["name"] == check["name"] and job["conclusion"] == "success"
+                for job in jobs
+            ):
+                passed = True
+                break
+        if not passed:
+            return set()
+        fixes.add(workflow)
+    return fixes
+
+
+def refresh_failed_ci_from_default(config, key, entry, pr):
+    from backend.merge_gated import merge_hold_labels
+    from backend.shared import github_app_push
+
+    repo, number = key.rsplit("#", 1)
+    base, head = pr["baseRefOid"], pr["headRefOid"]
+    if (
+        base == head
+        or merge_hold_labels(pr["labels"])
+        or configured_hold(config, repo, number)
+    ):
+        return False
+    checkout = config["repo_paths"][repo]
+    git = ["git", "-C", checkout, "--literal-pathspecs"]
+    checked_command(
+        git + ["fetch", "--no-write-fetch-head", "origin", head, base],
+        f"fetch exact CI repair commits for {key}",
+    )
+    ancestor = checked_command(
+        git + ["merge-base", head, base], "find PR merge base"
+    ).strip()
+    if ancestor == base:
+        return False
+    try:
+        fixes = upstream_workflow_fixes(
+            config.get("gh_command", ["gh"]), repo, pr, git, ancestor
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        raise SafetyStop(
+            f"invalid GitHub workflow evidence for {key}: {error}"
+        ) from error
+    if not fixes:
+        return False
+    issue = issue_view(config, key, "state,labels")
+    if issue["state"] != "OPEN" or any(
+        label["name"] in {"hold", "needs-info"} for label in issue["labels"]
+    ):
+        return False
+    tree = checked_command(
+        git + ["merge-tree", "--write-tree", head, base],
+        f"merge default branch into {key}",
+    ).strip()
+    updated = checked_command(
+        git
+        + [
+            "commit-tree",
+            tree,
+            "-p",
+            head,
+            "-p",
+            base,
+            "-m",
+            f"Merge {pr['baseRefName']} for upstream CI fix",
+        ],
+        f"record upstream CI merge for {key}",
+    ).strip()
+    fresh = pr_head(config, repo, entry["pr"])
+    if (
+        Path(config["state_dir"], "STOP").exists()
+        or fresh["state"] != "OPEN"
+        or fresh["headRefOid"] != head
+        or fresh["baseRefOid"] != base
+        or fresh["baseRefName"] != pr["baseRefName"]
+        or fresh["headRefName"] != pr["headRefName"]
+        or merge_hold_labels(fresh["labels"])
+    ):
+        return False
+    try:
+        result = subprocess.run(
+            git + ["push", "origin", f"{updated}:refs/heads/{pr['headRefName']}"],
+            env=github_app_push.push_environment(checkout, repo),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+        raise SafetyStop(f"App push of upstream CI merge for {key}: {error}") from error
+    if result.returncode:
+        raise SafetyStop(
+            f"App push of upstream CI merge for {key}: {result.stderr.strip()}"
+        )
+    entry["upstream_ci_refresh"] = {
+        "previous_head": head,
+        "head": updated,
+        "base": base,
+        "workflows": sorted(fixes),
+    }
+    print(
+        f"CI REFRESH {key} {head} -> {updated}: {', '.join(sorted(fixes))} passed on {base}",
+        flush=True,
+    )
+    return True
 
 
 def failed_ci_feedback(gh, repo, pr):
@@ -4060,6 +4313,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                                 "head": ci_repair["head"],
                                 "checks": ci_repair["checks"],
                             }
+                            if refreshed_head := ci_repair.get("upstream_refresh_head"):
+                                ci_feedback["upstream_refresh_head"] = refreshed_head
                         resume_review = (
                             not ci_feedback
                             and (

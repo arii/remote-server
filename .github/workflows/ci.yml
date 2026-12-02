@@ -85,8 +85,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Set up Docker Buildx and Registry Login
+      - name: Set up Docker Buildx and log in only when publishing
         uses: ./.github/actions/setup-docker-buildx
+        with:
+          login: ${{ github.ref == 'refs/heads/main' }}
 
       - name: "read version pins (single source of truth — .env.example)"
         id: pins

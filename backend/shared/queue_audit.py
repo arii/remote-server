@@ -9,11 +9,13 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 
 
-MUTATIONS = {"edit_file", "write_file", "delete", "replace_lines"}
+RESTORE_TOOL = "restore_default_file"
+MUTATIONS = {"edit_file", "write_file", "delete", "replace_lines", RESTORE_TOOL}
 PROGRESS_TOOLS = MUTATIONS | {"run_check"}
 current = ContextVar("queue_audit", default=None)
 SECRETS = re.compile(
@@ -117,7 +119,6 @@ class QueueAudit:
         self.trace_ids = set()
         self.coder_models = set()
         self.reviewing = False
-        self.repeat_replayed = False
         self.tool_lock = threading.Lock()
         self.hold_reason = None
         self.halt_reason = None
@@ -224,6 +225,9 @@ class QueueAudit:
 
     def bind(self, worktree, brief):
         self.worktree = Path(worktree).resolve()
+        self.tool_results.clear()
+        self.worktree_state = None
+        self.no_progress_turns = 0
         explicit, inline = brief_paths(brief)
         self.targets = {
             path
@@ -296,6 +300,90 @@ class QueueAudit:
             in {"pnpm-lock.yaml", "package-lock.json", "npm-shrinkwrap.json", "go.sum"}
         )
         return path in self.targets or not protected and path in self.tracked
+
+    def restore_path(self, value):
+        if not isinstance(value, str):
+            return None
+        path = Path(value)
+        if (
+            path.is_absolute()
+            or not path.parts
+            or any(part == ".." or part.casefold() == ".git" for part in path.parts)
+        ):
+            return None
+        target = self.worktree / path
+        if target.parent.resolve() != target.parent:
+            return None
+        return path.as_posix()
+
+    def restore_default_file(self, file_path, branch):
+        path = self.restore_path(file_path)
+        if path is None:
+            return "REJECTED: restore requires a worktree-relative file with no symlink parent."
+        target = self.worktree / path
+        if target.is_dir() and not target.is_symlink():
+            return "REJECTED: restore one file at a time, not a directory."
+        ref = (
+            self.git(
+                "rev-parse", "--verify", f"refs/remotes/origin/{branch}^{{commit}}"
+            )
+            .decode()
+            .strip()
+        )
+
+        def git(*args):
+            return self.git("--literal-pathspecs", *args)
+
+        tree = git("ls-tree", "-z", ref, "--", path)
+        if tree:
+            metadata, name = tree.removesuffix(b"\0").split(b"\t", 1)
+            mode, kind, oid = metadata.split()
+            if kind != b"blob" or name != os.fsencode(path):
+                return "REJECTED: default-branch path is not a file."
+            expected = self.git("cat-file", "blob", oid.decode())
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+                candidate = Path(directory) / "file"
+                if mode == b"120000":
+                    candidate.symlink_to(os.fsdecode(expected))
+                else:
+                    candidate.write_bytes(expected)
+                    candidate.chmod(0o755 if mode == b"100755" else 0o644)
+                candidate.replace(target)
+            actual = (
+                os.fsencode(os.readlink(target))
+                if target.is_symlink()
+                else target.read_bytes()
+            )
+            if actual != expected:
+                raise ValueError("Restored file does not match the default-branch blob")
+            git(
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                mode.decode(),
+                oid.decode(),
+                path,
+            )
+        else:
+            indexed = git("ls-files", "-z", "--", path)
+            if (
+                not indexed
+                and subprocess.run(
+                    ["git", "-C", self.worktree, "check-ignore", "-q", "--", path],
+                    check=False,
+                    timeout=30,
+                ).returncode
+                != 1
+            ):
+                return "REJECTED: cannot remove ignored or unverifiable local files."
+            target.unlink(missing_ok=True)
+            git("update-index", "--force-remove", "--", path)
+            if target.exists() or target.is_symlink():
+                raise ValueError("File should be absent on the default branch")
+        if git("diff", "--cached", "--name-only", ref, "--", path):
+            raise ValueError("Restored index entry does not match the default branch")
+        return f"Restored and verified {path} against origin/{branch} ({ref})."
 
     def model(self, scope, previous, *, completed):
         expected = scope.ids - previous
@@ -383,7 +471,9 @@ class QueueAudit:
 
     def before_tool(self, name, args):
         raw_path = args.get("file_path", args.get("path"))
-        path = self.path(raw_path)
+        path = (
+            self.restore_path(raw_path) if name == RESTORE_TOOL else self.path(raw_path)
+        )
         normalized = {
             key: path if path is not None and key in {"path", "file_path"} else value
             for key, value in args.items()
@@ -401,22 +491,8 @@ class QueueAudit:
         if state != self.worktree_state:
             self.worktree_state = state
             self.tool_results.clear()
-            self.repeat_replayed = False
         signature = state, name, json.dumps(normalized, sort_keys=True)
         if signature in self.tool_results:
-            repeated = f"exact repeated tool call: {name} {path or ''}".rstrip()
-            if self.repeat_replayed:
-                reason = f"second {repeated} without a mutation"
-                self.emit(
-                    "tool",
-                    name=name,
-                    args=args,
-                    path=path,
-                    status="blocked",
-                    result=reason,
-                )
-                self.hold(reason)
-            self.repeat_replayed = True
             earlier = self.tool_results[signature]
             self.emit(
                 "tool",
@@ -444,7 +520,7 @@ class QueueAudit:
         )
         if lexical is not None and Path(raw_path).is_relative_to(self.worktree):
             lexical = Path(os.path.abspath(raw_path))
-        if name in MUTATIONS and (
+        if name in MUTATIONS - {RESTORE_TOOL} and (
             not self.can_write(path)
             or lexical is None
             or not lexical.is_relative_to(self.worktree)
@@ -461,7 +537,10 @@ class QueueAudit:
         value = str(content)
         if signature is not None:
             self.tool_results[signature] = value
-        path = self.path(args.get("file_path", args.get("path")))
+        raw_path = args.get("file_path", args.get("path"))
+        path = (
+            self.restore_path(raw_path) if name == RESTORE_TOOL else self.path(raw_path)
+        )
         missing = not isinstance(content, BaseException) and (
             name == "read_file"
             and value.startswith("File not found.")

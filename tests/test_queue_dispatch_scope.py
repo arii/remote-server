@@ -11,12 +11,172 @@ import unittest
 from unittest.mock import patch
 
 from backend.pr_gates import evaluate_merge_gates
-from backend.shared import github_app_push, s5tools
+from backend.shared import done_review, github_app_push, queue_audit, s5tools
 from backend.shared.queue_audit import IssueHold, QueueAudit
 from scripts import queue_runner
 
 
+class LedgerDiscovery(unittest.TestCase):
+    def test_discovers_locally_labeled_open_issues_across_api_pages(self):
+        labels = [{"name": "ledger-intake"}]
+        expected = {"number": 3, "labels": labels}
+        with patch.object(
+            queue_runner.subprocess,
+            "check_output",
+            return_value=json.dumps(
+                [
+                    [
+                        {"number": 1},
+                        {"number": 2, "labels": labels, "pull_request": {}},
+                    ],
+                    [expected],
+                ]
+            ),
+        ) as gh:
+            self.assertEqual(queue_runner.open_ledger_issues("owner/repo"), [expected])
+        self.assertEqual(
+            gh.call_args.args[0][-1], "repos/owner/repo/issues?state=open&per_page=100"
+        )
+
+
+class UpstreamCIRefresh(unittest.TestCase):
+    def test_refresh_pushes_a_merge_with_app_credentials_without_code_repair(self):
+        repo, key = "owner/repo", "owner/repo#1"
+        url = f"https://github.com/{repo}/pull/2"
+        workflow = ".github/workflows/ci.yml"
+        pr = {
+            "state": "OPEN",
+            "headRefName": "agent/issue-1",
+            "headRefOid": "head",
+            "baseRefName": "main",
+            "baseRefOid": "base",
+            "isDraft": False,
+            "labels": [],
+            "statusCheckRollup": [
+                {
+                    "name": "build",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                    "detailsUrl": f"https://github.com/{repo}/actions/runs/1/job/1",
+                },
+            ],
+        }
+        responses = {
+            f"repos/{repo}": {"default_branch": "main"},
+            f"repos/{repo}/actions/runs/1": {
+                "path": workflow,
+                "head_sha": "head",
+                "workflow_id": 7,
+            },
+            f"repos/{repo}/actions/workflows/7/runs?head_sha=base&status=completed&per_page=100": {
+                "workflow_runs": [{"id": 2, "head_sha": "base", "head_branch": "main"}]
+            },
+            f"repos/{repo}/actions/runs/2/jobs?per_page=100": {
+                "jobs": [{"name": "build", "conclusion": "success"}]
+            },
+        }
+
+        for touched, expected in ((True, False), (False, True)):
+            with (
+                self.subTest(pr_touched_workflow=touched),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                entry = {
+                    "pr": url,
+                    "issue": {},
+                    "worktree": "/saved",
+                    "ci_repair": {"head": "head"},
+                }
+                status = {"completed": [], "ledger_open_prs": {key: entry}}
+                config = {"state_dir": directory, "repo_paths": {repo: "/checkout"}}
+                ledger = queue_runner.QueueLedger(
+                    config, status, Path(directory) / "status.json"
+                )
+
+                def command(argv, operation):
+                    if argv[:2] == ["gh", "api"]:
+                        return json.dumps(responses[argv[-1]])
+                    if "diff" in argv:
+                        return workflow if touched or "base" in argv else ""
+                    if "fetch" in argv:
+                        return ""
+                    if "merge-base" in argv:
+                        return "ancestor"
+                    if "merge-tree" in argv:
+                        return "tree"
+                    self.assertIn("commit-tree", argv)
+                    self.assertEqual(argv[-6:-2], ["-p", "head", "-p", "base"])
+                    return "updated"
+
+                with (
+                    patch.object(queue_runner, "pr_head", return_value=pr),
+                    patch.object(
+                        queue_runner,
+                        "issue_view",
+                        return_value={"state": "OPEN", "labels": []},
+                    ),
+                    patch.object(queue_runner, "comment_review", return_value=None),
+                    patch.object(queue_runner, "checked_command", side_effect=command),
+                    patch.object(ledger, "post"),
+                    patch.object(
+                        github_app_push, "push_environment", return_value={"app": "env"}
+                    ) as app,
+                    patch.object(
+                        queue_runner.subprocess,
+                        "run",
+                        return_value=subprocess.CompletedProcess([], 0),
+                    ) as push,
+                ):
+                    ledger.reconcile_prs(config, None)
+                    if expected:
+                        self.assertTrue(ledger.reconcile_prs(config, None))
+                if expected:
+                    app.assert_called_once_with("/checkout", repo)
+                    push.assert_called_once()
+                    self.assertEqual(
+                        push.call_args.args[0][-3:],
+                        ["push", "origin", "updated:refs/heads/agent/issue-1"],
+                    )
+                    self.assertEqual(push.call_args.kwargs["env"], {"app": "env"})
+                    self.assertNotIn("ci_repair", entry)
+                    self.assertEqual(
+                        entry["upstream_ci_refresh"]["workflows"], [workflow]
+                    )
+                else:
+                    push.assert_not_called()
+                    self.assertEqual(entry["ci_repair"]["head"], "head")
+
+
 class FactoryWorktreeSetup(unittest.TestCase):
+    def test_reconciled_repeat_guard_park_without_revision_resumes(self):
+        key = "owner/repo#42"
+        reason = "RuntimeError: exact repeated tool call: grep docs"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            saved = root / "owner_repo-42"
+            saved.mkdir()
+            queue_runner.write_json(saved / "job.json", {"attempt_id": "one"})
+            summary = {
+                "attempt_id": "one",
+                "halt_queue": False,
+                "reconciliation": {"reconciled": True},
+                "result": {"status": "BLOCKED", "detail": reason},
+            }
+            park = {"reason": reason, "stop_class": "blocked", "revision": None}
+            status = {"skipped": {key: park}, "stall_retries": {key: {}}}
+            args = ({}, root, status, root / "status.json", {key}, None, "new")
+            queue_runner.write_json(
+                saved / "summary.json", {**summary, "attempt_id": "stale"}
+            )
+            with patch.object(queue_runner, "clarified_park", return_value=False):
+                queue_runner.reconcile_parked(*args)
+            self.assertIn(key, status["skipped"])
+            queue_runner.write_json(saved / "summary.json", summary)
+            queue_runner.reconcile_parked(*args)
+            self.assertEqual(status["resume"], [key])
+            self.assertNotIn(key, status["skipped"])
+            self.assertNotIn(key, status["stall_retries"])
+
     def test_factory_setup_and_push_parks_resume_only_on_new_revision(self):
         setup = "owner/one#1"
         push = "owner/two#2"
@@ -100,6 +260,34 @@ class GitHubAppPush(unittest.TestCase):
 
 
 class CoderScope(unittest.TestCase):
+    def test_saved_protected_restore_refusal_is_a_factory_blocker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "audit-old.jsonl").write_text(
+                json.dumps(
+                    {
+                        "type": "tool",
+                        "status": "rejected",
+                        "result": "REJECTED: protected or untracked path not named in issue: .github/workflows/ci.yml",
+                    }
+                )
+            )
+            self.assertTrue(
+                queue_runner.factory_clarification(
+                    root,
+                    {
+                        "attempt_id": "old",
+                        "halt_queue": False,
+                        "reconciliation": {"reconciled": True},
+                        "result": {
+                            "infeasible": {
+                                "blocker": "Repository tooling prevents restoring files outside the issue's named paths."
+                            }
+                        },
+                    },
+                )
+            )
+
     def repo(self, root):
         subprocess.run(["git", "init", "-q", root], check=True)
         for name in (
@@ -142,6 +330,56 @@ class CoderScope(unittest.TestCase):
             self.assertFalse(audit.can_write(".github/workflows/ci.yml"))
             self.assertFalse(audit.can_write("pnpm-lock.yaml"))
 
+    def test_restore_reinstates_default_bytes_and_clears_superseded_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "checkout"
+            root.mkdir()
+            self.repo(root)
+            git = ["git", "-C", root]
+            subprocess.run(
+                [*git, "update-ref", "refs/remotes/origin/leader", "HEAD"], check=True
+            )
+            (root / "pnpm-lock.yaml").unlink()
+            (root / ".github/workflows/ci.yml").write_text("superseded")
+            (root / "superseded.ts").write_text("untracked")
+            (root / "link").symlink_to(root.parent)
+            subprocess.run([*git, "add", "-u"], check=True)
+            with patch("backend.shared.queue_audit.subprocess.run"):
+                audit = QueueAudit(root.parent, "restore", "unused")
+            audit.bind(root, "")
+            for path in ("pnpm-lock.yaml", ".github/workflows/ci.yml", "superseded.ts"):
+                args = {"file_path": path}
+                signature, feedback = audit.before_tool(queue_audit.RESTORE_TOOL, args)
+                self.assertIsNone(feedback)
+                result = audit.restore_default_file(path, "leader")
+                self.assertIn("against origin/leader", result)
+                audit.after_tool(
+                    queue_audit.RESTORE_TOOL,
+                    args,
+                    result,
+                    "success",
+                    mutation_applied=True,
+                    signature=signature,
+                )
+            self.assertEqual((root / "pnpm-lock.yaml").read_bytes(), b"")
+            self.assertEqual((root / ".github/workflows/ci.yml").read_bytes(), b"")
+            self.assertFalse((root / "superseded.ts").exists())
+            self.assertEqual(subprocess.check_output([*git, "diff", "HEAD"]), b"")
+            self.assertEqual(
+                audit.coder_paths(root.parent),
+                {"pnpm-lock.yaml", ".github/workflows/ci.yml", "superseded.ts"},
+            )
+            self.assertTrue(
+                audit.restore_default_file("link/escape", "leader").startswith(
+                    "REJECTED:"
+                )
+            )
+            self.assertTrue(
+                audit.restore_default_file(".git/config", "leader").startswith(
+                    "REJECTED:"
+                )
+            )
+
     def test_explicit_and_existing_backticked_paths_authorize_protected_edits(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -157,7 +395,7 @@ class CoderScope(unittest.TestCase):
             self.assertTrue(audit.can_write("src/new.ts"))
             self.assertTrue(audit.can_write("pnpm-lock.yaml"))
 
-    def test_repeat_stops_only_when_content_is_unchanged(self):
+    def test_repeat_replays_until_stall_and_resets_on_worktree_change_or_resume(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "checkout"
             root.mkdir()
@@ -182,9 +420,21 @@ class CoderScope(unittest.TestCase):
             changed, result = audit.before_tool("run_check", args)
             self.assertIsNone(result)
             audit.after_tool("run_check", args, "exit=0", "success", signature=changed)
-            audit.before_tool("run_check", args)
-            with self.assertRaises(IssueHold):
-                audit.before_tool("run_check", args)
+            for turn in range(1, 11):
+                audit.no_progress_turns = turn
+                status, feedback = audit.before_tool("run_check", args)[1]
+                self.assertEqual(status, "replayed")
+                self.assertIn("Act on the earlier result", feedback)
+                self.assertIn("exit=0", feedback)
+                self.assertEqual(audit.no_progress_turns, turn)
+                if turn < 10:
+                    audit.require_progress()
+            audit.bind(root, "")
+            self.assertEqual(audit.no_progress_turns, 0)
+            self.assertIsNone(audit.before_tool("run_check", args)[1])
+            audit.no_progress_turns = 10
+            with self.assertRaisesRegex(IssueHold, "10 consecutive turns"):
+                audit.require_progress()
 
 
 class VerifyCanaryDispatch(unittest.TestCase):
@@ -273,6 +523,58 @@ class ClarificationDispatch(unittest.TestCase):
             )
         self.assertEqual(status["resume"], ["owner/repo#1"])
         self.assertEqual(list(status["skipped"]), ["owner/repo#2"])
+
+    def test_stale_factory_blocker_is_not_redispatched_as_issue_context(self):
+        config = {"session_base_url": "https://factory.example"}
+        result = {
+            "infeasible": {
+                "blocker": "A human must expand the scope to include tests/test_app.py.",
+                "evidence": "The write tool refused the test.",
+            }
+        }
+        comment = "\n".join(
+            [
+                *queue_runner.clarification_lines(result),
+                "",
+                "[Session](https://factory.example/api/agents/runs/run-1)",
+            ]
+        )
+        human = "Clarification: the existing tests may be updated."
+        job = {"issue": {"comments": [comment, human]}}
+        summary = {
+            "attempt_id": "current",
+            "result": result,
+            "halt_queue": False,
+            "reconciliation": {"reconciled": True},
+        }
+        with patch.object(
+            queue_runner,
+            "issue_comment_rows",
+            return_value=[{"body": comment}, {"body": human}],
+        ):
+            self.assertEqual(
+                queue_runner.issue_comments(config, "owner/repo#1", {"comments": 2}),
+                [human],
+            )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.assertFalse(queue_runner.factory_clarification(root, summary))
+            self.assertFalse(
+                queue_runner.inherited_factory_blocker(config, root, job, summary)
+            )
+            (root / "audit-previous.jsonl").write_text(
+                queue_runner.json.dumps(
+                    {
+                        "type": "tool",
+                        "status": "rejected",
+                        "result": "REJECTED: unit or mock test must be named explicitly",
+                    }
+                )
+            )
+            self.assertTrue(
+                queue_runner.inherited_factory_blocker(config, root, job, summary)
+            )
 
     def test_factory_label_recovery_leaves_human_label_alone(self):
         key = "owner/repo#1"
@@ -399,6 +701,48 @@ class ClarificationDispatch(unittest.TestCase):
 
 
 class ReviewDispatch(unittest.TestCase):
+    def test_worktree_review_reads_exact_candidate_without_staging(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            git = ["git", "-C", directory]
+            subprocess.run([*git, "init", "--quiet"], check=True)
+            tracked = root / "tracked.md"
+            tracked.write_text("original text\n")
+            (root / ".gitignore").write_text("ignored.md\n")
+            subprocess.run([*git, "add", "--all"], check=True)
+            subprocess.run(
+                [
+                    *git,
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.org",
+                    "commit",
+                    "--quiet",
+                    "-m",
+                    "initial",
+                ],
+                check=True,
+            )
+            tracked.write_text("candidate text\n")
+            (root / "new.md").write_text("candidate text\n")
+            (root / "ignored.md").write_text("candidate text\n")
+            (root / "session.json").write_text("candidate text\n")
+            tree = done_review.worktree_review_tree(root)
+            tracked.write_text("different text\n")
+            matches = done_review.verify_evidence(
+                root, tree, "grep", {"pattern": "Candidate Text", "ignore_case": True}
+            )
+            self.assertEqual(
+                {line.split(":")[1] for line in matches["matches"].splitlines()},
+                {"tracked.md", "new.md"},
+            )
+            evidence = done_review.verify_evidence(
+                root, tree, "read_file", {"path": "tracked.md"}
+            )
+            self.assertEqual(evidence["excerpt"], "candidate text\n")
+            self.assertEqual(subprocess.check_output([*git, "diff", "--cached"]), b"")
+
     def test_unreviewed_pr_is_held_even_with_green_ci_and_passing_review(self):
         key = "owner/repo#1"
         entry = {"pr": "https://github.com/owner/repo/pull/2", "worktree": "/work"}
