@@ -555,14 +555,21 @@ class QueueLedger:
                     raise SafetyStop(f"missing issue worktree for {url}")
                 if view["isDraft"]:
                     raise SafetyStop(f"factory PR is still a draft: {url}")
-                if findings := comment_review(config, key, view):
+                findings = comment_review(config, key, view)
+                if findings:
                     if entry.get("review") != findings:
                         self.record_pr_review(key, entry, findings)
-                    continue
                 ci = head_ci(view)
                 if ci == "failed":
-                    if entry.get("failed_head") != view["headRefOid"]:
-                        entry["failed_head"] = view["headRefOid"]
+                    head = view["headRefOid"]
+                    if entry.get("ci_repair", {}).get("head") != head:
+                        entry["ci_repair"] = {
+                            "head": head,
+                            "checks": failed_ci_feedback(self.gh, repo, view),
+                        }
+                        write_json(self.status_path, self.status)
+                    if entry.get("failed_head") != head:
+                        entry["failed_head"] = head
                         write_json(self.status_path, self.status)
                         self.post(
                             f"Later: current-head CI failed, {url}",
@@ -570,10 +577,14 @@ class QueueLedger:
                             entry["issue"],
                         )
                         print(f"CI FAILED {key} {view['headRefOid']} {url}", flush=True)
-                    if only is not None:
+                    if only is not None and entry["ci_repair"].get("dispatched"):
                         raise SafetyStop(
                             f"current-head CI failed: {url}; use --retry {key}"
                         )
+                    continue
+                if entry.pop("failed_head", None):
+                    write_json(self.status_path, self.status)
+                if findings:
                     continue
                 if ci != "green" or view["mergeStateStatus"] != "CLEAN":
                     waiting = True
@@ -688,6 +699,11 @@ class QueueLedger:
                 or view["headRefName"] != f"agent/issue-{number}"
             ):
                 raise SafetyStop(f"PR does not match approved issue {key}: {pr}")
+            previous = entries.get(key, {})
+            if previous.get("pr") == pr:
+                for field in ("ci_repair", "failed_head"):
+                    if field in previous:
+                        entry[field] = previous[field]
             entries[key] = entry
             write_json(self.status_path, self.status)
         return pr
@@ -1129,6 +1145,7 @@ def worker(job_dir):
         def capture_result(instance):
             instance.stall_reason = job.get("stall_reason")
             instance.review_feedback = job.get("review_feedback")
+            instance.ci_feedback = job.get("ci_feedback")
             instance.resume_review = job.get("resume_review", False)
             instance.reviewed_head = job.get("reviewed_head")
             instance.prior_coder_models = prior_coder_models(directory)
@@ -1809,10 +1826,11 @@ def pr_head(config, repo, url):
     return pr
 
 
-def head_ci(pr):
-    checks = pr["statusCheckRollup"]
-    if any(
-        (
+def failed_ci_checks(pr):
+    return [
+        check
+        for check in pr["statusCheckRollup"]
+        if (
             check.get("status") == "COMPLETED"
             and check.get("conclusion")
             in (
@@ -1824,14 +1842,52 @@ def head_ci(pr):
             )
         )
         or check.get("state") in ("FAILURE", "ERROR")
-        for check in checks
-    ):
+    ]
+
+
+def failed_ci_feedback(gh, repo, pr):
+    checks = []
+    for check in failed_ci_checks(pr)[:5]:
+        name = str(check.get("name") or check.get("context") or "Unnamed check")
+        report = {
+            "name": name[:160],
+            "result": check.get("conclusion") or check.get("state"),
+        }
+        link = check.get("detailsUrl")
+        match = re.fullmatch(
+            rf"https://github\.com/{re.escape(repo)}/actions/runs/\d+/job/(\d+)",
+            str(link),
+        )
+        if match:
+            report["job_url"] = link
+            try:
+                logs = checked_command(
+                    gh + ["api", f"repos/{repo}/actions/jobs/{match[1]}/logs"],
+                    "read failed GitHub Actions job",
+                )
+            except SafetyStop:
+                report["diagnostics"] = "GitHub Actions job logs unavailable"
+            else:
+                failures = re.findall(
+                    r"\bFAILED ([\w./-]+::[\w:.-]+)(?: - (\w+(?:Error|Exception)))?",
+                    logs,
+                )
+                report["failed_tests"] = [
+                    ": ".join(filter(None, pair))[:240]
+                    for pair in list(dict.fromkeys(failures))[:5]
+                ]
+        checks.append(report)
+    return checks
+
+
+def head_ci(pr):
+    if failed_ci_checks(pr):
         return "failed"
     results = [
         check.get("conclusion")
         if check.get("status") == "COMPLETED"
         else check.get("state")
-        for check in checks
+        for check in pr["statusCheckRollup"]
     ]
     if "SUCCESS" in results and all(
         result in ("SUCCESS", "SKIPPED", "NEUTRAL") for result in results
@@ -2372,7 +2428,19 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 status.update(halted=True, reason=str(error))
                 write_json(status_path, status)
                 raise
-            issues = discover_ready(config, status["completed"])
+            ci_repairs = {
+                key: repair
+                for key, entry in status.get("ledger_open_prs", {}).items()
+                if (repair := entry.get("ci_repair"))
+                and repair["head"] == entry.get("failed_head")
+                and not entry.get("needs_clarification")
+            }
+            pending_ci = {
+                key
+                for key, repair in ci_repairs.items()
+                if not repair.get("dispatched")
+            }
+            issues = discover_ready(config, set(status["completed"]) - pending_ci)
             reconcile_parked(
                 config,
                 root,
@@ -2401,13 +2469,16 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
             pending = []
             for issue in issues:
                 key = f"{issue['repo']}#{issue['number']}"
-                if key in status["completed"] or deferred.get(key, 0) > eligible_at:
+                if (
+                    key in status["completed"] and key not in pending_ci
+                ) or deferred.get(key, 0) > eligible_at:
                     continue
                 if (
                     key not in status.get("skipped", {})
                     or key == status.get("retry")
                     or key in status.get("resume", [])
                     or key in deferred
+                    or key in pending_ci
                 ):
                     pending.append(issue)
             if not pending and only is not None:
@@ -2468,6 +2539,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     status.get("ledger_open_prs", {}).get(key, {}).get("review", {})
                 )
                 review_feedback = pr_review.get("verdict", {}).get("unmet")
+                ci_repair = ci_repairs.get(key)
+                ci_feedback = None
                 name = issue["repo"].replace("/", "_") + "-" + str(issue["number"])
                 directory = root / name
                 resume_review = False
@@ -2475,10 +2548,30 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     previous_job = read_json(directory / "job.json")
                     summary_path = directory / "summary.json"
                     summary = read_json(summary_path) if summary_path.exists() else {}
+                    if ci_repair and (
+                        key in pending_ci
+                        or (previous_job.get("ci_feedback") or {}).get("head")
+                        == ci_repair["head"]
+                    ):
+                        url = status["ledger_open_prs"][key]["pr"]
+                        view = pr_head(config, issue["repo"], url)
+                        if (
+                            view["state"] != "OPEN"
+                            or view["headRefOid"] != ci_repair["head"]
+                            or head_ci(view) != "failed"
+                        ):
+                            continue
+                        ci_feedback = {
+                            field: ci_repair[field] for field in ("head", "checks")
+                        }
                     resume_review = (
-                        not review_feedback
-                        or review_feedback == previous_job.get("review_feedback")
-                    ) and saved_review_pending(directory, summary, previous_job)
+                        not ci_feedback
+                        and (
+                            not review_feedback
+                            or review_feedback == previous_job.get("review_feedback")
+                        )
+                        and saved_review_pending(directory, summary, previous_job)
+                    )
                     saved = previous_job["issue"]
                     if (saved["repo"], saved["number"]) != (
                         issue["repo"],
@@ -2490,10 +2583,14 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                             if not (
                                 resume
                                 and review_feedback
+                                and not ci_feedback
                                 and summary.get("exit_code") == 0
                             ):
                                 require_retryable(
-                                    config, summary, previous_job, automatic=not resume
+                                    config,
+                                    summary,
+                                    previous_job,
+                                    automatic=not (resume or key in pending_ci),
                                 )
                         except SafetyStop as error:
                             if resume:
@@ -2526,7 +2623,10 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     break
                 directory.mkdir(mode=0o700, exist_ok=True)
                 runtime_directory = runtime_root / name
-                tier, tier_reason = "strong", "coding route"
+                tier = "strong"
+                tier_reason = (
+                    "current-head CI repair" if ci_feedback else "coding route"
+                )
                 stall = status.get("stall_retries", {}).get(key, {})
                 previous = status.get("attempts", {}).get(key, [])
                 retry_stall = bool(
@@ -2558,6 +2658,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     "tier_reason": tier_reason,
                     "stall_reason": stall.get("reason") if retry_stall else None,
                     "review_feedback": review_feedback,
+                    "ci_feedback": ci_feedback,
                     "resume_review": resume_review,
                     "reviewed_head": pr_review.get("head") if review_feedback else None,
                     "stalled_models": stalled_models(directory, stall["attempt_id"])
@@ -2565,6 +2666,10 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     else [],
                 }
                 write_json(directory / "job.json", job)
+                if ci_feedback and key in pending_ci:
+                    ci_repair["dispatched"] = job["attempt_id"]
+                    if key in status["completed"]:
+                        status["completed"].remove(key)
                 if retry_stall:
                     stall["retry_attempt_id"] = job["attempt_id"]
                 update_claim(status, key, time.time())
