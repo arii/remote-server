@@ -476,6 +476,10 @@ def review(
                 "The inline diff can be capped. Call read_patch at next_offset and follow "
                 "each returned next_offset until null to inspect all omitted changed hunks. "
                 "Check explicit scope exclusions independently of the done-when list. "
+                "A Target files list is a starting hint, not an exhaustive list of "
+                "allowed edits, even when it appears next to an Out of scope section. "
+                "Assess edits outside the listed files against the actual acceptance "
+                "criteria and explicit exclusions. "
                 + POST_MERGE_CI_POLICY
                 + " Set post_merge_default_branch_ci to true only if the issue acceptance "
                 "criteria explicitly require successful default-branch CI after this "
