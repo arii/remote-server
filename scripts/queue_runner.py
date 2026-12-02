@@ -2106,6 +2106,47 @@ def reconcile_completed(config, root, status):
     return dropped
 
 
+def clarified_park(config, root, key, park):
+    if not park or (isinstance(park, dict) and park.get("stop_class") != "blocked"):
+        return False
+    repo, number = key.rsplit("#", 1)
+    directory = root / (repo.replace("/", "_") + "-" + number)
+    job_path, summary_path = directory / "job.json", directory / "summary.json"
+    if not job_path.is_file() or not summary_path.is_file():
+        return False
+    job, summary = read_json(job_path), read_json(summary_path)
+    saved = job["issue"]
+    if (
+        (saved["repo"], saved["number"]) != (repo, int(number))
+        or summary.get("attempt_id") != job.get("attempt_id")
+        or summary.get("halt_queue") is not False
+        or summary.get("reconciliation", {}).get("reconciled") is not True
+        or type(summary.get("exit_code")) is not int
+        or summary["exit_code"] == 0
+        or (summary.get("result") or {}).get("status")
+        not in {"BLOCKED", "BLOCKED_DETERMINISTIC", "HELD_ISSUE"}
+        or is_spend_cap(summary["result"])
+    ):
+        return False
+    fresh = issue_view(config, key, "state,labels,title,body,comments")
+    labels = {label["name"] for label in fresh["labels"]}
+    if fresh["state"] != "OPEN" or not eligible_ledger_issue(
+        config, repo, int(number), labels
+    ):
+        return False
+    if any(fresh.get(field) != saved.get(field) for field in ("title", "body")):
+        return True
+    if not fresh.get("comments"):
+        return False
+    seen = set(saved.get("comments") or [])
+    return any(
+        row["author_association"] in {"OWNER", "MEMBER", "COLLABORATOR"}
+        and row["body"] not in seen
+        and re.match(r"^\s*(?:#{1,6}\s+)?clarification\b", row["body"], re.I)
+        for row in issue_comment_rows(config, repo, number)
+    )
+
+
 def reconcile_parked(config, root, status, status_path, discovered, only, revision):
     parked = dict.fromkeys(
         [
@@ -2123,18 +2164,32 @@ def reconcile_parked(config, root, status, status_path, discovered, only, revisi
             continue
         if key in discovered:
             park = status.get("skipped", {}).get(key)
-            if (
+            updated_revision = (
                 isinstance(park, dict)
                 and park.get("stop_class") in {"factory_failure", "model_failure"}
                 and park.get("revision")
                 and park["revision"] != revision
-            ):
+            )
+            with issue_safety(status, status_path, key, park=False):
+                if not updated_revision:
+                    try:
+                        if not clarified_park(config, root, key, park):
+                            continue
+                    except (OSError, ValueError, KeyError, TypeError) as error:
+                        raise SafetyStop(
+                            f"cannot verify clarification for {key}: {error}"
+                        ) from error
                 status["skipped"].pop(key)
                 if key not in status.setdefault("resume", []):
                     status["resume"].append(key)
                 write_json(status_path, status)
                 print(
-                    f"RESUME {key}: {park['stop_class']} parked at {park['revision'][:8]}",
+                    f"RESUME {key}: "
+                    + (
+                        f"{park['stop_class']} parked at {park['revision'][:8]}"
+                        if updated_revision
+                        else "issue clarification changed the saved input"
+                    ),
                     flush=True,
                 )
             continue

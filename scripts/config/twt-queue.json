@@ -44,6 +44,7 @@
       "npm run compile-check",
       "npm run lint:python",
       "python3 -m backend.validate_config",
+      "curl --disable --fail --silent --show-error --max-time 10 --noproxy '*' --unix-socket /run/twt/gateway.sock http://twt/v1/models",
       "pnpm --filter frontend lint",
       "pnpm --filter frontend build",
       "pnpm --filter buttons-pair lint"

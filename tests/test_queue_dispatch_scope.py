@@ -43,6 +43,48 @@ class CoderScope(unittest.TestCase):
             self.assertFalse(audit.in_scope("src/main.ts"))
 
 
+class ClarificationDispatch(unittest.TestCase):
+    def test_requeues_saved_block_only_after_clarification(self):
+        key = "owner/repo#1"
+        saved = {"repo": "owner/repo", "number": 1, "title": "Fix", "body": "Old"}
+        fresh = {
+            **saved,
+            "state": "OPEN",
+            "labels": [{"name": "ledger-intake"}],
+            "comments": [{}],
+        }
+        comments = [{"author_association": "CONTRIBUTOR", "body": "Clarification: new"}]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            job = root / "owner_repo-1"
+            job.mkdir()
+            queue_runner.write_json(
+                job / "job.json", {"issue": saved, "attempt_id": "a"}
+            )
+            queue_runner.write_json(
+                job / "summary.json",
+                {
+                    "attempt_id": "a",
+                    "exit_code": 1,
+                    "halt_queue": False,
+                    "reconciliation": {"reconciled": True},
+                    "result": {"status": "BLOCKED_DETERMINISTIC"},
+                },
+            )
+            status = {"skipped": {key: "saved scope blocker"}}
+            args = ({}, root, status, root / "status.json", {key}, None, "deployed")
+            with (
+                patch.object(queue_runner, "issue_view", return_value=fresh),
+                patch.object(queue_runner, "issue_comment_rows", return_value=comments),
+            ):
+                queue_runner.reconcile_parked(*args)
+                self.assertIn(key, status["skipped"])
+                comments[0]["author_association"] = "OWNER"
+                queue_runner.reconcile_parked(*args)
+            self.assertNotIn(key, status["skipped"])
+            self.assertEqual(status["resume"], [key])
+
+
 class ReviewDispatch(unittest.TestCase):
     def test_blocked_pr_records_failure_and_enqueues_repair(self):
         key = "owner/repo#1"
