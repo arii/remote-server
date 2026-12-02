@@ -139,7 +139,6 @@ def review(key, body, comments, patch, models, audit):
         **(twt_receipts.routing_decision.get() or {}),
         "issue": key,
         "excluded_models": sorted(models),
-        "output_budget": "catalog",
         "purpose": "done_review",
     }
     token = twt_receipts.routing_decision.set(decision)
