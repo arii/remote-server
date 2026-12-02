@@ -53,16 +53,12 @@ Bump procedure (intentionally update a skill + re-pin):
 4. Commit `skills-lock.json` (force-add: the path is git-ignored but
    tracked). CI proves the new pins match upstream.
 
-## Model route: Nebius first (sparingly), then local Ollama
+## Model routing
 
-1. **Verify the harness on Nebius.** ✅ Done 2026-11-02
-   (one stub-tool call on
-   `zai-org/GLM-5.3-Flash`, exact tool result returned). Keep using
-   `NEBIUS_API_KEY` (in `.env`, never committed) for bring-up only —
-   every call is metered: minimal prompts, minimal iterations.
-2. **Move to local Ollama** (`qwen2.5-coder`, see `docs/pi-setup.md`)
-   once the harness works. Local inference is the default route; Nebius
-   is scaffolding, not the runtime.
+The TwT gateway chooses a model for each task from its live catalog by
+balancing completion efficacy against cost; there is no fixed provider order.
+Keep provider credentials in `.env` (never committed). Explicit provider
+selection is for diagnostics, not the default routing contract.
 
 ## Conventions (unchanged)
 
@@ -97,7 +93,7 @@ Status: ✅ proven live · ⚙️ partial · 🔬 mapped, unrun · ⏸ stays on 
 | Ask replacement (`/api/ask`) | `ask_investigator.py` (LangChain `create_agent`, local qwen3:8b, Chroma RAG, every run ledgered) | ✅ CUT OVER + LIVE + COMMITTED: `_pi_thread` ask branch Popen-streams `ask_investigator.py` (same live-tail UX), parses FINAL + PROPOSE; dead `_ask_prompt` removed; live POST E2E ~20s (`reply: hi`, `proposal: null`); in tree at 34986ea. Eval gate 5/5 + 3/3 non-gating on local Ollama (code-locate fixed via .muse exclusion + mention-vs-handler guidance) |
 | Suggest Pi-removal | Already deterministic: `_suggest_from_briefing` + explainer note, no Pi spawned | ✅ done — keep parsers in sync with model quirks |
 | Chat sessions | `_handle_chat_stream` now runs `ask_investigator.py` per turn (peer's Phase 4, in tree at 34986ea) — zero `pi -p` spawns left in `server.py` | ⚙️ code in tree, NOT yet live: baked container predates it (rebuild + live SSE verify pending). Note: this superseded the unwired `chat_agent.py` spike, deleted per #1131 — no `chat_agent` references remain |
-| Model routing | `backend/shared/model_router.py` (stdlib-only, tested): explicit prefer → Ollama default → Nebius cheap-model fallback; NEBIUS_MODEL/BASE_URL wired into terminal env | ✅ done, adoption in progress |
+| Model routing | TwT chooses per task from its live catalog based on completion efficacy versus cost, without a fixed provider order; explicit provider selection is diagnostic only | ✅ done, adoption in progress |
 | Shared tool library (gh/td/repo/retriever) | `backend/shared/s5tools.py` (stdlib-only, 10 tests) + `deep-agent/retrieval.py` (venv-only get_retriever/format_hits, 3 tests) | ✅ adopted where it matters: `ask_investigator.grep_repo` delegates to s5tools (c6a630a, generated-dir exclusions); retriever factory available for new slices |
 
 ## Open questions

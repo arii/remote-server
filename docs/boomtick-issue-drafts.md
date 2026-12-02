@@ -55,16 +55,15 @@ Build:
    scope, verification discipline, no self-review, report-back).
 2. Compose the dispatch system prompt as: executor prompt +
    repair-agent rules + the target worktree's agent contract.
-3. Resolve the session `model` param. Mirror the env contract
-   both sides already use: `ASK_MODEL`, `OLLAMA_URL`,
-   `NEBIUS_API_KEY` from the stack `.env` — never in specs or
-   logs. Ladder: local Ollama first, API-token model only for
-   multi-step write work or long context.
+3. Resolve the session `model` param through the TwT gateway, which chooses
+   per task from its live catalog based on completion efficacy versus cost,
+   without a fixed provider order. Keep provider credentials in the stack
+   `.env` — never in specs or logs.
 
 Acceptance:
 
-- Dispatch with no `model` resolves Ollama per env; with
-  `NEBIUS_API_KEY` set, significant work may route to cloud.
+- Dispatch with no `model` uses TwT's per-task selection from the live
+  catalog; an explicit provider preference is diagnostic only.
 - The spawned CLI receives all three prompt layers; a prompt
   rendering test pins the composition order.
 - No secret appears in specs, transcripts, or logs (grep test).

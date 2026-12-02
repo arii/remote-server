@@ -69,8 +69,8 @@ already hardened for small-model quirks; reuse them verbatim.
 Follow the `eval_ask.py` pattern: a small fixed question set, run against
 Ollama, score pass/fail on output contract (parsed suggestion/proposal
 valid), record to the ledger. Do not wire a slice into buttons until it
-passes eval on the local model — cloud fallback is for quality gaps found
-here, not a substitute for measuring.
+passes this explicit local-model evaluation. Evaluate hosted models separately
+for quality gaps; evaluation choices do not define the runtime routing order.
 
 ## 4. Wire into buttons/server.py
 

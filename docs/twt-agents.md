@@ -55,9 +55,12 @@ the service's configured model.
 
 The hosted provider catalog can include Google, Groq, NVIDIA, OpenRouter,
 SambaNova, Cloudflare (with 10,000 daily free Neurons), Mistral, and Nebius.
-Provider and model eligibility comes from the live catalog, including current
-pricing and availability. Mistral and Nebius usage is metered and passes through
-the daily budget gate when `TWT_DAILY_BUDGET_USD` is set.
+Google, Groq, NVIDIA, OpenRouter, SambaNova, and Cloudflare are free-only
+providers and serve only zero-priced models on the default route. Provider and
+model eligibility otherwise comes from the live catalog, including current
+pricing and availability. Mistral requires active billing, and Mistral and
+Nebius usage is metered and passes through the daily budget gate when
+`TWT_DAILY_BUDGET_USD` is set.
 
 ### Pipeline model routing
 

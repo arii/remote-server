@@ -2,7 +2,8 @@
 
 Run a UI impact pass on PR X: capture base, capture head, diff,
 question, verdict. Capture reuses `td ux` (Playwright stays there);
-questioning runs on local models (Ollama first, Nebius fallback).
+questioning uses the TwT gateway, which chooses per task from its live catalog
+based on completion efficacy versus cost without a fixed provider order.
 No Gemini key is needed at any step.
 
 ## Prereqs
@@ -12,9 +13,9 @@ No Gemini key is needed at any step.
   `td ux` shells to those scripts; without them capture fails fast
   with `CAPTURE_ERROR`.
 - The baseUrl app is serving (local dev server or deployed env).
-- Ollama reachable (`curl -s http://ollama:11434/api/tags`), or
-  `NEBIUS_API_KEY` set for the fallback. Verify Gemini stays out:
-  `env -u GEMINI_API_KEY` around the pass.
+- TwT is reachable and its live catalog contains an eligible model; configure
+  credentials for any hosted providers that should be eligible. Verify Gemini
+  stays out: `env -u GEMINI_API_KEY` around the pass.
 
 ## The pass (CLI)
 
