@@ -44,6 +44,10 @@ class LedgerError(SafetyStop):
     """A ledger inconsistency that should park the issue."""
 
 
+class ClarificationLabelError(SafetyStop):
+    pass
+
+
 class BudgetStop(RuntimeError):
     llm_not_dispatched = True
 
@@ -823,6 +827,20 @@ class QueueLedger:
         return pr
 
     def complete_issue(self, key, summary):
+        try:
+            self._complete_issue(key, summary)
+        except ClarificationLabelError as error:
+            self.status.setdefault("skipped", {})[key] = str(error)
+            self.status.get("deferred", {}).pop(key, None)
+            if key in self.status.get("resume", []):
+                self.status["resume"].remove(key)
+            if entry := self.status.get("ledger_open_prs", {}).get(key):
+                entry["needs_clarification"] = True
+            print(f"BLOCKED {key}: {error}", flush=True)
+            return False
+        return True
+
+    def _complete_issue(self, key, summary):
         from backend.shared import runs
 
         result = summary["result"]
@@ -896,23 +914,7 @@ class QueueLedger:
             labels = {label["name"] for label in view["labels"]}
             if "needs-info" not in labels:
                 repo = key.rsplit("#", 1)[0]
-                available = json.loads(
-                    checked_command(
-                        self.gh
-                        + [
-                            "label",
-                            "list",
-                            "--repo",
-                            repo,
-                            "--search",
-                            "needs-info",
-                            "--json",
-                            "name",
-                        ],
-                        f"find needs-info label for {key}",
-                    )
-                )
-                if not any(label["name"] == "needs-info" for label in available):
+                if not needs_info_label_exists(self.gh, repo):
                     checked_command(
                         self.gh
                         + [
@@ -1918,6 +1920,35 @@ def checked_command(argv, operation):
     return result.stdout
 
 
+def needs_info_label_exists(gh, repo):
+    operation = f"fetch needs-info label for {repo}"
+    try:
+        result = subprocess.run(
+            gh + ["api", "--include", f"repos/{repo}/labels/needs-info"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ClarificationLabelError(f"{operation}: {error}") from error
+    headers, _, body = result.stdout.partition("\n\n")
+    status = re.match(r"HTTP/\S+ (\d{3})(?:\s|$)", headers)
+    if status and status[1] == "404":
+        return False
+    if result.returncode or not status or status[1] != "200":
+        detail = result.stderr.strip() or headers.partition("\n")[0] or "empty output"
+        raise ClarificationLabelError(f"{operation}: {detail}")
+    try:
+        label = json.loads(body)
+    except ValueError as error:
+        raise ClarificationLabelError(
+            f"{operation}: invalid label JSON: {error}"
+        ) from error
+    if not isinstance(label, dict) or label.get("name") != "needs-info":
+        raise ClarificationLabelError(f"{operation}: unexpected label response")
+    return True
+
+
 CHECK_CONTEXT_FIELDS = """
 ... on CheckRun {
 name status conclusion detailsUrl startedAt
@@ -2901,8 +2932,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     and summary.get("exit_code") == 0
                     and current not in status["completed"]
                 ):
-                    ledger.complete_issue(current, summary)
-                    status["completed"].append(current)
+                    if ledger.complete_issue(current, summary):
+                        status["completed"].append(current)
                 if retry:
                     require_retryable(config, summary, job)
                 update_claim(status, current)
@@ -2914,7 +2945,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 ):
                     status["last"] = summary
                 write_json(status_path, status)
-                if summary.get("exit_code") == 0 and summary["result"].get(
+                if current in status["completed"] and summary["result"].get(
                     "needs_clarification"
                 ):
                     finish_clarification(status, current, summary)
@@ -3329,11 +3360,12 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         key, summary if is_spend_cap(summary["result"]) else None
                     )
                     return 2
-                if summary["exit_code"] == 0:
-                    ledger.complete_issue(key, summary)
+                completion_failed = summary[
+                    "exit_code"
+                ] == 0 and not ledger.complete_issue(key, summary)
                 update_claim(status, key)
                 status["last"] = summary
-                if summary["exit_code"] == 0:
+                if summary["exit_code"] == 0 and not completion_failed:
                     status["completed"].append(key)
                 status.setdefault("attempts", {}).setdefault(key, []).append(
                     {
@@ -3349,6 +3381,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 if not was_deferred:
                     deferred.pop(key, None)
                 write_json(status_path, status)
+                if completion_failed:
+                    continue
                 if summary["exit_code"] == 0 and summary["result"].get(
                     "needs_clarification"
                 ):
