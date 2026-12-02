@@ -41,8 +41,11 @@
       "pnpm install --frozen-lockfile",
       "bash scripts/check-format-diff.sh && npm run lint",
       "bash scripts/check-format-diff.sh",
+      "npm run compile-check",
       "npm run lint:python",
+      "python3 -m backend.validate_config",
       "pnpm --filter frontend lint",
+      "pnpm --filter frontend build",
       "pnpm --filter buttons-pair lint"
     ],
     "arii/boomtick": [
