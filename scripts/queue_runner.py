@@ -726,7 +726,19 @@ class QueueLedger:
                         }
                         write_json(self.status_path, self.status)
                 if worktree:
-                    remove_merged_worktree(config["repo_paths"][repo], worktree, view)
+                    try:
+                        remove_merged_worktree(
+                            config["repo_paths"][repo], worktree, view
+                        )
+                    except SafetyStop as error:
+                        self.status.setdefault("cleanup_failures", {})[key] = {
+                            "pr": url,
+                            "head": view["headRefOid"],
+                            "worktree": worktree,
+                            "reason": str(error),
+                        }
+                        write_json(self.status_path, self.status)
+                        print(f"CLEANUP BLOCKED {key}: {error}", flush=True)
                 self.post(
                     f"merged {sha[:7] if sha else 'unknown'} {url}"
                     + ("; post-merge default-branch CI pending" if planned else ""),
@@ -2622,8 +2634,30 @@ def remove_merged_worktree(checkout, worktree, pr):
         git + ["for-each-ref", "--format=%(objectname)", f"refs/heads/{branch}"],
         f"inspect local branch {branch}",
     ).splitlines()
-    if refs and refs != [pr["headRefOid"]]:
-        raise SafetyStop(f"refusing to delete {branch}: tip differs from merged PR")
+    if len(refs) > 1:
+        raise SafetyStop(f"refusing to delete {branch}: ambiguous local branch tip")
+    tip = refs[0] if refs else None
+    head = pr["headRefOid"]
+    if tip and tip != head:
+        operation = f"check ancestry of {branch} against merged PR head"
+        try:
+            ancestry = subprocess.run(
+                git + ["merge-base", "--is-ancestor", tip, head],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise SafetyStop(f"{operation}: {error}") from error
+        if ancestry.returncode == 1:
+            raise SafetyStop(
+                f"refusing to delete {branch}: local tip is not an ancestor of merged PR head"
+            )
+        if ancestry.returncode:
+            raise SafetyStop(
+                f"{operation} exited {ancestry.returncode}: {ancestry.stderr.strip()}"
+            )
     listing = checked_command(
         git + ["worktree", "list", "--porcelain", "-z"],
         f"inspect registration for {worktree}",
@@ -2640,7 +2674,7 @@ def remove_merged_worktree(checkout, worktree, pr):
             ),
             (),
         )
-        if matching not in fields or f"HEAD {pr['headRefOid']}" not in fields:
+        if not tip or matching not in fields or f"HEAD {tip}" not in fields:
             raise SafetyStop(
                 f"refusing to remove {worktree}: not the merged issue worktree"
             )
