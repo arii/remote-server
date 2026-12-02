@@ -53,20 +53,20 @@ route to installed local models without disabling cloud globally or
 restarting the shared Ollama daemon. Keep agent `ASK_MODEL` aligned with
 the service's configured model.
 
-Hosted provider catalog includes Google, Groq, NVIDIA, OpenRouter,
+The hosted provider catalog can include Google, Groq, NVIDIA, OpenRouter,
 SambaNova, Cloudflare (with 10,000 daily free Neurons), Mistral, and Nebius.
-Google, Groq, NVIDIA, OpenRouter, SambaNova, and Cloudflare are free-only
-providers and serve only zero-priced models on the default route. Mistral
-is metered, not free-only: its API requires active billing, so Mistral
-attempts bill per token instead of serving as a zero-cost fallback, and
-when TWT_DAILY_BUDGET_USD is set they pass through the same daily budget
-gate as Nebius. Nebius remains the paid fallback.
+Provider and model eligibility comes from the live catalog, including current
+pricing and availability. Mistral and Nebius usage is metered and passes through
+the daily budget gate when `TWT_DAILY_BUDGET_USD` is set.
 
 ### Pipeline model routing
 
-The pipeline coder sends `route:strong` on its first call. TwT selects from its
-synced catalog under the queue's remaining issue budget. The pipeline sends no
-provider pins and does not preflight model availability.
+The pipeline coder sends `route:strong` on its first call. For each task, TwT
+chooses from its live, synced catalog by balancing completion efficacy against
+cost under the queue's remaining issue budget; it does not use a fixed provider
+order. The pipeline sends no provider pins and does not preflight model
+availability. `CODER_STRONG_MODEL` is a legacy override that is being removed,
+not the routing contract.
 
 Local and hosted traces share the same private database
 and appear together in `twt inspect` and `twt report`.
@@ -76,10 +76,10 @@ and 64000 serialized history characters. Oversized tool results and old
 assistant output are compacted before complete old tool exchanges are
 dropped; system/user instructions and the latest exchange are preserved.
 Oversized instructions fail rather than being silently discarded.
-TwT waits up to 60 seconds total per request for free-provider RPM or
-Retry-After cooldowns, with at most one retry of a free-provider 429.
-Paid fallback follows only after the free routes fail or exceed that bound.
-Zero-priced free attempts cost zero even when errors omit token usage.
+An eligible free-provider attempt can wait for RPM or Retry-After cooldowns,
+with a 60-second total request bound and at most one retry after a 429. These
+limits do not prescribe which provider TwT selects for a task. Zero-priced free
+attempts cost zero even when errors omit token usage.
 
 Hosted ledger costs use TwT's `x-cost-usd` header or `usage.cost`.
 Coder trace aggregation preserves the reported cost. Missing, partial,
@@ -90,7 +90,7 @@ of whether completion token usage is available.
 
 Each pipeline request carries a UUID trace ID, durably journaled under
 `<state>/receipts/`. On return, timeout, or cancellation the pipeline asks
-TwT's loopback-only `/v1/receipts` endpoint to stop undispatched fallbacks
+TwT's loopback-only `/v1/receipts` endpoint to stop undispatched requests
 and waits at most 200 seconds for already-dispatched calls to settle.
 Reconciliation joins exact IDs against ledger rows, refreshes aggregate
 costs, and inserts missing receipts without double billing. Unsettled or
@@ -98,7 +98,7 @@ unknown receipts fail closed; a journal can be resumed after a hard kill
 with `python3 -m backend.shared.twt_receipts <journal.jsonl>` using the original
 ledger/state environment. Receipt responses contain billing metadata, not
 prompts. TwT checks client disconnection again after cooldowns and before
-upstream dispatch, so a disconnected client cannot start paid fallback.
+upstream dispatch, so a disconnected client cannot start a paid request.
 
 Coder command execution remains the allowlisted `run_check` tool with its
 cwd pinned to the issue worktree. The disk backend deliberately does not
