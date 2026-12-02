@@ -514,7 +514,7 @@ class Pipeline:
 
     def _run_setup_commands(self, repo, commands):
         for name, command in commands:
-            result = s5tools.run_verification(self.worktree, command, repo)
+            result = s5tools.run_verification(self.worktree, command, repo, setup=True)
             ok = result.partition("\n")[0] == "exit=0"
             if audit := queue_audit.current.get():
                 audit.emit(
@@ -1081,6 +1081,8 @@ class Pipeline:
         except done_review.ReviewUnavailable as error:
             status, detail = "REVIEW_UNAVAILABLE", str(error)
             self.events.append({"stage": "review", "retry_at": error.retry_at})
+        except done_review.InvalidReviewVerdict as error:
+            status, detail = "REVIEW_INVALID", str(error)
         except Exception as error:
             status, detail = BLOCKED, f"{type(error).__name__}: {error}"
         return {
@@ -1088,6 +1090,7 @@ class Pipeline:
             "detail": detail,
             "worktree": self.worktree,
             "submit_url": self.submit_url,
+            **({"resume_review": True} if status == "REVIEW_INVALID" else {}),
             **(
                 {"already_resolved": self.already_resolved}
                 if self.already_resolved

@@ -122,23 +122,30 @@ def tag(result):
     return result
 
 
-def fetch(base_url, ids, *, uds=None):
+def fetch(base_url, ids, *, uds=None, timeout=10):
     if uds or twt_transport.uds_path():
         import httpx
 
-        with httpx.Client(**twt_transport.client_kwargs(uds=uds), timeout=10) as client:
-            response = client.post(
-                base_url.rstrip("/") + "/receipts",
-                json={"trace_ids": ids, "cancel": True},
-            )
-            response.raise_for_status()
-            return response.json()["receipts"]
+        try:
+            with httpx.Client(
+                **twt_transport.client_kwargs(uds=uds), timeout=timeout
+            ) as client:
+                response = client.post(
+                    base_url.rstrip("/") + "/receipts",
+                    json={"trace_ids": ids, "cancel": True},
+                )
+                response.raise_for_status()
+                return response.json()["receipts"]
+        except httpx.TimeoutException as error:
+            raise TimeoutError(
+                f"TwT receipt request timed out after {timeout:g}s"
+            ) from error
     request = urllib.request.Request(
         base_url.rstrip("/") + "/receipts",
         data=json.dumps({"trace_ids": ids, "cancel": True}).encode(),
         headers={"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(request, timeout=10) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.load(response)["receipts"]
 
 

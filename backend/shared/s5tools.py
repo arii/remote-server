@@ -64,6 +64,7 @@ REPO_CHECK_PREFIXES = {
 }
 INTEGRATION_COMMANDS = ContextVar("integration_commands", default=(None, ()))
 SETUP_COMMANDS = ContextVar("setup_commands", default=())
+SETUP_TIMEOUT = ContextVar("setup_timeout", default=None)
 SUBMIT_CONFIG = ContextVar("submit_config", default=None)
 PNPM_FROZEN_INSTALL = ("pnpm", "install", "--frozen-lockfile")
 WORKTREE_VENV_SETUP = ("python3", "-m", "venv", "--system-site-packages", ".venv")
@@ -541,7 +542,16 @@ def run_repo_command(checkout, command, repo=None):
     return run_verification(checkout, argv, repo)
 
 
-def run_verification(checkout, argv, repo):
+def setup_timeout(value):
+    if value is None:
+        return CHECK_TIMEOUT
+    if type(value) is not int or value <= 0:
+        raise ValueError("setup timeout must be a positive integer in seconds")
+    return value
+
+
+def run_verification(checkout, argv, repo, *, setup=False):
+    timeout = setup_timeout(SETUP_TIMEOUT.get()) if setup else CHECK_TIMEOUT
     try:
         if tuple(argv) == WORKTREE_VENV_SETUP:
             venv = os.path.join(checkout, ".venv")
@@ -555,12 +565,12 @@ def run_verification(checkout, argv, repo):
                 cwd=cwd,
                 capture_output=True,
                 text=True,
-                timeout=CHECK_TIMEOUT,
+                timeout=timeout,
                 env=env,
                 check=False,
             )
     except subprocess.TimeoutExpired:
-        return f"TIMEOUT after {CHECK_TIMEOUT}s: {shlex.join(argv)[:200]}"
+        return f"TIMEOUT after {timeout}s: {shlex.join(argv)[:200]}"
     except OSError as exc:
         return f"exec failed: {exc}"
     out = ((proc.stdout or "") + (proc.stderr or ""))[-CHECK_OUTPUT_LIMIT:]
