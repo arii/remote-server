@@ -9,7 +9,7 @@ No provider credentials belong in queue configuration.
 import argparse
 import collections
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import datetime
 from decimal import Decimal, ROUND_FLOOR
 import fcntl
@@ -574,6 +574,45 @@ class QueueLedger:
         self.session_base_url = config.get("session_base_url")
         self.status, self.status_path = status, status_path
         self.run_id = uuid.uuid4().hex[:12]
+        self.review_pool = None
+        self.pending_review = None
+        self.finished_review = None
+
+    @contextmanager
+    def dispatch_reviews(self):
+        self.status.pop("reviewing_pr", None)
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                self.review_pool = pool
+                yield
+            self.collect_review()
+        finally:
+            self.review_pool = None
+            if self.status.pop("reviewing_pr", None) is not None:
+                write_json(self.status_path, self.status)
+
+    def review_result(self, config, key, entry, view):
+        target = (key, view["headRefOid"], view["baseRefOid"])
+        if self.finished_review and self.finished_review[0] == target:
+            return self.finished_review[1]
+        if self.pending_review is not None:
+            return None
+        future = self.review_pool.submit(review_pr, config, key, dict(entry), view)
+        self.pending_review = (target, future)
+        self.status["reviewing_pr"] = key
+        write_json(self.status_path, self.status)
+        return None
+
+    def collect_review(self):
+        self.finished_review = None
+        if self.pending_review is None or not self.pending_review[1].done():
+            return
+        target, future = self.pending_review
+        self.pending_review = None
+        self.status.pop("reviewing_pr", None)
+        write_json(self.status_path, self.status)
+        with issue_safety(self.status, self.status_path, target[0], park=False):
+            self.finished_review = (target, future.result())
 
     @staticmethod
     def url(key):
@@ -628,6 +667,7 @@ class QueueLedger:
         from backend.merge_gated import merge_hold_labels
         from backend.shared.done_review import verdict_schema_errors
 
+        self.collect_review()
         self.reconcile_post_merge_ci(config, only)
         waiting = False
         for key, entry in list(self.status.get("ledger_open_prs", {}).items()):
@@ -636,6 +676,9 @@ class QueueLedger:
             if only is not None and key not in only:
                 continue
             if key == self.status.get("retry") or key in active_claims(self.status):
+                continue
+            if key == self.status.get("reviewing_pr"):
+                waiting = True
                 continue
             with issue_safety(self.status, self.status_path, key, park=False):
                 repo, number = key.rsplit("#", 1)
@@ -770,7 +813,10 @@ class QueueLedger:
                         }
                         if entry.get("invalid_review") == invalid:
                             continue
-                        review = review_pr(config, key, entry, view)
+                        review = self.review_result(config, key, entry, view)
+                        if review is None:
+                            waiting = True
+                            continue
                         if review.get("stopped") is True:
                             print(review["line"], flush=True)
                             return True
@@ -4036,7 +4082,11 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
     revision = factory_revision(pipeline_checkout)
     source = Path(__file__).read_text()
     status_path = root / "status.json"
-    with supervisor_lock(root, status_path), draining_workers() as workers:
+    with (
+        supervisor_lock(root, status_path),
+        draining_workers() as workers,
+        ExitStack() as stack,
+    ):
         # queue_status reads this to tell a live supervisor from a --retry
         # holding the same lock while the service is stopped.
         (root / "supervisor.pid").write_text(str(os.getpid()))
@@ -4051,6 +4101,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
         reconcile_completed(config, root, status)
         write_json(status_path, status)
         ledger = QueueLedger(config, status, status_path)
+        stack.enter_context(ledger.dispatch_reviews())
         ledger.boundary()
         retry_key = next(iter(only)) if retry else None
         if retry_key and status.get("retry"):
@@ -4208,6 +4259,10 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 if stopping or (root / "STOP").exists():
                     continue
                 if only is not None and waiting:
+                    if ledger.pending_review:
+                        merge_deadline = None
+                        time.sleep(1)
+                        continue
                     if merge_deadline is None:
                         merge_deadline = time.monotonic() + 300
                         print(
@@ -4276,6 +4331,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
             pending = []
             for issue in issues:
                 key = f"{issue['repo']}#{issue['number']}"
+                if key == status.get("reviewing_pr"):
+                    continue
                 entry = status.get("ledger_open_prs", {}).get(key, {})
                 if (
                     entry.get("review_retry_at", 0) > eligible_at
@@ -4695,6 +4752,9 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
             if not is_standing:
                 if remaining_pending:
                     continue
+                if ledger.pending_review:
+                    time.sleep(1)
+                    continue
                 if only is not None and any(
                     key in status.get("ledger_open_prs", {}) for key in only
                 ):
@@ -4708,7 +4768,11 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 )
                 wake_at = time.monotonic() + idle_delay
                 while (remaining := wake_at - time.monotonic()) > 0:
-                    if stopping or (root / "STOP").exists():
+                    if (
+                        stopping
+                        or (root / "STOP").exists()
+                        or (ledger.pending_review and ledger.pending_review[1].done())
+                    ):
                         break
                     time.sleep(min(1, remaining))
     return 0
@@ -4790,7 +4854,10 @@ def _queue_state(config, now=None):
         else:
             return "DOWN runner heartbeat missing. Next action: Restart Service"
     active = active_claims(status)
+    reviewing = status.get("reviewing_pr")
     if not active:
+        if reviewing:
+            return f"REVIEWING {reviewing}. Next action: Await exact-head review"
         return "IDLE nothing claimed. Next action: Ready"
     for key, started_at in active.items():
         repo, number = key.rsplit("#", 1)
@@ -4799,7 +4866,8 @@ def _queue_state(config, now=None):
         quiet = (now or time.time()) - activity
         if quiet > config.get("stall_seconds", STALL_SECONDS):
             return f"STALLED {key} no activity for {int(quiet)}s. Next action: Investigate/Restart"
-    return f"RUNNING {', '.join(active)} active"
+    output = f"RUNNING {', '.join(active)} active"
+    return f"{output} | REVIEWING {reviewing}" if reviewing else output
 
 
 def print_queue_proof(config, issue_key=None, reader=None):

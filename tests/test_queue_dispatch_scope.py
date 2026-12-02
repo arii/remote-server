@@ -1,6 +1,7 @@
 """Regression coverage for review dispatch and scoped coder writes."""
 
 from contextlib import redirect_stdout
+from concurrent.futures import Future
 import io
 import json
 import os
@@ -992,15 +993,78 @@ class ReviewDispatch(unittest.TestCase):
             root = Path(directory)
             config = {"state_dir": directory}
             ledger = queue_runner.QueueLedger(config, status, root / "status.json")
-            with patch.multiple(
-                queue_runner,
-                pr_head=lambda *_: view,
-                issue_view=lambda *_: {"state": "OPEN"},
-                comment_review=lambda *_: None,
-                head_ci=lambda _: "green",
-                review_pr=lambda *_: verdict,
+            with (
+                patch.multiple(
+                    queue_runner,
+                    pr_head=lambda *_: view,
+                    issue_view=lambda *_: {"state": "OPEN"},
+                    comment_review=lambda *_: None,
+                    head_ci=lambda _: "green",
+                    review_pr=lambda *_: verdict,
+                ),
+                ledger.dispatch_reviews(),
             ):
+                ledger.reconcile_prs(config, None)
+                ledger.pending_review[1].result(timeout=5)
                 ledger.reconcile_prs(config, None)
         self.assertEqual(entry["review"], verdict)
         self.assertNotIn(key, status["completed"])
         self.assertIn(key, status["resume"])
+
+    def test_in_flight_review_does_not_block_reconciliation_or_authorize_stale_result(
+        self,
+    ):
+        first, second = "owner/repo#1", "owner/other#2"
+        entries = {
+            first: {
+                "pr": "https://github.com/owner/repo/pull/10",
+                "worktree": "/first",
+            },
+            second: {
+                "pr": "https://github.com/owner/other/pull/20",
+                "worktree": "/second",
+            },
+        }
+        status = {"completed": [first, second], "ledger_open_prs": entries}
+        views = {
+            entry["pr"]: {
+                "state": "OPEN",
+                "isDraft": False,
+                "headRefName": f"agent/issue-{key.rsplit('#', 1)[1]}",
+                "headRefOid": "head",
+                "baseRefOid": "base",
+            }
+            for key, entry in entries.items()
+        }
+        first_review, next_review = Future(), Future()
+        pool = Mock()
+        pool.submit.side_effect = [first_review, next_review]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = {"state_dir": directory}
+            ledger = queue_runner.QueueLedger(config, status, root / "status.json")
+            ledger.review_pool = pool
+            with (
+                patch.object(
+                    queue_runner, "pr_head", side_effect=lambda *args: views[args[-1]]
+                ) as pr_head,
+                patch.object(
+                    queue_runner, "issue_view", return_value={"state": "OPEN"}
+                ),
+                patch.object(queue_runner, "comment_review", return_value=None),
+                patch.object(
+                    queue_runner,
+                    "head_ci",
+                    side_effect=["green", "pending", "pending", "green", "pending"],
+                ),
+            ):
+                self.assertTrue(ledger.reconcile_prs(config, None))
+                self.assertEqual(status["reviewing_pr"], first)
+                self.assertTrue(ledger.reconcile_prs(config, None))
+                self.assertEqual(pr_head.call_args.args[-1], entries[second]["pr"])
+                pool.submit.assert_called_once()
+                views[entries[first]["pr"]]["headRefOid"] = "new-head"
+                first_review.set_result({"verdict": {"unmet": ["stale"]}})
+                self.assertTrue(ledger.reconcile_prs(config, None))
+                self.assertEqual(ledger.pending_review[0], (first, "new-head", "base"))
+                self.assertNotIn("review", entries[first])
