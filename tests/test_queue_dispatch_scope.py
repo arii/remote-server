@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from backend.pr_gates import evaluate_merge_gates
-from backend.shared import done_review, github_app_push, s5tools
+from backend.shared import done_review, github_app_push, queue_audit, s5tools
 from backend.shared.queue_audit import IssueHold, QueueAudit
 from scripts import queue_runner
 
@@ -37,6 +37,114 @@ class LedgerDiscovery(unittest.TestCase):
         self.assertEqual(
             gh.call_args.args[0][-1], "repos/owner/repo/issues?state=open&per_page=100"
         )
+
+
+class UpstreamCIRefresh(unittest.TestCase):
+    def test_refresh_pushes_a_merge_with_app_credentials_without_code_repair(self):
+        repo, key = "owner/repo", "owner/repo#1"
+        url = f"https://github.com/{repo}/pull/2"
+        workflow = ".github/workflows/ci.yml"
+        pr = {
+            "state": "OPEN",
+            "headRefName": "agent/issue-1",
+            "headRefOid": "head",
+            "baseRefName": "main",
+            "baseRefOid": "base",
+            "isDraft": False,
+            "labels": [],
+            "statusCheckRollup": [
+                {
+                    "name": "build",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                    "detailsUrl": f"https://github.com/{repo}/actions/runs/1/job/1",
+                },
+            ],
+        }
+        responses = {
+            f"repos/{repo}": {"default_branch": "main"},
+            f"repos/{repo}/actions/runs/1": {
+                "path": workflow,
+                "head_sha": "head",
+                "workflow_id": 7,
+            },
+            f"repos/{repo}/actions/workflows/7/runs?head_sha=base&status=completed&per_page=100": {
+                "workflow_runs": [{"id": 2, "head_sha": "base", "head_branch": "main"}]
+            },
+            f"repos/{repo}/actions/runs/2/jobs?per_page=100": {
+                "jobs": [{"name": "build", "conclusion": "success"}]
+            },
+        }
+
+        for touched, expected in ((True, False), (False, True)):
+            with (
+                self.subTest(pr_touched_workflow=touched),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                entry = {
+                    "pr": url,
+                    "issue": {},
+                    "worktree": "/saved",
+                    "ci_repair": {"head": "head"},
+                }
+                status = {"completed": [], "ledger_open_prs": {key: entry}}
+                config = {"state_dir": directory, "repo_paths": {repo: "/checkout"}}
+                ledger = queue_runner.QueueLedger(
+                    config, status, Path(directory) / "status.json"
+                )
+
+                def command(argv, operation):
+                    if argv[:2] == ["gh", "api"]:
+                        return json.dumps(responses[argv[-1]])
+                    if "diff" in argv:
+                        return workflow if touched or "base" in argv else ""
+                    if "fetch" in argv:
+                        return ""
+                    if "merge-base" in argv:
+                        return "ancestor"
+                    if "merge-tree" in argv:
+                        return "tree"
+                    self.assertIn("commit-tree", argv)
+                    self.assertEqual(argv[-6:-2], ["-p", "head", "-p", "base"])
+                    return "updated"
+
+                with (
+                    patch.object(queue_runner, "pr_head", return_value=pr),
+                    patch.object(
+                        queue_runner,
+                        "issue_view",
+                        return_value={"state": "OPEN", "labels": []},
+                    ),
+                    patch.object(queue_runner, "comment_review", return_value=None),
+                    patch.object(queue_runner, "checked_command", side_effect=command),
+                    patch.object(ledger, "post"),
+                    patch.object(
+                        github_app_push, "push_environment", return_value={"app": "env"}
+                    ) as app,
+                    patch.object(
+                        queue_runner.subprocess,
+                        "run",
+                        return_value=subprocess.CompletedProcess([], 0),
+                    ) as push,
+                ):
+                    ledger.reconcile_prs(config, None)
+                    if expected:
+                        self.assertTrue(ledger.reconcile_prs(config, None))
+                if expected:
+                    app.assert_called_once_with("/checkout", repo)
+                    push.assert_called_once()
+                    self.assertEqual(
+                        push.call_args.args[0][-3:],
+                        ["push", "origin", "updated:refs/heads/agent/issue-1"],
+                    )
+                    self.assertEqual(push.call_args.kwargs["env"], {"app": "env"})
+                    self.assertNotIn("ci_repair", entry)
+                    self.assertEqual(
+                        entry["upstream_ci_refresh"]["workflows"], [workflow]
+                    )
+                else:
+                    push.assert_not_called()
+                    self.assertEqual(entry["ci_repair"]["head"], "head")
 
 
 class FactoryWorktreeSetup(unittest.TestCase):
@@ -152,6 +260,34 @@ class GitHubAppPush(unittest.TestCase):
 
 
 class CoderScope(unittest.TestCase):
+    def test_saved_protected_restore_refusal_is_a_factory_blocker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "audit-old.jsonl").write_text(
+                json.dumps(
+                    {
+                        "type": "tool",
+                        "status": "rejected",
+                        "result": "REJECTED: protected or untracked path not named in issue: .github/workflows/ci.yml",
+                    }
+                )
+            )
+            self.assertTrue(
+                queue_runner.factory_clarification(
+                    root,
+                    {
+                        "attempt_id": "old",
+                        "halt_queue": False,
+                        "reconciliation": {"reconciled": True},
+                        "result": {
+                            "infeasible": {
+                                "blocker": "Repository tooling prevents restoring files outside the issue's named paths."
+                            }
+                        },
+                    },
+                )
+            )
+
     def repo(self, root):
         subprocess.run(["git", "init", "-q", root], check=True)
         for name in (
@@ -193,6 +329,56 @@ class CoderScope(unittest.TestCase):
             self.assertFalse(audit.can_write(".env"))
             self.assertFalse(audit.can_write(".github/workflows/ci.yml"))
             self.assertFalse(audit.can_write("pnpm-lock.yaml"))
+
+    def test_restore_reinstates_default_bytes_and_clears_superseded_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "checkout"
+            root.mkdir()
+            self.repo(root)
+            git = ["git", "-C", root]
+            subprocess.run(
+                [*git, "update-ref", "refs/remotes/origin/leader", "HEAD"], check=True
+            )
+            (root / "pnpm-lock.yaml").unlink()
+            (root / ".github/workflows/ci.yml").write_text("superseded")
+            (root / "superseded.ts").write_text("untracked")
+            (root / "link").symlink_to(root.parent)
+            subprocess.run([*git, "add", "-u"], check=True)
+            with patch("backend.shared.queue_audit.subprocess.run"):
+                audit = QueueAudit(root.parent, "restore", "unused")
+            audit.bind(root, "")
+            for path in ("pnpm-lock.yaml", ".github/workflows/ci.yml", "superseded.ts"):
+                args = {"file_path": path}
+                signature, feedback = audit.before_tool(queue_audit.RESTORE_TOOL, args)
+                self.assertIsNone(feedback)
+                result = audit.restore_default_file(path, "leader")
+                self.assertIn("against origin/leader", result)
+                audit.after_tool(
+                    queue_audit.RESTORE_TOOL,
+                    args,
+                    result,
+                    "success",
+                    mutation_applied=True,
+                    signature=signature,
+                )
+            self.assertEqual((root / "pnpm-lock.yaml").read_bytes(), b"")
+            self.assertEqual((root / ".github/workflows/ci.yml").read_bytes(), b"")
+            self.assertFalse((root / "superseded.ts").exists())
+            self.assertEqual(subprocess.check_output([*git, "diff", "HEAD"]), b"")
+            self.assertEqual(
+                audit.coder_paths(root.parent),
+                {"pnpm-lock.yaml", ".github/workflows/ci.yml", "superseded.ts"},
+            )
+            self.assertTrue(
+                audit.restore_default_file("link/escape", "leader").startswith(
+                    "REJECTED:"
+                )
+            )
+            self.assertTrue(
+                audit.restore_default_file(".git/config", "leader").startswith(
+                    "REJECTED:"
+                )
+            )
 
     def test_explicit_and_existing_backticked_paths_authorize_protected_edits(self):
         with tempfile.TemporaryDirectory() as directory:

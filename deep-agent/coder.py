@@ -72,7 +72,11 @@ CODER_DB = os.path.join(HERE, ".coder_threads", "coder.db")
 
 DEFAULT_TIMEOUT = 1800
 EXISTING_FILE_EDITS = frozenset({"edit_file", "replace_lines"})
-MUTATING_TOOLS = EXISTING_FILE_EDITS | {"write_file", "delete"}
+MUTATING_TOOLS = EXISTING_FILE_EDITS | {
+    "write_file",
+    "delete",
+    queue_audit.RESTORE_TOOL,
+}
 SYNTAX_REJECTION = "No changes written"
 ALREADY_APPLIED = "already_applied"
 DEFAULT_VERIFY_ROUNDS = 2
@@ -922,6 +926,10 @@ def is_file_mutation(call, result):
         call["name"] in MUTATING_TOOLS
         and getattr(result, "status", None) == "success"
         and not is_applied_replay(call, result)
+        and (
+            call["name"] != queue_audit.RESTORE_TOOL
+            or str(getattr(result, "content", "")).startswith("Restored and verified ")
+        )
     )
 
 
@@ -1420,7 +1428,9 @@ def worktree_file_middleware(
         historical_read = (
             call["name"] == "read_file" and call["args"].get("ref") is not None
         )
-        if not historical_read and call["name"] in MUTATING_TOOLS | {
+        if not historical_read and call["name"] in MUTATING_TOOLS - {
+            queue_audit.RESTORE_TOOL
+        } | {
             "ls",
             "read_file",
             "glob",

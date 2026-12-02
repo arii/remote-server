@@ -685,6 +685,12 @@ class QueueLedger:
                         raise SafetyStop(f"missing issue worktree for {url}")
                     if view["isDraft"]:
                         raise SafetyStop(f"factory PR is still a draft: {url}")
+                    if (
+                        entry.get("upstream_ci_refresh", {}).get("previous_head")
+                        == view["headRefOid"]
+                    ):
+                        waiting = True
+                        continue
                     findings = comment_review(config, key, view)
                     if findings:
                         if entry.get("review") != findings:
@@ -692,11 +698,21 @@ class QueueLedger:
                     ci = head_ci(view)
                     if ci == "failed":
                         head = view["headRefOid"]
+                        if refresh_failed_ci_from_default(config, key, entry, view):
+                            entry.pop("ci_repair", None)
+                            entry.pop("failed_head", None)
+                            if key not in self.status["completed"]:
+                                self.status["completed"].append(key)
+                            write_json(self.status_path, self.status)
+                            waiting = True
+                            continue
                         if entry.get("ci_repair", {}).get("head") != head:
                             entry["ci_repair"] = {
                                 "head": head,
                                 "checks": failed_ci_feedback(self.gh, repo, view),
                             }
+                            if entry.get("upstream_ci_refresh", {}).get("head") == head:
+                                entry["ci_repair"]["upstream_refresh_head"] = head
                             write_json(self.status_path, self.status)
                         if entry.get("failed_head") != head:
                             entry["failed_head"] = head
@@ -2401,7 +2417,7 @@ def matches_factory_tool_blocker(row, reason):
         or (
             row.get("status") == "rejected"
             and re.search(
-                r"\b(scope|explicitly named|target paths?|target files?)\b",
+                r"\b(scope|explicitly named|target paths?|target files?|restor\w*)\b",
                 reason,
                 re.I,
             )
@@ -3331,6 +3347,156 @@ def failed_ci_checks(pr):
     ]
 
 
+def upstream_workflow_fixes(gh, repo, pr, git, merge_base):
+    def query(endpoint):
+        return json.loads(checked_command(gh + ["api", endpoint], endpoint))
+
+    base, head = pr["baseRefOid"], pr["headRefOid"]
+    branch = pr["baseRefName"]
+    fixes = set()
+    if query(f"repos/{repo}")["default_branch"] != branch:
+        return fixes
+    for check in failed_ci_checks(pr):
+        link = re.fullmatch(
+            rf"https://github\.com/{re.escape(repo)}/actions/runs/(\d+)/job/(\d+)",
+            str(check.get("detailsUrl")),
+        )
+        if not link or not check.get("name"):
+            return set()
+        run = query(f"repos/{repo}/actions/runs/{link[1]}")
+        workflow = run.get("path", "").partition("@")[0]
+        if (
+            run.get("head_sha") != head
+            or not re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", workflow)
+            or not isinstance(run.get("workflow_id"), int)
+        ):
+            return set()
+
+        def changed(tip):
+            return checked_command(
+                git + ["diff", "--name-only", merge_base, tip, "--", workflow],
+                f"compare {workflow} with PR merge base",
+            )
+
+        if changed(head) or not changed(base):
+            return set()
+        runs = query(
+            f"repos/{repo}/actions/workflows/{run['workflow_id']}/runs"
+            f"?head_sha={base}&status=completed&per_page=100"
+        )["workflow_runs"]
+        passed = False
+        for candidate in runs:
+            if candidate["head_sha"] != base or candidate["head_branch"] != branch:
+                continue
+            jobs = query(
+                f"repos/{repo}/actions/runs/{candidate['id']}/jobs?per_page=100"
+            )["jobs"]
+            if any(
+                job["name"] == check["name"] and job["conclusion"] == "success"
+                for job in jobs
+            ):
+                passed = True
+                break
+        if not passed:
+            return set()
+        fixes.add(workflow)
+    return fixes
+
+
+def refresh_failed_ci_from_default(config, key, entry, pr):
+    from backend.merge_gated import merge_hold_labels
+    from backend.shared import github_app_push
+
+    repo, number = key.rsplit("#", 1)
+    base, head = pr["baseRefOid"], pr["headRefOid"]
+    if (
+        base == head
+        or merge_hold_labels(pr["labels"])
+        or configured_hold(config, repo, number)
+    ):
+        return False
+    checkout = config["repo_paths"][repo]
+    git = ["git", "-C", checkout, "--literal-pathspecs"]
+    checked_command(
+        git + ["fetch", "--no-write-fetch-head", "origin", head, base],
+        f"fetch exact CI repair commits for {key}",
+    )
+    ancestor = checked_command(
+        git + ["merge-base", head, base], "find PR merge base"
+    ).strip()
+    if ancestor == base:
+        return False
+    try:
+        fixes = upstream_workflow_fixes(
+            config.get("gh_command", ["gh"]), repo, pr, git, ancestor
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        raise SafetyStop(
+            f"invalid GitHub workflow evidence for {key}: {error}"
+        ) from error
+    if not fixes:
+        return False
+    issue = issue_view(config, key, "state,labels")
+    if issue["state"] != "OPEN" or any(
+        label["name"] in {"hold", "needs-info"} for label in issue["labels"]
+    ):
+        return False
+    tree = checked_command(
+        git + ["merge-tree", "--write-tree", head, base],
+        f"merge default branch into {key}",
+    ).strip()
+    updated = checked_command(
+        git
+        + [
+            "commit-tree",
+            tree,
+            "-p",
+            head,
+            "-p",
+            base,
+            "-m",
+            f"Merge {pr['baseRefName']} for upstream CI fix",
+        ],
+        f"record upstream CI merge for {key}",
+    ).strip()
+    fresh = pr_head(config, repo, entry["pr"])
+    if (
+        Path(config["state_dir"], "STOP").exists()
+        or fresh["state"] != "OPEN"
+        or fresh["headRefOid"] != head
+        or fresh["baseRefOid"] != base
+        or fresh["baseRefName"] != pr["baseRefName"]
+        or fresh["headRefName"] != pr["headRefName"]
+        or merge_hold_labels(fresh["labels"])
+    ):
+        return False
+    try:
+        result = subprocess.run(
+            git + ["push", "origin", f"{updated}:refs/heads/{pr['headRefName']}"],
+            env=github_app_push.push_environment(checkout, repo),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+        raise SafetyStop(f"App push of upstream CI merge for {key}: {error}") from error
+    if result.returncode:
+        raise SafetyStop(
+            f"App push of upstream CI merge for {key}: {result.stderr.strip()}"
+        )
+    entry["upstream_ci_refresh"] = {
+        "previous_head": head,
+        "head": updated,
+        "base": base,
+        "workflows": sorted(fixes),
+    }
+    print(
+        f"CI REFRESH {key} {head} -> {updated}: {', '.join(sorted(fixes))} passed on {base}",
+        flush=True,
+    )
+    return True
+
+
 def failed_ci_feedback(gh, repo, pr):
     from backend.shared.queue_audit import QueueAudit
 
@@ -4147,6 +4313,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                                 "head": ci_repair["head"],
                                 "checks": ci_repair["checks"],
                             }
+                            if refreshed_head := ci_repair.get("upstream_refresh_head"):
+                                ci_feedback["upstream_refresh_head"] = refreshed_head
                         resume_review = (
                             not ci_feedback
                             and (
