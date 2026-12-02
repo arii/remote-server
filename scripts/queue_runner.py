@@ -537,6 +537,8 @@ class QueueLedger:
         print(review["line"], flush=True)
 
     def reconcile_prs(self, config, only):
+        from backend.shared.done_review import verdict_schema_errors
+
         waiting = False
         for key, entry in list(self.status.get("ledger_open_prs", {}).items()):
             if (Path(config["state_dir"]) / "STOP").exists():
@@ -594,9 +596,11 @@ class QueueLedger:
                     continue
                 head = view["headRefOid"]
                 review = entry.get("review", {})
+                verdict = review.get("verdict", {})
                 if (
                     review.get("head") != head
                     or review.get("base") != view["baseRefOid"]
+                    or (not verdict.get("unmet") and verdict_schema_errors(verdict))
                 ):
                     if entry.get("review_retry_at", 0) > time.time():
                         waiting = True
@@ -1150,6 +1154,7 @@ def worker(job_dir):
             instance.review_feedback = job.get("review_feedback")
             instance.ci_feedback = job.get("ci_feedback")
             instance.default_branch_ci = job.get("default_branch_ci")
+            instance.saved_pr_ci = job.get("saved_pr_ci")
             instance.resume_review = job.get("resume_review", False)
             instance.reviewed_head = job.get("reviewed_head")
             instance.prior_coder_models = prior_coder_models(directory)
@@ -1783,7 +1788,21 @@ def checked_command(argv, operation):
     return result.stdout
 
 
-DEFAULT_BRANCH_CHECKS = """
+CHECK_CONTEXT_FIELDS = """
+... on CheckRun {
+name status conclusion detailsUrl startedAt
+checkSuite {
+app { databaseId }
+branch { name }
+createdAt
+workflowRun { workflow { name } }
+}
+}
+... on StatusContext { context state targetUrl createdAt }
+"""
+
+DEFAULT_BRANCH_CHECKS = (
+    """
 query($owner:String!, $repo:String!) {
   repository(owner:$owner, name:$repo) {
     defaultBranchRef {
@@ -1797,16 +1816,7 @@ query($owner:String!, $repo:String!) {
                 contexts(first:50) {
                   pageInfo { hasNextPage }
                   nodes {
-                    ... on CheckRun {
-                      name status conclusion detailsUrl startedAt
-                      checkSuite {
-                        app { databaseId }
-                        branch { name }
-                        createdAt
-                        workflowRun { workflow { name } }
-                      }
-                    }
-                    ... on StatusContext { context state targetUrl createdAt }
+                    %s
                   }
                 }
               }
@@ -1818,6 +1828,62 @@ query($owner:String!, $repo:String!) {
   }
 }
 """
+    % CHECK_CONTEXT_FIELDS
+)
+
+PR_HEAD_CHECKS = (
+    """
+query($owner:String!, $repo:String!, $head:GitObjectID!, $cursor:String) {
+  repository(owner:$owner, name:$repo) {
+    object(oid:$head) {
+      ... on Commit {
+        oid
+        statusCheckRollup {
+          contexts(first:50, after:$cursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes { %s }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+    % CHECK_CONTEXT_FIELDS
+)
+
+
+def collect_check_observations(observations, head, checks, branch=None):
+    for check in checks:
+        if "context" in check:
+            observations[(check["context"], None)].append(
+                {
+                    "status": check["state"],
+                    "url": check["targetUrl"],
+                    "observed_at": check["createdAt"],
+                    "commit": head,
+                }
+            )
+            continue
+        suite = check["checkSuite"]
+        if branch is not None and (suite.get("branch") or {}).get("name") != branch:
+            continue
+        workflow = ((suite.get("workflowRun") or {}).get("workflow") or {}).get("name")
+        app = (suite.get("app") or {}).get("databaseId")
+        names = [check["name"]]
+        if workflow:
+            names.append(f"{workflow} / {check['name']}")
+        observation = {
+            "status": check["status"],
+            "conclusion": check["conclusion"],
+            "url": check["detailsUrl"],
+            "observed_at": check["startedAt"] or suite["createdAt"],
+            "commit": head,
+        }
+        for context in names:
+            observations[(context, app)].append(observation)
+            if app is not None:
+                observations[(context, None)].append(observation)
 
 
 def default_branch_ci(gh, repo):
@@ -1887,38 +1953,9 @@ def default_branch_ci(gh, repo):
                 continue
             contexts = rollup["contexts"]
             truncated |= contexts["pageInfo"]["hasNextPage"]
-            for check in contexts["nodes"]:
-                if "context" in check:
-                    observations[(check["context"], None)].append(
-                        {
-                            "status": check["state"],
-                            "url": check["targetUrl"],
-                            "observed_at": check["createdAt"],
-                            "commit": commit["oid"],
-                        }
-                    )
-                    continue
-                suite = check["checkSuite"]
-                if (suite.get("branch") or {}).get("name") != branch:
-                    continue
-                workflow = ((suite.get("workflowRun") or {}).get("workflow") or {}).get(
-                    "name"
-                )
-                app = (suite.get("app") or {}).get("databaseId")
-                names = [check["name"]]
-                if workflow:
-                    names.append(f"{workflow} / {check['name']}")
-                observation = {
-                    "status": check["status"],
-                    "conclusion": check["conclusion"],
-                    "url": check["detailsUrl"],
-                    "observed_at": check["startedAt"] or suite["createdAt"],
-                    "commit": commit["oid"],
-                }
-                for context in names:
-                    observations[(context, app)].append(observation)
-                    if app is not None:
-                        observations[(context, None)].append(observation)
+            collect_check_observations(
+                observations, commit["oid"], contexts["nodes"], branch
+            )
         evidence["commits_examined"] = len(commits)
         if truncated:
             evidence["coverage_note"] = (
@@ -1936,6 +1973,79 @@ def default_branch_ci(gh, repo):
                 )
     except (SafetyStop, ValueError, KeyError, TypeError) as error:
         evidence["history_fetch_error"] = error_detail(error)
+    return evidence
+
+
+def saved_pr_ci(config, repo, url, branch_ci):
+    from backend.shared.queue_audit import QueueAudit
+
+    evidence = {"url": url}
+    try:
+        view = pr_head(config, repo, url)
+        if view["state"] != "OPEN":
+            raise ValueError(f"Saved PR is {view['state']}, not open")
+        head = evidence["head"] = view["headRefOid"]
+        if "fetch_error" in branch_ci:
+            raise ValueError(
+                "Required contexts unavailable; see default-branch fetch error"
+            )
+        required = branch_ci["required_contexts"]
+        observations = collections.defaultdict(list)
+        if required:
+            owner, name = repo.split("/", 1)
+            args = config.get("gh_command", ["gh"]) + [
+                "api",
+                "graphql",
+                "-f",
+                f"owner={owner}",
+                "-f",
+                f"repo={name}",
+                "-f",
+                f"head={head}",
+                "-f",
+                f"query={PR_HEAD_CHECKS}",
+            ]
+            cursors = set()
+            cursor = []
+            while True:
+                commit = json.loads(
+                    checked_command(args + cursor, "fetch saved PR head checks")
+                )["data"]["repository"]["object"]
+                if commit["oid"] != head:
+                    raise ValueError("GitHub returned checks for a different PR commit")
+                rollup = commit["statusCheckRollup"]
+                if not rollup:
+                    break
+                contexts = rollup["contexts"]
+                collect_check_observations(observations, head, contexts["nodes"])
+                page = contexts["pageInfo"]
+                if not page["hasNextPage"]:
+                    break
+                next_cursor = page["endCursor"]
+                if not next_cursor or next_cursor in cursors:
+                    raise ValueError(
+                        "GitHub returned an invalid next check-results page"
+                    )
+                cursors.add(next_cursor)
+                cursor = ["-f", f"cursor={next_cursor}"]
+        results = []
+        for row in required:
+            result = {
+                key: row[key] for key in ("context", "ruleset_id", "integration_id")
+            }
+            matches = observations[(row["context"], row["integration_id"])]
+            if matches:
+                result["latest_observed"] = max(
+                    matches, key=lambda item: item["observed_at"]
+                )
+            else:
+                result["result_note"] = "No matching result on this PR head."
+            results.append(result)
+        evidence["required_contexts"] = results
+    except (SafetyStop, ValueError, KeyError, TypeError) as error:
+        evidence["fetch_error"] = QueueAudit.redact(ANSI_ESCAPE.sub("", str(error)))[
+            :350
+        ]
     return evidence
 
 
@@ -2815,6 +2925,12 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     )
                 )
                 branch_ci = default_branch_ci(ledger.gh, issue["repo"])
+                saved_pr = status.get("ledger_open_prs", {}).get(key)
+                pr_ci = (
+                    saved_pr_ci(config, issue["repo"], saved_pr["pr"], branch_ci)
+                    if saved_pr
+                    else None
+                )
                 if stopping or (root / "STOP").exists():
                     break
                 job = {
@@ -2840,6 +2956,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     "review_feedback": review_feedback,
                     "ci_feedback": ci_feedback,
                     "default_branch_ci": branch_ci,
+                    "saved_pr_ci": pr_ci,
                     "resume_review": resume_review,
                     "reviewed_head": pr_review.get("head") if review_feedback else None,
                     "stalled_models": stalled_models(directory, stall["attempt_id"])

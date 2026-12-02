@@ -184,6 +184,7 @@ class Pipeline:
         self.review_feedback = None
         self.ci_feedback = None
         self.default_branch_ci = None
+        self.saved_pr_ci = None
         self.resume_review = False
         self.reviewed_head = None
         self.prior_coder_models = set()
@@ -379,6 +380,13 @@ class Pipeline:
                 "and their latest observed default-branch results. These are evidence "
                 "about the default branch, not proof that this worktree passed CI:\n"
                 + json.dumps(self.default_branch_ci, ensure_ascii=False)
+            )
+        if self.saved_pr_ci:
+            issue += (
+                "\n\nGitHub evidence captured at dispatch: required checks on the "
+                "saved PR head below. These results apply to that commit only, "
+                "not to subsequent worktree changes:\n"
+                + json.dumps(self.saved_pr_ci, ensure_ascii=False)
             )
         if self.stall_reason:
             issue += (

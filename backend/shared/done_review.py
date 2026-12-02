@@ -14,6 +14,7 @@ MOCK = re.compile(
 INLINE_DIFF_CHARS = 12_000
 PATCH_READ_CHARS = 8_000
 MAX_PATCH_READS = 4
+TEST_ASSERTION_PRESERVATION = "Existing test assertion coverage"
 READ_PATCH = {
     "name": "read_patch",
     "description": "Read the next excerpt of the exact saved diff, starting at a character offset.",
@@ -103,6 +104,29 @@ def verdict_schema_errors(verdict):
             elif not isinstance(value, str) or not value.strip():
                 errors.append(
                     f"{path}.{field} must be a non-empty string; got {value!r}."
+                )
+    checks = verdict.get("preservation_checks")
+    assertion_checks = (
+        [
+            check
+            for check in checks
+            if isinstance(check, dict)
+            and check.get("requirement") == TEST_ASSERTION_PRESERVATION
+        ]
+        if isinstance(checks, list)
+        else []
+    )
+    if len(assertion_checks) != 1:
+        errors.append(
+            f'preservation_checks must contain exactly one "{TEST_ASSERTION_PRESERVATION}" entry.'
+        )
+    else:
+        for field in ("finding", "evidence"):
+            value = assertion_checks[0].get(field)
+            if not isinstance(value, str) or not value.strip():
+                errors.append(
+                    f'preservation_checks["{TEST_ASSERTION_PRESERVATION}"].{field} '
+                    "must be a non-empty string."
                 )
     return errors
 
@@ -224,14 +248,24 @@ def review(key, body, comments, patch, models, audit):
                 "existing outputs, output fields, and validation or error behavior changed "
                 "or disappeared. Cite the relevant file and line from the patch, including "
                 "the removed line when behavior was deleted. Report any regression in unmet. "
+                f'Always include a "{TEST_ASSERTION_PRESERVATION}" preservation check. '
+                "Inspect all changed test hunks, including removed tests and test helpers. "
+                "Compare every removed or weakened assertion with the remaining and added "
+                "assertions: identify the exact behavior and input it covered and cite "
+                "where equivalent coverage remains, or list the missing coverage in unmet. "
+                "A passing suite, unchanged test name, or assertion of a different result "
+                "does not establish equivalent coverage. For example, asserting that a "
+                "response omits a URL does not replace asserting the actual request URL. "
+                "If no assertions were removed or weakened, say so in the evidence; if "
+                "you could not inspect relevant hunks, report that in unmet. "
                 "Do not treat mocked success as evidence that a feature works. "
                 "Reject changes that add or broaden type-check baseline exemptions "
                 "to hide errors instead of fixing their causes. Baseline removals "
                 "must correspond to type errors actually fixed by the patch. "
                 'Return only JSON with "unmet" (empty for pass, otherwise entries with '
                 '"item", "file", and "line") and "preservation_checks" (one entry with '
-                '"requirement", "finding", and "evidence" per preservation requirement; '
-                "use an empty list if none). Cite patch file and line references in "
+                '"requirement", "finding", and "evidence" per preservation requirement). '
+                "Cite patch file and line references in "
                 "evidence, or state when no relevant hunk changed. Cite a line in the "
                 "affected file for each unmet item.",
             ),
