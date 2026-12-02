@@ -708,6 +708,7 @@ class Pipeline:
         if not ok:
             return ok, detail
         self._enforce_commit_scope(audit)
+        tree = done_review.worktree_review_tree(self.worktree)
         if (
             audit.fingerprint() != state
             or done_review.diff(self.worktree, base) != patch
@@ -726,6 +727,8 @@ class Pipeline:
             audit,
             saved_pr_ci=self.saved_pr_ci,
             local_verify={"worktree_fingerprint": state, "checks": self.verify_results},
+            verify_checkout=self.worktree,
+            worktree_tree=tree,
         )
         print(done_review.log_line(key, verdict), flush=True)
         if not verdict["unmet"]:

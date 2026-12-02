@@ -1,9 +1,11 @@
 """Done-when review shared by submission and current-head merge gating."""
 
 import json
-from pathlib import PurePosixPath
+import os
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
+import tempfile
 
 from backend.shared import model_router, queue_audit, twt_receipts
 
@@ -36,7 +38,7 @@ READ_PATCH = {
 VERIFY_TOOLS = [
     {
         "name": "read_file",
-        "description": "Read a tracked text file from the exact PR head at a character offset.",
+        "description": "Read a regular text file from the exact review snapshot at a character offset.",
         "parameters": {
             "type": "object",
             "properties": {"path": {"type": "string"}, "offset": {"type": "integer"}},
@@ -45,10 +47,14 @@ VERIFY_TOOLS = [
     },
     {
         "name": "grep",
-        "description": "Search the exact PR head for literal text, optionally in a repository-relative path.",
+        "description": "Search the exact review snapshot for literal text, optionally in a repository-relative path.",
         "parameters": {
             "type": "object",
-            "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}},
+            "properties": {
+                "pattern": {"type": "string"},
+                "path": {"type": "string"},
+                "ignore_case": {"type": "boolean"},
+            },
             "required": ["pattern"],
         },
     },
@@ -99,11 +105,13 @@ def verify_evidence(checkout, head, name, args):
             }
         if name == "grep":
             pattern = args.get("pattern")
+            ignore_case = args.get("ignore_case", False)
             if (
                 not isinstance(pattern, str)
                 or not pattern
                 or len(pattern) > 500
                 or any(c in pattern for c in ("\0", "\n"))
+                or type(ignore_case) is not bool
             ):
                 return {"error": "Expected one nonempty literal search pattern"}
             result = subprocess.run(
@@ -113,6 +121,7 @@ def verify_evidence(checkout, head, name, args):
                     "--no-textconv",
                     "-n",
                     "-F",
+                    *(["-i"] if ignore_case else []),
                     "-e",
                     pattern,
                     head,
@@ -133,7 +142,7 @@ def verify_evidence(checkout, head, name, args):
                     "truncated": len(result.stdout) > PATCH_READ_CHARS,
                 }
     except (OSError, subprocess.SubprocessError):
-        return {"error": "Could not read evidence from the exact PR head"}
+        return {"error": "Could not read evidence from the exact review snapshot"}
     return {"error": "Evidence request failed"}
 
 
@@ -185,6 +194,19 @@ def diff(worktree, base, head=None):
                 result.check_returncode()
             patch += result.stdout
     return patch.decode("utf-8", errors="replace")
+
+
+def worktree_review_tree(worktree):
+    git = ["git", "-C", str(worktree)]
+    with tempfile.TemporaryDirectory(prefix="review-index-") as directory:
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(directory) / "index")}
+        subprocess.run([*git, "read-tree", "HEAD"], env=env, check=True)
+        subprocess.run(
+            [*git, "add", "--all", "--", ".", ":(top,exclude,literal)session.json"],
+            env=env,
+            check=True,
+        )
+        return subprocess.check_output([*git, "write-tree"], env=env, text=True).strip()
 
 
 class ReviewUnavailable(RuntimeError):
@@ -249,13 +271,22 @@ def verdict_schema_errors(verdict):
 
 
 def review_reply(
-    model, messages, patch, audit, key, *, verify=None, verify_checkout=None
+    model,
+    messages,
+    patch,
+    audit,
+    key,
+    *,
+    verify=None,
+    verify_checkout=None,
+    worktree_tree=None,
 ):
     from langchain_core.messages import ToolMessage
 
     unread = set(range(INLINE_DIFF_CHARS, len(patch), PATCH_READ_CHARS))
     verify_head = verify["head"] if verify and "criterion" in verify else None
-    evidence_reads = VERIFY_READS if verify_head and verify_checkout else 0
+    evidence_revision = verify_head or worktree_tree
+    evidence_reads = VERIFY_READS if evidence_revision and verify_checkout else 0
     evidence_seen = False
     bad_calls = 0
     bindings = {}
@@ -364,11 +395,14 @@ def review_reply(
                     }
             elif evidence_reads and name in ("grep", "read_file"):
                 evidence_reads -= 1
-                content = verify_evidence(verify_checkout, verify_head, name, args)
+                content = verify_evidence(
+                    verify_checkout, evidence_revision, name, args
+                )
                 audit.emit(
                     "review_verify_read",
                     issue=key,
                     head=verify_head,
+                    worktree_tree=worktree_tree,
                     tool=name,
                     args=args,
                     result=content,
@@ -417,6 +451,7 @@ def review(
     verify=None,
     verify_checkout=None,
     local_verify=None,
+    worktree_tree=None,
 ):
     from openai import APIStatusError
 
@@ -448,6 +483,8 @@ def review(
                 "use local verification and the proposed workflow until GitHub runs CI "
                 "on that exact PR head. local_verify lists configured check outcomes "
                 "collected on the worktree that produced this pre-submission patch. "
+                "When reviewing a pre-submission patch, use grep or read_file on its "
+                "exact worktree snapshot for repository criteria not answered by local_verify. "
                 "For a current-head review, use the exact-head Verify command "
                 "result when supplied as local verification evidence for that SHA. "
                 "When verify contains a criterion instead of a command, do not execute it. "
@@ -525,6 +562,7 @@ def review(
                 key,
                 verify=verify,
                 verify_checkout=verify_checkout,
+                worktree_tree=worktree_tree,
             )
         except APIStatusError as error:
             response = twt_receipts.gateway_error(error)

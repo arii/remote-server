@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from backend.pr_gates import evaluate_merge_gates
-from backend.shared import github_app_push, s5tools
+from backend.shared import done_review, github_app_push, s5tools
 from backend.shared.queue_audit import IssueHold, QueueAudit
 from scripts import queue_runner
 
@@ -451,6 +451,48 @@ class ClarificationDispatch(unittest.TestCase):
 
 
 class ReviewDispatch(unittest.TestCase):
+    def test_worktree_review_reads_exact_candidate_without_staging(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            git = ["git", "-C", directory]
+            subprocess.run([*git, "init", "--quiet"], check=True)
+            tracked = root / "tracked.md"
+            tracked.write_text("original text\n")
+            (root / ".gitignore").write_text("ignored.md\n")
+            subprocess.run([*git, "add", "--all"], check=True)
+            subprocess.run(
+                [
+                    *git,
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.org",
+                    "commit",
+                    "--quiet",
+                    "-m",
+                    "initial",
+                ],
+                check=True,
+            )
+            tracked.write_text("candidate text\n")
+            (root / "new.md").write_text("candidate text\n")
+            (root / "ignored.md").write_text("candidate text\n")
+            (root / "session.json").write_text("candidate text\n")
+            tree = done_review.worktree_review_tree(root)
+            tracked.write_text("different text\n")
+            matches = done_review.verify_evidence(
+                root, tree, "grep", {"pattern": "Candidate Text", "ignore_case": True}
+            )
+            self.assertEqual(
+                {line.split(":")[1] for line in matches["matches"].splitlines()},
+                {"tracked.md", "new.md"},
+            )
+            evidence = done_review.verify_evidence(
+                root, tree, "read_file", {"path": "tracked.md"}
+            )
+            self.assertEqual(evidence["excerpt"], "candidate text\n")
+            self.assertEqual(subprocess.check_output([*git, "diff", "--cached"]), b"")
+
     def test_unreviewed_pr_is_held_even_with_green_ci_and_passing_review(self):
         key = "owner/repo#1"
         entry = {"pr": "https://github.com/owner/repo/pull/2", "worktree": "/work"}
