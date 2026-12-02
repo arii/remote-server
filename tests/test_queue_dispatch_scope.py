@@ -242,6 +242,37 @@ class VerifyCanaryDispatch(unittest.TestCase):
 
 
 class ClarificationDispatch(unittest.TestCase):
+    def test_resumes_malformed_completion_but_not_explicit_block(self):
+        reasons = {
+            "owner/repo#1": "I should inspect the rest of the patch.",
+            "owner/repo#2": "Owner approval is required.\nBLOCKED #2",
+        }
+        status = {
+            "skipped": {
+                key: {"reason": reason, "stop_class": "blocked", "revision": "old"}
+                for key, reason in reasons.items()
+            }
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for key, reason in reasons.items():
+                job_dir = root / key.replace("/", "_").replace("#", "-")
+                job_dir.mkdir()
+                queue_runner.write_json(
+                    job_dir / "summary.json",
+                    {
+                        "halt_queue": False,
+                        "reconciliation": {"reconciled": True},
+                        "result": {"status": "BLOCKED", "detail": reason},
+                        "stages": [{"stage": "code", "outcome": True}],
+                    },
+                )
+            queue_runner.reconcile_parked(
+                {}, root, status, root / "status.json", reasons.keys(), None, "new"
+            )
+        self.assertEqual(status["resume"], ["owner/repo#1"])
+        self.assertEqual(list(status["skipped"]), ["owner/repo#2"])
+
     def test_factory_label_recovery_leaves_human_label_alone(self):
         key = "owner/repo#1"
         with tempfile.TemporaryDirectory() as directory:

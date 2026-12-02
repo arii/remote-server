@@ -969,6 +969,32 @@ class Pipeline:
         while True:
             _, reply, messages = self.stage_code(agent, messages, recorder)
             contract = terminal_contract(reply)
+            if audit and (
+                contract is None or contract.group(0).split()[-1] != f"#{self.issue_id}"
+            ):
+                messages = [
+                    *messages,
+                    HumanMessage(
+                        content=(
+                            f"Your last response ended without a valid completion for "
+                            f"#{self.issue_id}. Continue from your existing work. For "
+                            "tool actions use the actual tools, not tool-call text. "
+                            f"Finish with DONE #{self.issue_id} or BLOCKED #{self.issue_id} "
+                            "on its own line."
+                        )
+                    ),
+                ]
+                audit.require_progress()
+                _, reply, messages = self.stage_code(agent, messages, recorder)
+                contract = terminal_contract(reply)
+                if (
+                    contract is None
+                    or contract.group(0).split()[-1] != f"#{self.issue_id}"
+                ):
+                    return (
+                        BLOCKED,
+                        f"Invalid coder completion: no terminal marker for #{self.issue_id} after correction",
+                    )
             if contract is None or contract.group(0) != f"DONE #{self.issue_id}":
                 return BLOCKED, reply or "coder returned no completion"
             lines = reply.rstrip().splitlines()

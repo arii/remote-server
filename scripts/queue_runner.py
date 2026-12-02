@@ -2566,6 +2566,28 @@ def clarified_park(config, root, key, park):
     )
 
 
+def invalid_saved_coder_completion(root, key, park):
+    directory = root / key.replace("/", "_").replace("#", "-")
+    path = directory / "summary.json"
+    if not path.is_file():
+        return False
+    summary = read_json(path)
+    result = summary.get("result") or {}
+    stages = summary.get("stages") or []
+    reply = result.get("detail") or ""
+    issue_number = re.escape(key.rsplit("#", 1)[1])
+    return (
+        summary.get("halt_queue") is False
+        and summary.get("reconciliation", {}).get("reconciled") is True
+        and result.get("status") == "BLOCKED"
+        and reply == park["reason"]
+        and bool(stages)
+        and stages[-1]["stage"] == "code"
+        and stages[-1].get("outcome") is True
+        and not re.search(rf"(?:^|\n)\s*BLOCKED\s+#{issue_number}\s*$", reply)
+    )
+
+
 def reconcile_parked(config, root, status, status_path, discovered, only, revision):
     parked = dict.fromkeys(
         [
@@ -2587,17 +2609,21 @@ def reconcile_parked(config, root, status, status_path, discovered, only, revisi
             park = status.get("skipped", {}).get(key)
             updated_revision = (
                 isinstance(park, dict)
+                and park.get("revision")
+                and park["revision"] != revision
                 and (
                     park.get("stop_class") in {"factory_failure", "model_failure"}
                     or factory_worktree_failure(park["reason"])
+                    or (
+                        park.get("stop_class") == "blocked"
+                        and invalid_saved_coder_completion(root, key, park)
+                    )
                     or any(
                         f"agent submit-pr: Missing required configuration: {name}."
                         in park["reason"]
                         for name in config.get("repo_submit_config", {}).get(repo, {})
                     )
                 )
-                and park.get("revision")
-                and park["revision"] != revision
             )
             with issue_safety(status, status_path, key, park=False):
                 if not updated_revision:
@@ -3453,6 +3479,7 @@ def stall_reason(summary):
             "second exact repeated tool call:",
             "pipeline error: coder model-call budget exhausted",
             "RuntimeError: coder model-call budget exhausted",
+            "Invalid coder completion: ",
         )
     ):
         return reason
