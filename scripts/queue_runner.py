@@ -2182,8 +2182,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
     config = read_json(config_path)
     cap = checked_cap(config["cap_usd"])
     max_workers = config.get("max_issue_workers", 1)
-    if type(max_workers) is not int or not 1 <= max_workers <= 2:
-        raise ValueError("max_issue_workers must be 1 or 2")
+    if type(max_workers) is not int or not 1 <= max_workers <= 3:
+        raise ValueError("max_issue_workers must be 1, 2, or 3")
     root = Path(config["state_dir"]).resolve()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     runtime_root = Path(config["runtime_state_dir"])
