@@ -2553,6 +2553,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 review_feedback = pr_review.get("verdict", {}).get("unmet")
                 ci_repair = ci_repairs.get(key)
                 ci_feedback = None
+                retry_ci = status.get("retry") == key and ci_repair is not None
                 name = issue["repo"].replace("/", "_") + "-" + str(issue["number"])
                 directory = root / name
                 resume_review = False
@@ -2562,6 +2563,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     summary = read_json(summary_path) if summary_path.exists() else {}
                     if ci_repair and (
                         key in pending_ci
+                        or retry_ci
                         or (previous_job.get("ci_feedback") or {}).get("head")
                         == ci_repair["head"]
                     ):
@@ -2573,8 +2575,14 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                             or head_ci(view) != "failed"
                         ):
                             continue
+                        if retry_ci:
+                            ci_repair["checks"] = failed_ci_feedback(
+                                ledger.gh, issue["repo"], view
+                            )
                         ci_feedback = {
-                            field: ci_repair[field] for field in ("head", "checks")
+                            "pr": url,
+                            "head": ci_repair["head"],
+                            "checks": ci_repair["checks"],
                         }
                     resume_review = (
                         not ci_feedback
@@ -2678,7 +2686,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     else [],
                 }
                 write_json(directory / "job.json", job)
-                if ci_feedback and key in pending_ci:
+                if ci_feedback and (key in pending_ci or retry_ci):
                     ci_repair["dispatched"] = job["attempt_id"]
                     if key in status["completed"]:
                         status["completed"].remove(key)
