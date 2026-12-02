@@ -2,7 +2,6 @@
 
 import json
 import os
-import re
 import shlex
 import subprocess
 import tempfile
@@ -724,23 +723,6 @@ class Pipeline:
             or not question.endswith("?")
         ):
             return "Provide one concrete question about what is missing or ambiguous."
-        if self.default_branch_ci:
-            branch = self.default_branch_ci.get("branch")
-            branch_pattern = r"default[ -]branch"
-            if branch:
-                branch_pattern += "|" + re.escape(branch)
-            if (
-                re.search(rf"\b(?:{branch_pattern})\b", question, re.IGNORECASE)
-                and re.search(
-                    r"\b(?:CI|actions|workflows?|checks?|integration|runs?|jobs?|E2E)\b",
-                    question,
-                    re.IGNORECASE,
-                )
-                and re.search(
-                    r"\b(?:after|post[ -]?merge|once)\b", question, re.IGNORECASE
-                )
-            ):
-                return done_review.POST_MERGE_CI_POLICY
         evidence = []
         if audit.log.exists():
             with audit.log.open() as handle:
