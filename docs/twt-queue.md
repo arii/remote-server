@@ -65,18 +65,16 @@ The checkout and state directory must be mounted there. Optional `gh_command`
 runtime settings in `environment`; provider credentials belong in the TwT service,
 not job files or this configuration. Set `TWT_UDS` there if required.
 
-### Polling for `ready` issues
+### Polling for ledger intake issues
 
-On each discovery pass, for every repo in `repo_paths` the queue runs
-`gh issue list --repo R --state open --label ready --json number,title,createdAt,labels --limit 100`
-and runs eligible issues sequentially, oldest `createdAt` first, after any
-explicit retry. The queue skips completed issues, issues with the `hold` label,
+On each discovery pass the queue lists all open `ledger-intake` issues in
+each repo in `repo_paths`, oldest first after any explicit retry. The queue
+skips completed issues, issues with `hold` or `needs-info`,
 and entries in the config's `holds` map. Holds map `owner/repo#N` (one repository)
 or `#N` (all repositories) to a reason. Every eligible issue is refreshed through
-GitHub before dispatch; the queue does not add or remove labels.
+GitHub before dispatch.
 If `gh` fails for a repo, a `DISCOVERY` line is logged and that repo is skipped
-for this refresh. If a repo returns 100 issues, the log warns that older ones
-may be missing.
+for this refresh.
 ### One issue only
 
 To run exactly one issue, use the non-interactive CLI flag or set `"only_issues": ["owner/repo#N"]` (exactly one entry) in the
@@ -84,9 +82,9 @@ queue config:
 ```bash
 python3 -m scripts.queue_runner --config scripts/config/twt-queue.json --only-issue owner/repo#N
 ```
-The issue must be found by ready discovery, with
+The issue must be found by ledger discovery, with
 the same `owner/repo` spelling. An unmatched key is logged as `ONLY ... nothing to run`.
-The pass dispatches only that issue, which still goes through the `ready`, ledger and
+The pass dispatches only that issue, which still goes through the ledger and
 budget checks. The pass then ends with no inter-issue delay. A malformed value fails at
 startup, before the lock or any GitHub call. If another issue is claimed
 (`status.current`), the pass halts instead of reconciling it. A completed or
@@ -104,10 +102,10 @@ The supervisor supports non-interactive execution, inspection, and shutdown with
 ## Dispatch gate
 
 The queue dispatches an issue only if, when it is refreshed just before dispatch,
-it is open and carries the `ready` label. A listed issue without `ready` logs
-`SKIP owner/repo#N not ready`. It is not marked completed, skipped or failed, and no
-failure counter changes, so the next queue run checks it again and runs it once
-`ready` is added. If the refresh call fails or returns unusable data, the queue fails
+it is open, carries `ledger-intake`, and has neither an operator hold nor
+`needs-info`. The supervisor adds `needs-info` when recording a clarification
+and resumes the saved work after the label is removed. If the refresh call
+fails or returns unusable data, the queue fails
 closed: it logs `SKIP owner/repo#N refresh failed: <reason>` and does not dispatch.
 Closed issues are marked completed without dispatch.
 
@@ -196,7 +194,7 @@ python3 -m scripts.queue_runner --config /absolute/queue-config.json
 ```
 
 `--retry` alone is a state-only operator command. It takes
-the supervisor lock, requires an eligible open ready issue and no saved
+the supervisor lock, requires an eligible open ledger issue and no saved
 worker halt, and reconciles receipts before prioritizing the issue ahead of the
 normal discovery order. A nonzero worker exit qualifies for retry. After a
 successful submission, retry requires failed CI on the current head of that open
@@ -289,7 +287,7 @@ Submissions use stable notes so the hook's replay deduplication also applies.
 Other Form sources share the hook's capacity; a Form success does not confirm
 issue creation, and the audit does not resubmit a row the Form already accepted.
 Check the hook's outcome rows after enabling.
-The audit never sets `ready`. Audit errors are logged but do not change the
+Audit errors are logged but do not change the
 queue's run status; a failed Form submission remains eligible on the next run.
 
 ### Ledger intake review
@@ -311,7 +309,6 @@ route work to the wrong place.
 - `POST /api/ledger-intake/{id}/approve` returns 400 until all five required
   fields (`title`, `repo`, `problem`, `scope`, `done_when`) are present, from
   the row or from the human's input.
-- Dispatch still needs Ariel's `ready` label. Nothing retries automatically.
 
 #### Out of scope
 
@@ -389,7 +386,7 @@ Gated actions on the Ledger triage screen, each a two-step tap and each rejected
 
 Merge always needs the confirm, for exact-hash and fuzzy matches alike. This overrides the one-tap Merge in #1583. The hook may still set `DUPLICATE` on an exact dedupe hash at submit, because that is a status and not a link. Those rows stay in triage until a human merges or marks them distinct, and `approve` rejects them with 400 until then. Merge and distinct both only accept the candidate the detector flags.
 
-The intake code and routes contain no delete path. The only path that removes them is `POST /api/ledger/clear` (intent `ledger-clear`), which truncates the whole ledger including intake rows. `backend/tests/test_briefing_ledger.py` guards this in `test_ledger_intake_no_delete_path`, a tripwire on call names and direct file writes in `scripts/ledger_intake*.py` and the intake routes, not a proof. Only Ari adds `ready` to a `ledger-intake` issue.
+The intake code and routes contain no delete path. The only path that removes them is `POST /api/ledger/clear` (intent `ledger-clear`), which truncates the whole ledger including intake rows. `backend/tests/test_briefing_ledger.py` guards this in `test_ledger_intake_no_delete_path`, a tripwire on call names and direct file writes in `scripts/ledger_intake*.py` and the intake routes, not a proof.
 
 ### High-blast-radius lock (#1586)
 
@@ -423,9 +420,8 @@ Ledger triage view, which names the categories and asks inline before sending
 that confirm the route returns 400 (`confirmation required: high blast radius (...)`),
 including when the risk comes from a field typed at approval time; the view then
 switches that row to the inline confirm. The five required fields (`title`, `repo`,
-`problem`, `scope`, `done_when`) must still be non-blank. The queue dispatches
-only on the GitHub `ready` label; no intake status maps to that label, so a
-`NEEDS_APPROVAL` row cannot be claimed.
+`problem`, `scope`, `done_when`) must still be non-blank. These intake row
+statuses do not control queue dispatch of existing GitHub issues.
 
 ## Coding and resume
 
@@ -440,8 +436,8 @@ checkpoint records the worktree, branch and PR.
 ## Ledger stamp service
 
 `scripts/ledger_stamp.py` writes the `/var/lib/ledger-stamp/ledger-ok/<owner>_<repo>_<N>` stamps
-the kiro gate needs before a `ready` issue goes through. Every 5 minutes it reads the
-Agent Ledger and lists `ready` issues in each `repo_paths` entry. A stamp is
+the kiro gate needs before an issue goes through. Every 5 minutes it reads the
+Agent Ledger and lists open `ledger-intake` issues in each `repo_paths` entry. A stamp is
 removed while another agent holds a fresh `Act` claim. If the ledger can't be read, no
 stamps are written. If one repo's `gh issue list` fails, that repo is skipped for the
 cycle and its stamps are left alone. No error ends the process. After each pass that

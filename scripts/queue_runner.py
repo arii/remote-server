@@ -315,61 +315,59 @@ def install_budget_guard(cap, directory, fatal, stops=None, audit=None):
     history._agenerate = agated(history._agenerate)
 
 
-DISCOVERY_LIMIT = 100
+def open_ledger_issues(repo, gh=("gh",), timeout=30):
+    pages = json.loads(
+        subprocess.check_output(
+            [
+                *gh,
+                "api",
+                "--paginate",
+                "--slurp",
+                f"repos/{repo}/issues?state=open&labels=ledger-intake&per_page=100",
+            ],
+            text=True,
+            timeout=timeout,
+        )
+    )
+    if not isinstance(pages, list) or any(
+        not isinstance(page, list) or any(not isinstance(row, dict) for row in page)
+        for page in pages
+    ):
+        raise ValueError("GitHub issue listing did not return issue pages")
+    return [row for page in pages for row in page if "pull_request" not in row]
 
 
-def discover_ready(config, completed=()):
-    """Return eligible open `ready` issues from all configured checkouts.
+def eligible_ledger_issue(config, repo, number, labels):
+    return (
+        "ledger-intake" in labels
+        and not {"needs-info", "hold"} & labels
+        and not configured_hold(config, repo, number)
+    )
 
-    Read-only: lists with `gh` and never edits labels. A repo whose
-    listing fails is logged and skipped; nothing from it is dispatched.
+
+def discover_ledger_issues(config, completed=()):
+    """Return eligible open ledger issues from all configured checkouts.
+
+    A repo whose listing fails is logged and skipped.
     """
     found = []
     for repo in config["repo_paths"]:
         try:
-            listed = json.loads(
-                subprocess.check_output(
-                    config.get("gh_command", ["gh"])
-                    + [
-                        "issue",
-                        "list",
-                        "--repo",
-                        repo,
-                        "--state",
-                        "open",
-                        "--label",
-                        "ready",
-                        "--json",
-                        "number,title,createdAt,labels",
-                        "--limit",
-                        str(DISCOVERY_LIMIT),
-                    ],
-                    text=True,
-                    timeout=30,
-                )
-            )
-            if not isinstance(listed, list):
-                raise ValueError("gh issue list did not return a list")
+            listed = open_ledger_issues(repo, config.get("gh_command", ["gh"]))
         except (subprocess.SubprocessError, OSError, ValueError) as error:
             print(f"DISCOVERY {repo} skipped: {error}", flush=True)
             continue
-        if len(listed) >= DISCOVERY_LIMIT:
-            print(f"DISCOVERY {repo} hit the {DISCOVERY_LIMIT} issue limit", flush=True)
         for item in listed:
             labels = {label.get("name") for label in item.get("labels", [])}
             number = item["number"]
             if type(number) is not int or number <= 0:
                 raise SafetyStop(f"invalid issue number from GitHub for {repo}")
-            if (
-                "ready" not in labels
-                or "needs-info" in labels
-                or "hold" in labels
-                or f"{repo}#{number}" in completed
-                or configured_hold(config, repo, number)
+            if f"{repo}#{number}" in completed or not eligible_ledger_issue(
+                config, repo, number, labels
             ):
                 continue
             found.append(
-                {"repo": repo, "number": number, "created_at": item["createdAt"]}
+                {"repo": repo, "number": number, "created_at": item["created_at"]}
             )
     return sorted(found, key=lambda issue: issue["created_at"])
 
@@ -399,7 +397,7 @@ def update_claim(status, key, started_at=None):
 
 def only_issue_keys(value):
     """`only_issues` config: a list of exactly one "owner/repo#N". The pass dispatches
-    only that issue (still subject to ready, ledger and budget checks), then ends."""
+    only that issue (still subject to ledger and budget checks), then ends."""
     if (
         not isinstance(value, list)
         or len(value) != 1
@@ -580,7 +578,7 @@ class QueueLedger:
                         continue
                     if (
                         state != "OPEN"
-                        or "ready" not in labels
+                        or "ledger-intake" not in labels
                         or "needs-info" in labels
                     ):
                         continue
@@ -597,7 +595,7 @@ class QueueLedger:
                             self.status["completed"].append(key)
                         write_json(self.status_path, self.status)
                     print(
-                        f"ACK CLARIFICATION {key}: ready and no needs-info label",
+                        f"ACK CLARIFICATION {key}: no needs-info label",
                         flush=True,
                     )
                 if not worktree:
@@ -977,12 +975,8 @@ class QueueLedger:
                         ],
                         f"create needs-info label for {key}",
                     )
-            edits = (
-                ["--add-label", "needs-info"] if "needs-info" not in labels else []
-            ) + (["--remove-label", "ready"] if "ready" in labels else [])
-            if edits:
                 checked_command(
-                    self.gh + ["issue", "edit", url, *edits],
+                    self.gh + ["issue", "edit", url, "--add-label", "needs-info"],
                     f"relabel clarification for {key}",
                 )
             return
@@ -1922,7 +1916,7 @@ def reconcile_completed(config, root, status):
 
     A failed (or missing) run must never complete an issue: the bulk-close
     wave and BLOCKED/LIMITED dispatches both left open issues in
-    ``completed``, hiding them from discovery ("IDLE" with ready work
+    ``completed``, hiding them from discovery ("IDLE" with work
     open). Exit-0 runs stay completed, and closed issues stay completed.
     Returns the dropped keys.
     """
@@ -2028,13 +2022,10 @@ def retry_issues(config_path, keys):
                 write_json(status_path, status)
                 continue
             labels = {label["name"] for label in fresh["labels"]}
-            if (
-                fresh["state"] != "OPEN"
-                or "ready" not in labels
-                or "hold" in labels
-                or configured_hold(config, repo, int(number))
+            if fresh["state"] != "OPEN" or not eligible_ledger_issue(
+                config, repo, int(number), labels
             ):
-                raise SafetyStop(f"retry requires an eligible open ready issue: {key}")
+                raise SafetyStop(f"retry requires an eligible open ledger issue: {key}")
             name = repo.replace("/", "_") + "-" + number
             directory = root / name
             job = read_json(directory / "job.json")
@@ -3027,15 +3018,18 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
         if retry_key and status.get("retry"):
             raise SafetyStop("resolve the pending retry before retrying")
         if retry_key:
+            repo, number = retry_key.rsplit("#", 1)
             fresh = issue_view(config, retry_key, "state,labels")
             if fresh["state"] == "CLOSED" and retry_key not in claims:
                 drop_closed_issue(config, root, status, retry_key)
                 write_json(status_path, status)
                 return 0
             labels = {label["name"] for label in fresh["labels"]}
-            if fresh["state"] != "OPEN" or "ready" not in labels or "hold" in labels:
+            if fresh["state"] != "OPEN" or not eligible_ledger_issue(
+                config, repo, int(number), labels
+            ):
                 raise SafetyStop(
-                    f"retry requires an eligible open ready issue: {retry_key}"
+                    f"retry requires an eligible open ledger issue: {retry_key}"
                 )
         for current in claims or ((retry_key,) if retry_key else ()):
             claimed = current in claims
@@ -3197,7 +3191,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 for key, entry in status.get("ledger_open_prs", {}).items()
                 if entry.get("needs_clarification")
             }
-            issues = discover_ready(
+            issues = discover_ledger_issues(
                 config, (set(status["completed"]) - pending_ci) | awaiting_clarification
             )
             reconcile_parked(
@@ -3220,7 +3214,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 found = {f"{i['repo']}#{i['number']}" for i in issues}
                 for key in sorted(only - found):
                     print(
-                        f"ONLY {key} not eligible in ready discovery: nothing to run",
+                        f"ONLY {key} not eligible in ledger discovery: nothing to run",
                         flush=True,
                     )
             deferred = status.setdefault("deferred", {})
@@ -3290,14 +3284,16 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     continue
                 if state != "OPEN":
                     raise SafetyStop(f"unknown GitHub issue state for {key}: {state}")
-                if "ready" not in labels:
-                    print(f"SKIP {key} not ready", flush=True)
+                if "ledger-intake" not in labels:
+                    print(f"SKIP {key} not a ledger-intake issue", flush=True)
                     continue
                 if "needs-info" in labels:
                     print(f"SKIP {key} awaiting clarification", flush=True)
                     continue
-                if "hold" in labels:
-                    print(f"SKIP {key} operator hold label", flush=True)
+                if "hold" in labels or configured_hold(
+                    config, issue["repo"], issue["number"]
+                ):
+                    print(f"SKIP {key} operator hold", flush=True)
                     continue
                 try:
                     comments = issue_comments(config, key, fresh)
@@ -3641,8 +3637,8 @@ LEDGER_STAMP_STALE_SECONDS = 20 * 60
 
 def ledger_stamp_warning(config, now=None):
     """Return a " | LEDGER-STAMP ..." suffix when the stamp daemon's heartbeat is missing or old
-    (config key `ledger_stamp_heartbeat`), else "". Without fresh stamps the gate
-    skips every ready issue as "not ready" (#1705)."""
+    (config key `ledger_stamp_heartbeat`), else "". Without fresh stamps the
+    ledger gate may reject otherwise eligible issues (#1705)."""
     path = config.get("ledger_stamp_heartbeat")
     if not path:
         return ""
