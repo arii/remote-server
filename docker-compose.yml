@@ -555,9 +555,9 @@ services:
 
   twt:
     build:
-      context: https://github.com/arii/boomtick.git#5bcbf7c27bfd637e1f32455f1ec9906d67203ae9:tokens-with-taste
+      context: https://github.com/arii/boomtick.git#de0fa4913b02b064a88a08e53ce54e56a26e86a2:tokens-with-taste
       labels:
-        org.opencontainers.image.revision: 5bcbf7c27bfd637e1f32455f1ec9906d67203ae9
+        org.opencontainers.image.revision: de0fa4913b02b064a88a08e53ce54e56a26e86a2
       dockerfile: Dockerfile
     image: remote-twt:local
     user: "1000:1000"
@@ -566,6 +566,7 @@ services:
         required: false
     environment:
       TWT_DISABLED_PROVIDERS: ""
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     volumes:
       - twt-data:/data
       - twt-run:/run/twt
