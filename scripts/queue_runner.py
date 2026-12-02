@@ -409,9 +409,11 @@ def configured_hold(config, repo, number):
 
 
 def active_claims(status):
-    if "active" not in status and status.get("current"):
+    if active := status.get("active"):
+        return active
+    if status.get("current"):
         return {status["current"]: status.get("started_at", 0)}
-    return status.get("active", {})
+    return {}
 
 
 def update_claim(status, key, started_at=None):
