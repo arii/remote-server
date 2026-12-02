@@ -9,7 +9,7 @@ No provider credentials belong in queue configuration.
 import argparse
 import collections
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import datetime
 from decimal import Decimal, ROUND_FLOOR
 import fcntl
@@ -574,6 +574,45 @@ class QueueLedger:
         self.session_base_url = config.get("session_base_url")
         self.status, self.status_path = status, status_path
         self.run_id = uuid.uuid4().hex[:12]
+        self.review_pool = None
+        self.pending_review = None
+        self.finished_review = None
+
+    @contextmanager
+    def dispatch_reviews(self):
+        self.status.pop("reviewing_pr", None)
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                self.review_pool = pool
+                yield
+            self.collect_review()
+        finally:
+            self.review_pool = None
+            if self.status.pop("reviewing_pr", None) is not None:
+                write_json(self.status_path, self.status)
+
+    def review_result(self, config, key, entry, view):
+        target = (key, view["headRefOid"], view["baseRefOid"])
+        if self.finished_review and self.finished_review[0] == target:
+            return self.finished_review[1]
+        if self.pending_review is not None:
+            return None
+        future = self.review_pool.submit(review_pr, config, key, dict(entry), view)
+        self.pending_review = (target, future)
+        self.status["reviewing_pr"] = key
+        write_json(self.status_path, self.status)
+        return None
+
+    def collect_review(self):
+        self.finished_review = None
+        if self.pending_review is None or not self.pending_review[1].done():
+            return
+        target, future = self.pending_review
+        self.pending_review = None
+        self.status.pop("reviewing_pr", None)
+        write_json(self.status_path, self.status)
+        with issue_safety(self.status, self.status_path, target[0], park=False):
+            self.finished_review = (target, future.result())
 
     @staticmethod
     def url(key):
@@ -628,6 +667,7 @@ class QueueLedger:
         from backend.merge_gated import merge_hold_labels
         from backend.shared.done_review import verdict_schema_errors
 
+        self.collect_review()
         self.reconcile_post_merge_ci(config, only)
         waiting = False
         for key, entry in list(self.status.get("ledger_open_prs", {}).items()):
@@ -636,6 +676,9 @@ class QueueLedger:
             if only is not None and key not in only:
                 continue
             if key == self.status.get("retry") or key in active_claims(self.status):
+                continue
+            if key == self.status.get("reviewing_pr"):
+                waiting = True
                 continue
             with issue_safety(self.status, self.status_path, key, park=False):
                 repo, number = key.rsplit("#", 1)
@@ -706,9 +749,25 @@ class QueueLedger:
                         if entry.get("review") != findings:
                             self.record_pr_review(key, entry, findings)
                     ci = head_ci(view)
+                    if (
+                        view.get("mergeStateStatus") == "BEHIND"
+                        and ci != "failed"
+                        and not findings
+                        and (
+                            ci == "green"
+                            or approved_pr_review(entry.get("review", {}), view)
+                        )
+                        and update_pr_from_default(config, key, entry, view)
+                    ):
+                        entry.pop("review_retry_at", None)
+                        write_json(self.status_path, self.status)
+                        waiting = True
+                        continue
                     if ci == "failed":
                         head = view["headRefOid"]
-                        if refresh_failed_ci_from_default(config, key, entry, view):
+                        if update_pr_from_default(
+                            config, key, entry, view, failed_ci=True
+                        ):
                             entry.pop("ci_repair", None)
                             entry.pop("failed_head", None)
                             if key not in self.status["completed"]:
@@ -721,7 +780,8 @@ class QueueLedger:
                                 "head": head,
                                 "checks": failed_ci_feedback(self.gh, repo, view),
                             }
-                            if entry.get("upstream_ci_refresh", {}).get("head") == head:
+                            refresh = entry.get("upstream_ci_refresh", {})
+                            if refresh.get("head") == head and refresh.get("workflows"):
                                 entry["ci_repair"]["upstream_refresh_head"] = head
                             write_json(self.status_path, self.status)
                         if entry.get("failed_head") != head:
@@ -770,7 +830,10 @@ class QueueLedger:
                         }
                         if entry.get("invalid_review") == invalid:
                             continue
-                        review = review_pr(config, key, entry, view)
+                        review = self.review_result(config, key, entry, view)
+                        if review is None:
+                            waiting = True
+                            continue
                         if review.get("stopped") is True:
                             print(review["line"], flush=True)
                             return True
@@ -2743,6 +2806,34 @@ def saved_repeat_guard_failure(root, key, park):
     )
 
 
+def saved_receipt_timeout(directory, summary, job, revision, park):
+    reasons = summary.get("halt_reasons")
+    if (
+        not job.get("pipeline_revision")
+        or job["pipeline_revision"] == revision
+        or summary.get("attempt_id") != job.get("attempt_id")
+        or summary.get("halt_queue") is not True
+        or summary.get("budget_stop") is not False
+        or summary.get("reconciliation", {}).get("reconciled") is not True
+        or reasons != [park_reason(park)]
+    ):
+        return False
+    result = summary.get("result", {})
+    if (
+        result.get("status") != "BLOCKED"
+        or result.get("detail") != f"SafetyStop: {reasons[0]}"
+    ):
+        return False
+    journals = directory / "state" / "receipts"
+    return any(journals.glob("*.jsonl")) and (
+        reasons[0] == "timed out"
+        or re.fullmatch(
+            r"refresh TwT spend for \d+ trace receipts: TwT receipt request timed out after [\d.]+s",
+            reasons[0],
+        )
+    )
+
+
 def reconcile_parked(config, root, status, status_path, discovered, only, revision):
     parked = dict.fromkeys(
         [
@@ -2762,6 +2853,45 @@ def reconcile_parked(config, root, status, status_path, discovered, only, revisi
         if key in discovered:
             repo = key.rsplit("#", 1)[0]
             park = status.get("skipped", {}).get(key)
+            if park and (
+                park_reason(park) == "timed out"
+                or park_reason(park).startswith("refresh TwT spend for ")
+            ):
+                directory = root / key.replace("/", "_").replace("#", "-")
+                summary_path, job_path = (
+                    directory / "summary.json",
+                    directory / "job.json",
+                )
+                if summary_path.is_file() and job_path.is_file():
+                    summary, job = read_json(summary_path), read_json(job_path)
+                    if saved_receipt_timeout(directory, summary, job, revision, park):
+                        runtime_directory = (
+                            Path(config["runtime_state_dir"]) / directory.name
+                        )
+                        with issue_safety(status, status_path, key, park=False):
+                            recovery = reconcile_job(
+                                config,
+                                Path(__file__).read_text(),
+                                directory,
+                                runtime_directory,
+                            )
+                            summary.update(
+                                reconciliation=recovery,
+                                halt_queue=False,
+                                acknowledged_halt_reasons=summary["halt_reasons"],
+                                halt_reasons=[],
+                                halt_acknowledged_at=time.time(),
+                            )
+                            write_json(summary_path, summary)
+                            status["skipped"].pop(key)
+                            if key not in status.setdefault("resume", []):
+                                status["resume"].append(key)
+                            write_json(status_path, status)
+                            print(
+                                f"RESUME {key}: saved receipt timeout reconciled",
+                                flush=True,
+                            )
+                        continue
             repeat_recovery = (
                 isinstance(park, dict)
                 and park.get("revision") != revision
@@ -3488,7 +3618,21 @@ def upstream_workflow_fixes(gh, repo, pr, git, merge_base, base):
     return fixes
 
 
-def refresh_failed_ci_from_default(config, key, entry, pr):
+def approved_pr_review(review, pr):
+    from backend.shared.done_review import verdict_schema_errors
+
+    verdict = review.get("verdict", {})
+    return (
+        review.get("head") == pr["headRefOid"]
+        and review.get("base") == pr["baseRefOid"]
+        and "verify" in review
+        and not unprepared_review_verify(review)
+        and not verdict.get("unmet")
+        and not verdict_schema_errors(verdict)
+    )
+
+
+def update_pr_from_default(config, key, entry, pr, *, failed_ci=False):
     from backend.merge_gated import merge_hold_labels
     from backend.shared import github_app_push
 
@@ -3514,12 +3658,16 @@ def refresh_failed_ci_from_default(config, key, entry, pr):
         ).strip()
         if ancestor == base:
             return False
-        fixes = upstream_workflow_fixes(gh, repo, pr, git, ancestor, base)
+        fixes = (
+            upstream_workflow_fixes(gh, repo, pr, git, ancestor, base)
+            if failed_ci
+            else set()
+        )
     except (KeyError, TypeError, ValueError) as error:
         raise SafetyStop(
             f"invalid GitHub workflow evidence for {key}: {error}"
         ) from error
-    if not fixes:
+    if failed_ci and not fixes:
         return False
     issue = issue_view(config, key, "state,labels")
     if issue["state"] != "OPEN" or any(
@@ -3540,7 +3688,7 @@ def refresh_failed_ci_from_default(config, key, entry, pr):
             "-p",
             base,
             "-m",
-            f"Merge {pr['baseRefName']} for upstream CI fix",
+            f"Merge {branch} into {pr['headRefName']}",
         ],
         f"record upstream CI merge for {key}",
     ).strip()
@@ -3548,10 +3696,15 @@ def refresh_failed_ci_from_default(config, key, entry, pr):
     if (
         Path(config["state_dir"], "STOP").exists()
         or fresh["state"] != "OPEN"
+        or fresh["isDraft"]
         or fresh["headRefOid"] != head
         or fresh["baseRefName"] != pr["baseRefName"]
         or fresh["headRefName"] != pr["headRefName"]
         or merge_hold_labels(fresh["labels"])
+        or (
+            not failed_ci
+            and (fresh["mergeStateStatus"] != "BEHIND" or head_ci(fresh) == "failed")
+        )
     ):
         return False
     try:
@@ -3579,10 +3732,12 @@ def refresh_failed_ci_from_default(config, key, entry, pr):
         "base": base,
         "workflows": sorted(fixes),
     }
-    print(
-        f"CI REFRESH {key} {head} -> {updated}: {', '.join(sorted(fixes))} passed on {base}",
-        flush=True,
+    detail = (
+        f"{', '.join(sorted(fixes))} passed on {base}"
+        if fixes
+        else f"merged {branch} at {base}"
     )
+    print(f"CI REFRESH {key} {head} -> {updated}: {detail}", flush=True)
     return True
 
 
@@ -4036,7 +4191,11 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
     revision = factory_revision(pipeline_checkout)
     source = Path(__file__).read_text()
     status_path = root / "status.json"
-    with supervisor_lock(root, status_path), draining_workers() as workers:
+    with (
+        supervisor_lock(root, status_path),
+        draining_workers() as workers,
+        ExitStack() as stack,
+    ):
         # queue_status reads this to tell a live supervisor from a --retry
         # holding the same lock while the service is stopped.
         (root / "supervisor.pid").write_text(str(os.getpid()))
@@ -4051,6 +4210,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
         reconcile_completed(config, root, status)
         write_json(status_path, status)
         ledger = QueueLedger(config, status, status_path)
+        stack.enter_context(ledger.dispatch_reviews())
         ledger.boundary()
         retry_key = next(iter(only)) if retry else None
         if retry_key and status.get("retry"):
@@ -4208,6 +4368,10 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 if stopping or (root / "STOP").exists():
                     continue
                 if only is not None and waiting:
+                    if ledger.pending_review:
+                        merge_deadline = None
+                        time.sleep(1)
+                        continue
                     if merge_deadline is None:
                         merge_deadline = time.monotonic() + 300
                         print(
@@ -4276,6 +4440,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
             pending = []
             for issue in issues:
                 key = f"{issue['repo']}#{issue['number']}"
+                if key == status.get("reviewing_pr"):
+                    continue
                 entry = status.get("ledger_open_prs", {}).get(key, {})
                 if (
                     entry.get("review_retry_at", 0) > eligible_at
@@ -4695,6 +4861,9 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
             if not is_standing:
                 if remaining_pending:
                     continue
+                if ledger.pending_review:
+                    time.sleep(1)
+                    continue
                 if only is not None and any(
                     key in status.get("ledger_open_prs", {}) for key in only
                 ):
@@ -4708,7 +4877,11 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 )
                 wake_at = time.monotonic() + idle_delay
                 while (remaining := wake_at - time.monotonic()) > 0:
-                    if stopping or (root / "STOP").exists():
+                    if (
+                        stopping
+                        or (root / "STOP").exists()
+                        or (ledger.pending_review and ledger.pending_review[1].done())
+                    ):
                         break
                     time.sleep(min(1, remaining))
     return 0
@@ -4790,7 +4963,10 @@ def _queue_state(config, now=None):
         else:
             return "DOWN runner heartbeat missing. Next action: Restart Service"
     active = active_claims(status)
+    reviewing = status.get("reviewing_pr")
     if not active:
+        if reviewing:
+            return f"REVIEWING {reviewing}. Next action: Await exact-head review"
         return "IDLE nothing claimed. Next action: Ready"
     for key, started_at in active.items():
         repo, number = key.rsplit("#", 1)
@@ -4799,7 +4975,8 @@ def _queue_state(config, now=None):
         quiet = (now or time.time()) - activity
         if quiet > config.get("stall_seconds", STALL_SECONDS):
             return f"STALLED {key} no activity for {int(quiet)}s. Next action: Investigate/Restart"
-    return f"RUNNING {', '.join(active)} active"
+    output = f"RUNNING {', '.join(active)} active"
+    return f"{output} | REVIEWING {reviewing}" if reviewing else output
 
 
 def print_queue_proof(config, issue_key=None, reader=None):
