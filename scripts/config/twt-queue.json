@@ -4,6 +4,11 @@
   "runtime_state_dir": "/srv/repos/.twt-queue",
   "pipeline_checkout": "/srv/remote-server",
   "session_base_url": "https://dev-onasafari.ddns.net:8443/buttons",
+  "issue_harnesses": {
+    "arii/boomtick#1550": {
+      "direct_catalog_prices": {"gpt-5.6-sol": ["4", "0.40", "20"]}
+    }
+  },
   "repo_paths": {
     "arii/remote-server": "/srv/remote-server",
     "arii/boomtick": "/srv/repos/boomtick",

@@ -194,7 +194,7 @@ def refresh_spend(scope):
 
 def check_budget(scope, cap):
     paid = refresh_spend(scope)
-    if paid >= checked_cap(cap):
+    if paid >= cap:
         raise BudgetStop(f"recorded spend cap reached: ${paid:.8f} / ${cap:.2f}")
     return paid
 
@@ -492,16 +492,24 @@ def only_issue_keys(value):
     return set(value)
 
 
-def checked_cap(value):
+def checked_cap(value, *, maximum=MAX_ISSUE_CAP_USD):
     if (
         type(value) not in (int, float)
         or not math.isfinite(value)
-        or not 0 < value <= MAX_ISSUE_CAP_USD
+        or not 0 < value <= maximum
     ):
         raise ValueError(
-            f"cap_usd must be finite, positive, and at most ${MAX_ISSUE_CAP_USD:.2f}"
+            f"cap_usd must be finite, positive, and at most ${maximum:.2f}"
         )
     return float(value)
+
+
+def issue_cap(config, key):
+    if config.get("issue_harnesses", {}).get(key):
+        from backend.shared.openai_direct import PILOT_CAP
+
+        return float(PILOT_CAP)
+    return checked_cap(config["cap_usd"])
 
 
 LEDGER_AGENT = "S5-Queue"
@@ -1168,6 +1176,7 @@ class QueueLedger:
 
 def coverage(state):
     from backend.shared import ledger
+    from backend.shared import openai_direct
     from backend.shared import runs
     from backend.shared import twt_receipts
 
@@ -1235,12 +1244,20 @@ def coverage(state):
     )
     if any(owners[trace] != 1 for trace in expected) or set(owners) - expected:
         raise SafetyStop("receipt ownership does not match the issue ledger exactly")
+    direct = openai_direct.receipt_rows(state.parent)
+    direct_ledger = [row for row in rows if row.get("source") == "openai-direct"]
+    if len(direct_ledger) != len(direct) or any(
+        direct.get(row.get("thread_id")) != row for row in direct_ledger
+    ):
+        raise SafetyStop("direct receipt ownership does not match the issue ledger")
     totals = runs.total_metered_spend()
     if totals["unknown"]:
         raise SafetyStop("issue ledger has unknown metered costs")
-    exact = receipt_total(expected, local, list(receipts.values()))
+    exact = receipt_total(expected, local, list(receipts.values())) + sum(
+        row["cost_usd"] for row in direct.values()
+    )
     if abs(totals["spent"] - exact) > 0.000002:
-        raise SafetyStop("TwT receipts and issue ledger costs differ")
+        raise SafetyStop("verified receipts and issue ledger costs differ")
     for settlement, record, ids in records:
         snapshots = [receipts[trace] for trace in sorted(ids) if trace in receipts]
         if snapshots != record.get("receipts", []):
@@ -1249,6 +1266,7 @@ def coverage(state):
     return {
         "reconciled": True,
         "trace_ids": sorted(expected),
+        **({"direct_response_ids": sorted(direct)} if direct else {}),
         "missing": [],
         "request_ceiling_trace_ids": sorted(
             trace
@@ -1356,7 +1374,12 @@ def configure_worker(directory, job):
 def worker(job_dir):
     directory = Path(job_dir).resolve()
     job = read_json(directory / "job.json")
-    cap = checked_cap(job["cap_usd"])
+    maximum = MAX_ISSUE_CAP_USD
+    if job.get("harness"):
+        from backend.shared.openai_direct import PILOT_CAP
+
+        maximum = float(PILOT_CAP)
+    cap = checked_cap(job["cap_usd"], maximum=maximum)
     owner = (directory.stat().st_uid, directory.stat().st_gid)
     repo = Path(job["checkout"]).resolve()
     state = configure_worker(directory, job)
@@ -1460,6 +1483,30 @@ def worker(job_dir):
             instance.resume_review = job.get("resume_review", False)
             instance.reviewed_head = job.get("reviewed_head")
             instance.prior_coder_models = prior_coder_models(directory)
+            if job.get("harness"):
+                from backend.shared import openai_direct
+
+                def run_direct(worktree, prompt):
+                    if (directory.parent / "STOP").exists():
+                        stops.append("stop")
+                        raise BudgetStop("queue stop requested before pilot dispatch")
+                    return openai_direct.run(
+                        worktree,
+                        directory,
+                        job["attempt_id"],
+                        prompt,
+                        job["harness"],
+                        job["pipeline_checkout"],
+                        spent=check_budget(twt_receipts.current.get(), cap),
+                    )
+
+                def reconcile_direct():
+                    openai_direct.materialize(directory)
+                    reconciliation = coverage(state)
+                    sync_to_canonical_ledger(directory, {})
+                    return reconciliation
+
+                instance.external_coder = run_direct, reconcile_direct
             value = original_run(instance)
             if "stop" in stops and not fatal:
                 resume_review = saved_review_pending(
@@ -1561,8 +1608,10 @@ def recover(job_dir):
     )
     owner = (directory.stat().st_uid, directory.stat().st_gid)
     try:
-        from backend.shared import twt_receipts
+        from backend.shared import openai_direct, twt_receipts
 
+        if any(directory.glob("direct-*-pricing.json")):
+            openai_direct.materialize(directory)
         for journal in (state / "receipts").glob("*.jsonl"):
             entries = [
                 json.loads(line) for line in journal.read_text().splitlines() if line
@@ -2076,7 +2125,7 @@ def review_pr(config, key, entry, view):
             "attempt_id": "review-" + uuid.uuid4().hex,
             "key": key,
             "checkout": config["repo_paths"][repo],
-            "cap_usd": checked_cap(config["cap_usd"]),
+            "cap_usd": issue_cap(config, key),
             "environment": repo_environment(config, repo),
             "head": view["headRefOid"],
             "base": view["baseRefOid"],
@@ -2826,7 +2875,6 @@ def retry_issues(config_path, keys):
     for key in keys:
         only_issue_keys([key])
     config = read_json(config_path)
-    cap = checked_cap(config["cap_usd"])
     root = Path(config["state_dir"]).resolve()
     with (root / "queue.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -2859,7 +2907,14 @@ def retry_issues(config_path, keys):
             summary = read_json(directory / "summary.json")
             require_retryable(config, summary, job)
             recovery = reconcile_job(config, source, directory, runtime / name)
-            queue_retry(status_path, status, key, recovery, cap, resume=len(keys) > 1)
+            queue_retry(
+                status_path,
+                status,
+                key,
+                recovery,
+                issue_cap(config, key),
+                resume=len(keys) > 1,
+            )
     return 0
 
 
@@ -4021,7 +4076,7 @@ def factory_revision(checkout):
 
 def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
     config = read_json(config_path)
-    cap = checked_cap(config["cap_usd"])
+    checked_cap(config["cap_usd"])
     max_workers = config.get("max_issue_workers", 1)
     if type(max_workers) is not int or not 1 <= max_workers <= 3:
         raise ValueError("max_issue_workers must be 1, 2, or 3")
@@ -4159,7 +4214,13 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
             status.update(halted=False, reason=None, halt_acknowledged_at=time.time())
             if retry:
                 try:
-                    queue_retry(status_path, status, current, recovery, cap)
+                    queue_retry(
+                        status_path,
+                        status,
+                        current,
+                        recovery,
+                        issue_cap(config, current),
+                    )
                 except BudgetStop as error:
                     write_json(status_path, status)
                     print(str(error), file=sys.stderr)
@@ -4259,8 +4320,10 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
             )
             issues.sort(
                 key=lambda issue: (
-                    f"{issue['repo']}#{issue['number']}" != status.get("retry")
-                )
+                    (key := f"{issue['repo']}#{issue['number']}")
+                    != status.get("retry"),
+                    key not in config.get("issue_harnesses", {}),
+                ),
             )
             if only is not None:
                 issues = [i for i in issues if f"{i['repo']}#{i['number']}" in only]
@@ -4498,7 +4561,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                             "body": fresh.get("body") or "",
                             "comments": comments,
                         },
-                        "cap_usd": cap,
+                        "cap_usd": issue_cap(config, key),
+                        "harness": config.get("issue_harnesses", {}).get(key),
                         "checkout": config["repo_paths"][issue["repo"]],
                         "pipeline_checkout": config["pipeline_checkout"],
                         "pipeline_revision": revision,
@@ -4835,7 +4899,10 @@ def print_queue_proof(config, issue_key=None, reader=None):
     job_path = issue_dir / "job.json"
     job = read_json(job_path) if job_path.exists() else {}
 
-    cap_usd = checked_cap(job.get("cap_usd", config["cap_usd"]))
+    cap_usd = checked_cap(
+        job.get("cap_usd", issue_cap(config, issue_key)),
+        maximum=issue_cap(config, issue_key),
+    )
     recon = summary.get("reconciliation") or {}
     cost_usd = recon.get("cost_usd")
     if (
