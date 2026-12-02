@@ -309,6 +309,17 @@ class Pipeline:
             ):
                 self.submit_url = saved.get("pr") or ""
                 self.conflicted_diff = saved.get("conflicted_diff") or ""
+            refreshed_head = (self.ci_feedback or {}).get("upstream_refresh_head")
+            if refreshed_head:
+                git = ["git", "-C", worktree]
+                subprocess.run(
+                    [*git, "fetch", "origin", refreshed_head], check=True, timeout=60
+                )
+                subprocess.run(
+                    [*git, "merge", "--ff-only", "--no-autostash", refreshed_head],
+                    check=True,
+                    timeout=60,
+                )
             merged = merge_worktree_base(
                 worktree,
                 f"origin/{self.base_branch}",
@@ -708,6 +719,7 @@ class Pipeline:
         if not ok:
             return ok, detail
         self._enforce_commit_scope(audit)
+        tree = done_review.worktree_review_tree(self.worktree)
         if (
             audit.fingerprint() != state
             or done_review.diff(self.worktree, base) != patch
@@ -726,6 +738,8 @@ class Pipeline:
             audit,
             saved_pr_ci=self.saved_pr_ci,
             local_verify={"worktree_fingerprint": state, "checks": self.verify_results},
+            verify_checkout=self.worktree,
+            worktree_tree=tree,
         )
         print(done_review.log_line(key, verdict), flush=True)
         if not verdict["unmet"]:
@@ -853,6 +867,7 @@ class Pipeline:
         )
         from langchain.agents import create_agent
         from langchain.agents.middleware import before_model, wrap_model_call
+        from langchain_core.tools import tool
         from langchain_core.messages import HumanMessage
         from observe import TraceRecorder, default_trace_path, trace_middleware
 
@@ -906,11 +921,16 @@ class Pipeline:
                 )
             return handler(request)
 
+        @tool
+        def restore_default_file(file_path: str) -> str:
+            """Restore one worktree-relative file exactly to the fetched default branch, including protected files."""
+            return audit.restore_default_file(file_path, self.base_branch)
+
         agent = create_agent(
             model=model,
             system_prompt=(
                 "Choose one DONE ending; always finish with DONE #<issue> on its own line:\n"
-                "Target files are starting hints, not write limits. Make only changes required by the issue. Workflows, secret files, lockfiles and new paths must be named explicitly.\n"
+                "Target files are starting hints, not write limits. Make only changes required by the issue. Workflows, secret files, lockfiles and new paths must be named explicitly for edits. Use restore_default_file to undo superseded work on any repository file, including protected files, by restoring its exact default-branch version.\n"
                 "- DONE: implement the change and run the checks.\n"
                 '- Already satisfied on the default branch, with no pending changes: put `already_resolved {"summary":"why it is satisfied","calls":[{"name":"read_file","args":{"file_path":"...","ref":"default_branch"}}]}` immediately before DONE, citing exact repository reads you ran.\n'
                 '- If the request is unclear or missing information: put `needs_clarification {"question":"one concrete question?"}` immediately before DONE. Leave unpublished changes in the saved worktree; they will not be submitted.\n'
@@ -924,6 +944,7 @@ class Pipeline:
                 build_edit_tool(backend),
                 build_write_tool(backend),
                 check,
+                *([restore_default_file] if audit else []),
             ],
             middleware=[
                 decision_nudge,
