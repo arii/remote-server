@@ -1149,6 +1149,7 @@ def worker(job_dir):
             instance.stall_reason = job.get("stall_reason")
             instance.review_feedback = job.get("review_feedback")
             instance.ci_feedback = job.get("ci_feedback")
+            instance.default_branch_ci = job.get("default_branch_ci")
             instance.resume_review = job.get("resume_review", False)
             instance.reviewed_head = job.get("reviewed_head")
             instance.prior_coder_models = prior_coder_models(directory)
@@ -1780,6 +1781,162 @@ def checked_command(argv, operation):
         detail = (result.stderr or result.stdout).strip()
         raise SafetyStop(f"{operation} exited {result.returncode}: {detail}")
     return result.stdout
+
+
+DEFAULT_BRANCH_CHECKS = """
+query($owner:String!, $repo:String!) {
+  repository(owner:$owner, name:$repo) {
+    defaultBranchRef {
+      name
+      target {
+        ... on Commit {
+          history(first:30) {
+            nodes {
+              oid
+              statusCheckRollup {
+                contexts(first:50) {
+                  pageInfo { hasNextPage }
+                  nodes {
+                    ... on CheckRun {
+                      name status conclusion detailsUrl startedAt
+                      checkSuite {
+                        app { databaseId }
+                        branch { name }
+                        createdAt
+                        workflowRun { workflow { name } }
+                      }
+                    }
+                    ... on StatusContext { context state targetUrl createdAt }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+def default_branch_ci(gh, repo):
+    from urllib.parse import quote
+
+    from backend.shared.queue_audit import QueueAudit
+
+    def query(args, operation):
+        return json.loads(checked_command(gh + ["api", *args], operation))
+
+    def error_detail(error):
+        return QueueAudit.redact(ANSI_ESCAPE.sub("", str(error)))[:350]
+
+    try:
+        branch = query([f"repos/{repo}"], "fetch default branch")["default_branch"]
+        if not isinstance(branch, str) or not branch:
+            raise ValueError("GitHub returned no default branch")
+    except (SafetyStop, ValueError, KeyError, TypeError) as error:
+        return {"fetch_error": error_detail(error)}
+
+    evidence = {"branch": branch}
+    try:
+        rules = query(
+            [f"repos/{repo}/rules/branches/{quote(branch, safe='')}"],
+            "fetch effective default-branch rules",
+        )
+        if not isinstance(rules, list):
+            raise ValueError("GitHub returned no effective rules list")
+        required = [
+            {
+                "context": check["context"],
+                "ruleset_id": rule["ruleset_id"],
+                "integration_id": check.get("integration_id"),
+            }
+            for rule in rules
+            if rule["type"] == "required_status_checks"
+            for check in rule["parameters"]["required_status_checks"]
+        ]
+    except (SafetyStop, ValueError, KeyError, TypeError) as error:
+        return {**evidence, "fetch_error": error_detail(error)}
+
+    evidence["required_contexts"] = required
+    if not required:
+        return evidence
+    owner, name = repo.split("/", 1)
+    try:
+        ref = query(
+            [
+                "graphql",
+                "-f",
+                f"owner={owner}",
+                "-f",
+                f"repo={name}",
+                "-f",
+                f"query={DEFAULT_BRANCH_CHECKS}",
+            ],
+            "fetch default-branch check history",
+        )["data"]["repository"]["defaultBranchRef"]
+        if ref["name"] != branch:
+            raise ValueError("GitHub default branch changed during evidence fetch")
+        commits = ref["target"]["history"]["nodes"]
+        observations = collections.defaultdict(list)
+        truncated = False
+        for commit in commits:
+            rollup = commit["statusCheckRollup"]
+            if not rollup:
+                continue
+            contexts = rollup["contexts"]
+            truncated |= contexts["pageInfo"]["hasNextPage"]
+            for check in contexts["nodes"]:
+                if "context" in check:
+                    observations[(check["context"], None)].append(
+                        {
+                            "status": check["state"],
+                            "url": check["targetUrl"],
+                            "observed_at": check["createdAt"],
+                            "commit": commit["oid"],
+                        }
+                    )
+                    continue
+                suite = check["checkSuite"]
+                if (suite.get("branch") or {}).get("name") != branch:
+                    continue
+                workflow = ((suite.get("workflowRun") or {}).get("workflow") or {}).get(
+                    "name"
+                )
+                app = (suite.get("app") or {}).get("databaseId")
+                names = [check["name"]]
+                if workflow:
+                    names.append(f"{workflow} / {check['name']}")
+                observation = {
+                    "status": check["status"],
+                    "conclusion": check["conclusion"],
+                    "url": check["detailsUrl"],
+                    "observed_at": check["startedAt"] or suite["createdAt"],
+                    "commit": commit["oid"],
+                }
+                for context in names:
+                    observations[(context, app)].append(observation)
+                    if app is not None:
+                        observations[(context, None)].append(observation)
+        evidence["commits_examined"] = len(commits)
+        if truncated:
+            evidence["coverage_note"] = (
+                "Some commits have more than 50 check results; history evidence is incomplete."
+            )
+        for row in required:
+            history = observations[(row["context"], row["integration_id"])]
+            if history:
+                row["latest_observed"] = max(
+                    history, key=lambda item: item["observed_at"]
+                )
+            else:
+                row["history_note"] = (
+                    "No matching result found in the fetched default-branch history."
+                )
+    except (SafetyStop, ValueError, KeyError, TypeError) as error:
+        evidence["history_fetch_error"] = error_detail(error)
+    return evidence
 
 
 def pr_head(config, repo, url):
@@ -2657,6 +2814,9 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         or previous[-1]["attempt_id"] == stall["attempt_id"]
                     )
                 )
+                branch_ci = default_branch_ci(ledger.gh, issue["repo"])
+                if stopping or (root / "STOP").exists():
+                    break
                 job = {
                     "attempt_id": uuid.uuid4().hex,
                     "issue": {
@@ -2679,6 +2839,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     "stall_reason": stall.get("reason") if retry_stall else None,
                     "review_feedback": review_feedback,
                     "ci_feedback": ci_feedback,
+                    "default_branch_ci": branch_ci,
                     "resume_review": resume_review,
                     "reviewed_head": pr_review.get("head") if review_feedback else None,
                     "stalled_models": stalled_models(directory, stall["attempt_id"])
