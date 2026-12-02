@@ -77,23 +77,85 @@ class ReviewUnavailable(RuntimeError):
         self.retry_at = retry_at
 
 
+def verdict_schema_errors(verdict):
+    if not isinstance(verdict, dict):
+        return [f"Verdict must be an object; got {type(verdict).__name__}."]
+    if "unmet" not in verdict:
+        return ["unmet is required and must be an array."]
+    if not isinstance(unmet := verdict["unmet"], list):
+        return [f"unmet must be an array; got {type(unmet).__name__}."]
+    errors = []
+    for index, item in enumerate(unmet):
+        path = f"unmet[{index}]"
+        if not isinstance(item, dict):
+            errors.append(f"{path} must be an object; got {type(item).__name__}.")
+            continue
+        for field in ("item", "file", "line"):
+            if field not in item:
+                errors.append(f"{path}.{field} is required.")
+                continue
+            value = item[field]
+            if field == "line":
+                if type(value) is not int or value < 1:
+                    errors.append(
+                        f"{path}.line must be a positive integer; got {value!r}."
+                    )
+            elif not isinstance(value, str) or not value.strip():
+                errors.append(
+                    f"{path}.{field} must be a non-empty string; got {value!r}."
+                )
+    return errors
+
+
 def review_reply(model, messages, patch, audit, key):
-    if len(patch) <= INLINE_DIFF_CHARS:
-        return twt_receipts.retry_provider_turn(
-            lambda: model.invoke(messages), require_healthy=True
-        )
     from langchain_core.messages import ToolMessage
 
-    with_patch_reader = model.bind_tools([READ_PATCH])
-    remaining = MAX_PATCH_READS
+    remaining = MAX_PATCH_READS if len(patch) > INLINE_DIFF_CHARS else 0
+    with_patch_reader = model.bind_tools([READ_PATCH]) if remaining else model
+    correction_used = False
     while True:
         result = twt_receipts.retry_provider_turn(
             lambda: (with_patch_reader if remaining else model).invoke(messages),
             require_healthy=True,
         )
         calls = [*result.tool_calls, *result.invalid_tool_calls]
-        if not calls or not remaining:
-            return result
+        if not calls:
+            content = result.content
+            if isinstance(content, str) and (
+                fenced := re.fullmatch(
+                    r"\s*```(?:json)?\s*\n(.*?)\n```\s*", content, re.DOTALL
+                )
+            ):
+                content = fenced[1]
+            try:
+                verdict = json.loads(content)
+            except (TypeError, ValueError):
+                return None
+            if not (errors := verdict_schema_errors(verdict)):
+                return verdict
+            audit.emit(
+                "review_schema_error",
+                issue=key,
+                errors=errors,
+                retry=not correction_used,
+            )
+            if correction_used:
+                return None
+            correction_used = True
+            messages.extend(
+                [
+                    result,
+                    (
+                        "user",
+                        "Correct these verdict schema errors and return the full JSON verdict:\n"
+                        + "\n".join(errors),
+                    ),
+                ]
+            )
+            remaining = 0
+            continue
+        if not remaining:
+            return None
         messages.append(result)
         for call in calls:
             args = call["args"]
@@ -196,7 +258,7 @@ def review(key, body, comments, patch, models, audit):
             ),
         ]
         try:
-            result = review_reply(model, messages, patch, audit, key)
+            verdict = review_reply(model, messages, patch, audit, key)
         except APIStatusError as error:
             response = twt_receipts.gateway_error(error)
             if response is None:
@@ -204,33 +266,7 @@ def review(key, body, comments, patch, models, audit):
             detail = response.get("message") or "TwT reported no provider available"
             audit.emit("review_unavailable", issue=key, reason=detail)
             raise ReviewUnavailable(detail, response.get("retry_at")) from error
-        try:
-            content = result.content
-            if isinstance(content, str) and (
-                fenced := re.fullmatch(
-                    r"\s*```(?:json)?\s*\n(.*?)\n```\s*", content, re.DOTALL
-                )
-            ):
-                content = fenced[1]
-            verdict = json.loads(content)
-        except (TypeError, ValueError):
-            verdict = None
-        if (
-            not isinstance(verdict, dict)
-            or result.tool_calls
-            or result.invalid_tool_calls
-            or not isinstance(unmet := verdict.get("unmet"), list)
-            or any(
-                not isinstance(item, dict)
-                or not all(
-                    isinstance(item.get(k), str) and item[k].strip()
-                    for k in ("item", "file")
-                )
-                or type(item.get("line")) is not int
-                or item["line"] < 1
-                for item in unmet
-            )
-        ):
+        if verdict is None:
             detail = "done-when reviewer returned an invalid verdict"
             audit.emit("review_unavailable", issue=key, reason=detail)
             raise ReviewUnavailable(detail)
@@ -238,7 +274,7 @@ def review(key, body, comments, patch, models, audit):
         audit.reviewing = False
         twt_receipts.routing_decision.reset(token)
     audit.emit("done_review", issue=key, verdict=verdict)
-    if unmet:
+    if verdict["unmet"]:
         audit.no_progress_turns += 1
     return verdict
 
