@@ -63,7 +63,18 @@ REPO_CHECK_PREFIXES = {
     "arii/remote-server": (FRONTEND_VITEST_PREFIX,),
 }
 INTEGRATION_COMMANDS = ContextVar("integration_commands", default=(None, ()))
+SETUP_COMMANDS = ContextVar("setup_commands", default=())
+SUBMIT_CONFIG = ContextVar("submit_config", default=None)
 PNPM_FROZEN_INSTALL = ("pnpm", "install", "--frozen-lockfile")
+WORKTREE_VENV_SETUP = ("python3", "-m", "venv", "--system-site-packages", ".venv")
+REMOTE_SERVER_SMOKE = (
+    "bash",
+    "scripts/check-format-diff.sh",
+    "&&",
+    "npm",
+    "run",
+    "lint",
+)
 CHECK_TIMEOUT = 300
 CHECK_OUTPUT_LIMIT = 4000
 TEST_FILE_RE = re.compile(r"^tests/test_[A-Za-z0-9_]+\.py$")
@@ -400,7 +411,7 @@ def parse_check_command(command, repo=None):
     return argv[1:] if argv[0] == "PYTHONPATH=./deep-agent" else argv
 
 
-def check_env(checkout):
+def check_env(checkout, repo=None):
     """Child env for verification commands run in checkout.
 
     The checkout root leads PYTHONPATH (existing entries kept
@@ -410,28 +421,28 @@ def check_env(checkout):
     env-prefix commands (#1160 gap 1). The deep-agent/ sibling dir
     follows the root so cross-component imports (s5tools, runs)
     resolve exactly as under the npm test scripts, which export
-    PYTHONPATH=./deep-agent. Harmless for non-python
+    PYTHONPATH=./deep-agent. BoomTick's CLI source must precede the
+    installed CLI package in S5. Harmless for non-python
     commands (node/go/git ignore PYTHONPATH). Never raises.
     """
     try:
         base = os.environ.get("PYTHONPATH", "")
-        path = (
-            checkout
-            + os.pathsep
-            + os.path.join(checkout, "deep-agent")
-            + (os.pathsep + base if base else "")
-        )
-        return {"PYTHONPATH": path}
+        paths = [checkout, os.path.join(checkout, "deep-agent")]
+        if (repo or repo_for_checkout(checkout)) == "arii/boomtick":
+            paths.append(os.path.join(checkout, "cli"))
+        if base:
+            paths.append(base)
+        return {"PYTHONPATH": os.pathsep.join(paths)}
     except Exception:
         return {"PYTHONPATH": checkout}
 
 
 @contextmanager
-def verification_env(checkout):
+def verification_env(checkout, repo=None):
     with tempfile.TemporaryDirectory(prefix="agent-verification-") as state:
         env = {
             **os.environ,
-            **check_env(checkout),
+            **check_env(checkout, repo),
             "DEEP_AGENT_STATE_DIR": state,
             "EVAL_LEDGER": os.path.join(state, "ledger.jsonl"),
             "BUTTONS_JOBS_RUNS_PATH": os.path.join(state, "jobs_runs.json"),
@@ -441,6 +452,10 @@ def verification_env(checkout):
         path = env.get("PATH", "")
         if cur_bin and not path.startswith(cur_bin + os.pathsep) and path != cur_bin:
             env["PATH"] = cur_bin + os.pathsep + path
+        venv_bin = os.path.join(checkout, ".venv", "bin")
+        if os.path.isfile(os.path.join(venv_bin, "python")):
+            env["PATH"] = venv_bin + os.pathsep + env.get("PATH", "")
+            env["VIRTUAL_ENV"] = os.path.dirname(venv_bin)
         env.pop("GIT_EXTERNAL_DIFF", None)
         yield env
 
@@ -453,6 +468,8 @@ def exec_argv(argv):
     program. Verification commands (pytest, go, npm) run checkout code by
     design; the git inspect commands must stay read-only."""
     argv = list(argv)
+    if tuple(argv) == REMOTE_SERVER_SMOKE:
+        return ["bash", "-c", "bash scripts/check-format-diff.sh && npm run lint"]
     if argv[:1] == ["parse_config"]:
         return [
             sys.executable,
@@ -493,6 +510,25 @@ def exec_argv(argv):
     return head + [argv[1]] + extra + argv[2:]
 
 
+def check_invocation(checkout, argv, repo):
+    if repo == "arii/remote-server" and tuple(argv) == (
+        "frontend/node_modules/.bin/tsc",
+        "--noEmit",
+    ):
+        frontend = os.path.join(checkout, "frontend")
+        return [
+            os.path.join(frontend, "node_modules", ".bin", "tsc"),
+            "--noEmit",
+        ], frontend
+    return exec_argv(argv), checkout
+
+
+def worktree_setup_commands(repo):
+    if pnpm_configured(repo):
+        yield "dependency_install", PNPM_FROZEN_INSTALL
+    yield from (("worktree_setup", argv) for argv in SETUP_COMMANDS.get())
+
+
 def run_repo_command(checkout, command, repo=None):
     """Run an allowlisted verification command in checkout. Never
     raises: returns "exit=<n>\\n<tail>", "REJECTED: ...", "TIMEOUT
@@ -502,11 +538,21 @@ def run_repo_command(checkout, command, repo=None):
         argv = parse_check_command(command, repo)
     except ValueError as exc:
         return f"REJECTED: bad command line: {exc}"
+    return run_verification(checkout, argv, repo)
+
+
+def run_verification(checkout, argv, repo):
     try:
-        with verification_env(checkout) as env:
+        if tuple(argv) == WORKTREE_VENV_SETUP:
+            venv = os.path.join(checkout, ".venv")
+            if os.path.islink(venv):
+                os.unlink(venv)
+            argv = (sys.executable, *argv[1:])
+        with verification_env(checkout, repo) as env:
+            argv, cwd = check_invocation(checkout, argv, repo)
             proc = subprocess.run(
-                exec_argv(argv),
-                cwd=checkout,
+                argv,
+                cwd=cwd,
                 capture_output=True,
                 text=True,
                 timeout=CHECK_TIMEOUT,
@@ -514,7 +560,7 @@ def run_repo_command(checkout, command, repo=None):
                 check=False,
             )
     except subprocess.TimeoutExpired:
-        return f"TIMEOUT after {CHECK_TIMEOUT}s: {command[:200]}"
+        return f"TIMEOUT after {CHECK_TIMEOUT}s: {shlex.join(argv)[:200]}"
     except OSError as exc:
         return f"exec failed: {exc}"
     out = ((proc.stdout or "") + (proc.stderr or ""))[-CHECK_OUTPUT_LIMIT:]

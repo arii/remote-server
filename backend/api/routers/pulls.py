@@ -425,7 +425,7 @@ def prs(repo: str = "remote-server", runner=None) -> dict:
     return _PRS_CACHE.read(name, lambda: _fetch_prs(gh, name, None))
 
 
-PR_VIEW_GATE_FIELDS = "statusCheckRollup,mergeStateStatus,reviewDecision"
+PR_VIEW_GATE_FIELDS = "statusCheckRollup,mergeStateStatus,reviewDecision,labels"
 
 
 def _pr_view(gh: str, pr_number: int, runner=None) -> tuple:
@@ -500,6 +500,8 @@ def _pr_action(
         )
         ok, fails, facts = evaluate_merge_gates(view)
         if not ok:
+            if fails[0][0] == "hold":
+                raise ValueError(f"not mergeable: PR labeled {fails[0][1]}")
             gates = {gate for gate, _, _ in fails}
             if gates & {"ci", "merge"}:
                 raise ValueError(

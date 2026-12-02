@@ -142,8 +142,13 @@ def _git_run(run, cmd: list[str], path: Path, timeout: int = 30):
     import subprocess
 
     run = run or subprocess.run
+    git = ["git"]
+    if cmd[0] == "status":
+        git.append("--no-optional-locks")
+    elif cmd[0] == "diff":
+        git.extend(["-c", "diff.autoRefreshIndex=false"])
     return run(
-        ["git", "-c", f"safe.directory={path}", "-C", str(path)] + cmd,
+        [*git, "-c", f"safe.directory={path}", "-C", str(path), *cmd],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         timeout=timeout,
@@ -265,43 +270,11 @@ def get_repo_status(repo: str) -> dict[str, Any]:
     Returns {"repo", "branch", "short", "clean"}. Raises
     ValueError on a bad name, FileNotFoundError when the checkout
     (or its .git) is absent."""
-    import subprocess
-
     name = validate_repo_name(repo)
     path = _checkout_path(name)
-    branch_proc = subprocess.run(
-        [
-            "git",
-            "-c",
-            f"safe.directory={path}",
-            "-C",
-            str(path),
-            "rev-parse",
-            "--abbrev-ref",
-            "HEAD",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        timeout=30,
-        text=True,
-    )
+    branch_proc = _git_run(None, ["rev-parse", "--abbrev-ref", "HEAD"], path)
     branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else ""
-    status_proc = subprocess.run(
-        [
-            "git",
-            "-c",
-            f"safe.directory={path}",
-            "-C",
-            str(path),
-            "status",
-            "--short",
-            "--branch",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        timeout=30,
-        text=True,
-    )
+    status_proc = _git_run(None, ["status", "--short", "--branch"], path)
     if status_proc.returncode != 0:
         raise _git_failed(status_proc, "status")
     short = status_proc.stdout
@@ -375,20 +348,11 @@ def get_repo_diff(repo: str, run=None) -> dict[str, Any]:
     status --short plus numstat counts. Same error contract as
     get_repo_status. ``run`` injects tests.
     """
-    import subprocess
-
-    run = run or subprocess.run
     name = validate_repo_name(repo)
     path = _checkout_path(name)
 
     def git(*args):
-        return run(
-            ["git", "-c", f"safe.directory={path}", "-C", str(path), *args],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=30,
-            text=True,
-        )
+        return _git_run(run, list(args), path)
 
     def diff_head(*args):
         """diff HEAD with an unborn-HEAD fallback to plain diff."""
@@ -666,20 +630,11 @@ def get_repo_metrics(repo: str, run=None) -> dict[str, Any]:
     three reads are local and unmetered, so the console prefetches
     on every repo select with zero model turns.
     """
-    import subprocess
-
-    run = run or subprocess.run
     name = validate_repo_name(repo)
     path = _checkout_path(name)
 
     def git(*args):
-        return run(
-            ["git", "-c", f"safe.directory={path}", "-C", str(path), *args],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=30,
-            text=True,
-        )
+        return _git_run(run, list(args), path)
 
     branch_proc = git("rev-parse", "--abbrev-ref", "HEAD")
     branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else ""
