@@ -1611,23 +1611,9 @@ def drop_issue_job(config, root, status, key):
         status.pop("retry")
 
 
-def finish_clarification(config, root, status, key, summary):
+def finish_clarification(status, key, summary):
     result = summary["result"]
-    worktree = Path(result["worktree"])
-    if worktree.exists():
-        repo = key.rsplit("#", 1)[0]
-        checked_command(
-            [
-                "git",
-                "-C",
-                config["repo_paths"][repo],
-                "worktree",
-                "remove",
-                str(worktree),
-            ],
-            f"remove clarification worktree for {key}",
-        )
-    drop_issue_job(config, root, status, key)
+    status.get("stall_retries", {}).pop(key, None)
     if entry := status.get("ledger_open_prs", {}).get(key):
         entry["needs_clarification"] = True
     status["completed"].remove(key)
@@ -1668,7 +1654,7 @@ def reconcile_completed(config, root, status):
             summary = {}
         ok = summary.get("exit_code") == 0
         if ok and summary.get("result", {}).get("needs_clarification"):
-            finish_clarification(config, root, status, key, summary)
+            finish_clarification(status, key, summary)
             continue
         if not ok:
             status["completed"] = [i for i in status["completed"] if i != key]
@@ -1924,8 +1910,15 @@ def require_retryable(config, summary, job, *, automatic=False):
         raise SafetyStop(
             "retry requires a failed or interrupted run without a saved halt"
         )
+    result = summary.get("result") or {}
+    if (
+        summary["exit_code"] == 0
+        and result.get("status") == "NO_CHANGES_NEEDED"
+        and result.get("needs_clarification")
+        and summary.get("reconciliation", {}).get("reconciled") is True
+    ):
+        return
     if automatic:
-        result = summary.get("result") or {}
         if not summary["exit_code"] or not (
             result.get("status")
             in ("INTERRUPTED", "DEFERRED_PROVIDER", "RESUME_PROVIDER", "RUNNER_ERROR")
@@ -2169,13 +2162,20 @@ def draining_workers():
             process.wait()
 
 
-def wait_for_worker(process, reconcile):
-    while True:
-        try:
-            process.wait(timeout=PR_RECONCILE_INTERVAL_SECONDS)
-            return
-        except subprocess.TimeoutExpired:
+def completed_workers(batch, reconcile):
+    pending = list(batch)
+    reconcile_at = time.monotonic() + PR_RECONCILE_INTERVAL_SECONDS
+    while pending:
+        for worker in pending[:]:
+            if worker[-1].poll() is not None:
+                pending.remove(worker)
+                yield worker
+        if not pending:
+            break
+        if time.monotonic() >= reconcile_at:
             reconcile()
+            reconcile_at = time.monotonic() + PR_RECONCILE_INTERVAL_SECONDS
+        time.sleep(min(1, max(0, reconcile_at - time.monotonic())))
 
 
 def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
@@ -2301,7 +2301,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 if summary.get("exit_code") == 0 and summary["result"].get(
                     "needs_clarification"
                 ):
-                    finish_clarification(config, root, status, current, summary)
+                    finish_clarification(status, current, summary)
                     write_json(status_path, status)
             except Exception as error:
                 halt_queue(
@@ -2591,14 +2591,12 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 batch_repos.add(issue["repo"])
                 batch.append((key, directory, runtime_directory, job, process))
             pause_after_batch = False
-            for key, directory, runtime_directory, job, process in batch:
-                wait_for_worker(
-                    process,
-                    lambda: (
-                        not (root / "STOP").exists()
-                        and ledger.reconcile_prs(config, only)
-                    ),
-                )
+            for key, directory, runtime_directory, job, process in completed_workers(
+                batch,
+                lambda: (
+                    not (root / "STOP").exists() and ledger.reconcile_prs(config, only)
+                ),
+            ):
                 workers.remove(process)
                 audit_failures(config)
                 if process.returncode == -signal.SIGTERM:
@@ -2670,7 +2668,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 if summary["exit_code"] == 0 and summary["result"].get(
                     "needs_clarification"
                 ):
-                    finish_clarification(config, root, status, key, summary)
+                    finish_clarification(status, key, summary)
                     write_json(status_path, status)
                 if was_held and key in status.get("skipped", {}):
                     print(

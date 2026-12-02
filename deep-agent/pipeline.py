@@ -19,9 +19,11 @@ MAX_INLINE_DIFF_CHARS = 8_000
 DECISION_AFTER_TURNS = 5
 DECISION_NUDGE = (
     "You have enough context. Your next turn must be an edit, run_check, or DONE: "
-    '`DONE`, `already_resolved {...}`, or `needs_clarification {"question": "..."}`.'
+    "`DONE` for completed changes, `already_resolved {...}` only if the default "
+    'branch already satisfies the issue, or `needs_clarification {"question": "..."}`.'
     " If a required decision, access, or prerequisite is missing, ask one concrete "
-    "question rather than continuing to search. Do not include credential values."
+    "question rather than continuing to search. Keep the saved changes; do not undo "
+    "them to ask the question. Do not include credential values."
 )
 
 
@@ -666,11 +668,6 @@ class Pipeline:
             or not question.endswith("?")
         ):
             return "Provide one concrete question about what is missing or ambiguous."
-        if self.reviewed_head and self.submit_url:
-            if self._changed_files(self.reviewed_head):
-                return "needs_clarification requires no unpublished changes to the reviewed PR."
-        elif self._diff_against_default():
-            return "needs_clarification requires no worktree diff against the default branch."
         evidence = []
         if audit.log.exists():
             with audit.log.open() as handle:
@@ -790,7 +787,7 @@ class Pipeline:
                 "Choose one DONE ending; always finish with DONE #<issue> on its own line:\n"
                 "- DONE: implement the change and run the checks.\n"
                 '- Already satisfied on the default branch: no edits; put `already_resolved {"summary":"why it is satisfied","calls":[{"name":"grep","args":{"query":"...","path":"..."}}]}` immediately before DONE, citing exact grep, read_file, or ls calls you ran.\n'
-                '- Missing information: no edits; put `needs_clarification {"question":"one concrete question?"}` immediately before DONE.\n\n'
+                '- Missing information, access, or an external prerequisite: put `needs_clarification {"question":"one concrete question?"}` immediately before DONE. Leave any unpublished changes in the saved worktree; they will not be submitted.\n\n'
                 if audit
                 else ""
             )
