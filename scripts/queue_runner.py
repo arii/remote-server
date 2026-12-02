@@ -361,6 +361,7 @@ def discover_ready(config, completed=()):
                 raise SafetyStop(f"invalid issue number from GitHub for {repo}")
             if (
                 "ready" not in labels
+                or "needs-info" in labels
                 or "hold" in labels
                 or f"{repo}#{number}" in completed
                 or configured_hold(config, repo, number)
@@ -560,7 +561,44 @@ class QueueLedger:
                 raise SafetyStop(f"unexpected issue branch for {url}")
             if view["state"] == "OPEN":
                 if entry.get("needs_clarification"):
-                    continue
+                    try:
+                        issue = issue_view(config, key, "state,labels")
+                        state = issue["state"]
+                        labels = {label["name"] for label in issue["labels"]}
+                    except (
+                        SafetyStop,
+                        OSError,
+                        ValueError,
+                        KeyError,
+                        TypeError,
+                    ) as error:
+                        print(
+                            f"SKIP {key} clarification check failed: {error}",
+                            flush=True,
+                        )
+                        continue
+                    if (
+                        state != "OPEN"
+                        or "ready" not in labels
+                        or "needs-info" in labels
+                    ):
+                        continue
+                    entry.pop("needs_clarification")
+                    review = entry.get("review", {})
+                    if (
+                        review.get("head") == view["headRefOid"]
+                        and review.get("base") == view["baseRefOid"]
+                        and review.get("verdict", {}).get("unmet")
+                    ):
+                        self.record_pr_review(key, entry, review)
+                    else:
+                        if key not in self.status["completed"]:
+                            self.status["completed"].append(key)
+                        write_json(self.status_path, self.status)
+                    print(
+                        f"ACK CLARIFICATION {key}: ready and no needs-info label",
+                        flush=True,
+                    )
                 if not worktree:
                     raise SafetyStop(f"missing issue worktree for {url}")
                 if view["isDraft"]:
@@ -3031,7 +3069,14 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 for key, repair in ci_repairs.items()
                 if not repair.get("dispatched")
             }
-            issues = discover_ready(config, set(status["completed"]) - pending_ci)
+            awaiting_clarification = {
+                key
+                for key, entry in status.get("ledger_open_prs", {}).items()
+                if entry.get("needs_clarification")
+            }
+            issues = discover_ready(
+                config, (set(status["completed"]) - pending_ci) | awaiting_clarification
+            )
             reconcile_parked(
                 config,
                 root,
@@ -3117,6 +3162,9 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     raise SafetyStop(f"unknown GitHub issue state for {key}: {state}")
                 if "ready" not in labels:
                     print(f"SKIP {key} not ready", flush=True)
+                    continue
+                if "needs-info" in labels:
+                    print(f"SKIP {key} awaiting clarification", flush=True)
                     continue
                 if "hold" in labels:
                     print(f"SKIP {key} operator hold label", flush=True)
