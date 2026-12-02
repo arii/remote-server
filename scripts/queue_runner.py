@@ -358,7 +358,7 @@ def open_ledger_issues(repo, gh=("gh",), timeout=30):
                 "api",
                 "--paginate",
                 "--slurp",
-                f"repos/{repo}/issues?state=open&labels=ledger-intake&per_page=100",
+                f"repos/{repo}/issues?state=open&per_page=100",
             ],
             text=True,
             timeout=timeout,
@@ -369,7 +369,13 @@ def open_ledger_issues(repo, gh=("gh",), timeout=30):
         for page in pages
     ):
         raise ValueError("GitHub issue listing did not return issue pages")
-    return [row for page in pages for row in page if "pull_request" not in row]
+    return [
+        row
+        for page in pages
+        for row in page
+        if "pull_request" not in row
+        and any(label.get("name") == "ledger-intake" for label in row.get("labels", []))
+    ]
 
 
 def eligible_ledger_issue(config, repo, number, labels):

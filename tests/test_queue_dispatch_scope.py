@@ -16,6 +16,29 @@ from backend.shared.queue_audit import IssueHold, QueueAudit
 from scripts import queue_runner
 
 
+class LedgerDiscovery(unittest.TestCase):
+    def test_discovers_locally_labeled_open_issues_across_api_pages(self):
+        labels = [{"name": "ledger-intake"}]
+        expected = {"number": 3, "labels": labels}
+        with patch.object(
+            queue_runner.subprocess,
+            "check_output",
+            return_value=json.dumps(
+                [
+                    [
+                        {"number": 1},
+                        {"number": 2, "labels": labels, "pull_request": {}},
+                    ],
+                    [expected],
+                ]
+            ),
+        ) as gh:
+            self.assertEqual(queue_runner.open_ledger_issues("owner/repo"), [expected])
+        self.assertEqual(
+            gh.call_args.args[0][-1], "repos/owner/repo/issues?state=open&per_page=100"
+        )
+
+
 class FactoryWorktreeSetup(unittest.TestCase):
     def test_reconciled_repeat_guard_park_without_revision_resumes(self):
         key = "owner/repo#42"
