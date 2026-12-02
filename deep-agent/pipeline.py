@@ -362,6 +362,11 @@ class Pipeline:
 
     def _coder_brief(self, repo):
         issue = f"Issue #{self.issue_id}\n\n{self.intent}"
+        issue += (
+            "\n\nFor deleted files or pre-change assertions, use read_file with "
+            "ref='merge_base'. Use ref='default_branch' for the fetched default "
+            "branch. Omit ref to read the current worktree."
+        )
         if self.review_feedback:
             issue += "\n\nCurrent PR review findings:\n" + json.dumps(
                 self.review_feedback
@@ -761,6 +766,7 @@ class Pipeline:
             build_filesystem_backend,
             build_grep_tool,
             build_model,
+            build_snapshot_read_tool,
             build_system,
             build_write_tool,
             files_named,
@@ -849,6 +855,9 @@ class Pipeline:
             + build_system(self.worktree, s5tools.verification_guidance(repo)),
             tools=[
                 build_grep_tool(self.worktree),
+                build_snapshot_read_tool(
+                    self.worktree, backend, self.base_branch, self._merge_base
+                ),
                 build_edit_tool(backend),
                 build_write_tool(backend),
                 check,
@@ -859,7 +868,7 @@ class Pipeline:
                 *trace_middleware(recorder),
                 FilesystemMiddleware(
                     backend=backend,
-                    tools=["ls", "read_file", "delete"],
+                    tools=["ls", "delete"],
                     custom_tool_descriptions=CODER_FILE_TOOL_DESCRIPTIONS,
                 ),
                 worktree_file_middleware(
