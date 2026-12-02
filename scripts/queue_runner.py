@@ -679,7 +679,7 @@ class QueueLedger:
                         write_json(self.status_path, self.status)
                     if findings:
                         continue
-                    if ci != "green" or view["mergeStateStatus"] != "CLEAN":
+                    if ci != "green":
                         waiting = True
                         continue
                     head = view["headRefOid"]
@@ -718,10 +718,17 @@ class QueueLedger:
                         )
                     ):
                         continue
-                    if any(
-                        label["name"] == "hold"
-                        for label in pr_head(config, repo, url)["labels"]
+                    merge_view = pr_head(config, repo, url)
+                    if (
+                        merge_view["state"] != "OPEN"
+                        or merge_view["headRefOid"] != head
+                        or merge_view["baseRefOid"] != view["baseRefOid"]
+                        or head_ci(merge_view) != "green"
+                        or merge_view["mergeStateStatus"] != "CLEAN"
                     ):
+                        waiting = True
+                        continue
+                    if any(label["name"] == "hold" for label in merge_view["labels"]):
                         continue
                     if review["verdict"]["post_merge_default_branch_ci"]:
                         target = review.get("post_merge_ci") or {}

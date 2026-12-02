@@ -73,6 +73,32 @@ def is_unit_test_path(path):
     ) and not directories & {"integration", "e2e"}
 
 
+def brief_paths(brief):
+    inline = re.findall(r"(?<!`)`([\w./-]+)`(?!`)", brief)
+    explicit = []
+    in_targets = False
+    for line in brief.splitlines():
+        heading = re.match(
+            r"^\s*(?:#{1,6}\s+)?(?:\*\*)?target files"
+            r"(?:(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.*)|(?:\*\*)?\s*)$",
+            line,
+            re.IGNORECASE,
+        )
+        if heading:
+            in_targets = True
+            line = heading[1] or ""
+        elif re.match(r"^\s*#{1,6}\s+|^\s*(?:\*\*)?[\w ]+:", line):
+            in_targets = False
+        if in_targets:
+            value = re.sub(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?", "", line)
+            explicit.extend(
+                part.strip().strip("`")
+                for part in value.split(",")
+                if re.fullmatch(r"`?[\w./-]+`?", part.strip())
+            )
+    return set(explicit), set(inline)
+
+
 class QueueAudit:
     def __init__(self, directory, attempt_id, container):
         self.stop = directory.parent / "STOP"
@@ -96,6 +122,7 @@ class QueueAudit:
         self.no_progress_turns = 0
         self.worktree = None
         self.targets = set()
+        self.discovered_files = set()
         self.cleanup_paths = set()
         self.directories = set()
         subprocess.run(self.reader, check=True, capture_output=True, timeout=10)
@@ -194,15 +221,24 @@ class QueueAudit:
         self.emit("issue_hold", reason=reason)
         raise IssueHold(reason)
 
-    def bind(self, worktree, targets):
+    def bind(self, worktree, brief):
         self.worktree = Path(worktree).resolve()
-        self.targets = {self.path(target) for target in targets} - {None, "."}
+        explicit, inline = brief_paths(brief)
+        self.targets = {
+            path
+            for target in explicit | inline
+            if not Path(target).is_absolute()
+            and ".." not in Path(target).parts
+            and ".git" not in Path(target).parts
+            and (path := self.path(target)) not in (None, ".")
+            and (target in explicit or (self.worktree / path).exists())
+        }
         self.directories = set()
         for target in map(Path, self.targets):
             absolute = self.worktree / target
             if absolute.is_dir():
                 self.directories.add(target)
-            elif absolute.is_file():
+            elif absolute.is_file() and target.parent != Path("."):
                 self.directories.add(target.parent)
 
     def path(self, value):
@@ -226,6 +262,7 @@ class QueueAudit:
             return False
         return (
             path in self.targets
+            or path in self.discovered_files
             or any(candidate.is_relative_to(root) for root in self.directories)
             or path == "pnpm-lock.yaml"
             and any(Path(target).name == "package.json" for target in self.targets)
@@ -425,6 +462,22 @@ class QueueAudit:
             or name == "run_check"
             and value.startswith("exec failed:")
         )
+        if (
+            not self.targets
+            and status == "success"
+            and not (failed or missing)
+            and path not in (None, ".")
+            and ".git" not in Path(path).parts
+        ):
+            candidate = self.worktree / path
+            if name == "ls" and candidate.is_dir():
+                self.directories.add(Path(path))
+            elif (
+                name == "read_file" and args.get("ref") is None and candidate.is_file()
+            ):
+                self.discovered_files.add(path)
+                if Path(path).parent != Path("."):
+                    self.directories.add(Path(path).parent)
         self.emit(
             "tool",
             name=name,

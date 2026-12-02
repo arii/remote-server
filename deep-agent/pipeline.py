@@ -817,7 +817,6 @@ class Pipeline:
             build_snapshot_filesystem,
             build_system,
             build_write_tool,
-            files_named,
             provider_retry_middleware,
             terminal_contract,
             worktree_file_middleware,
@@ -832,7 +831,7 @@ class Pipeline:
             return BLOCKED, detail
         audit = queue_audit.current.get()
         if audit:
-            audit.bind(self.worktree, files_named(self.intent))
+            audit.bind(self.worktree, self.intent)
             if self.reviewed_head:
                 git = ["git", "-C", self.worktree]
                 subprocess.run(
@@ -893,6 +892,7 @@ class Pipeline:
             model=model,
             system_prompt=(
                 "Choose one DONE ending; always finish with DONE #<issue> on its own line:\n"
+                "If no target paths are specified, use ls and read_file to discover the affected files and directories before writing. Missing target paths alone do not require clarification.\n"
                 "- DONE: implement the change and run the checks.\n"
                 '- Already satisfied on the default branch, with no pending changes: put `already_resolved {"summary":"why it is satisfied","calls":[{"name":"read_file","args":{"file_path":"...","ref":"default_branch"}}]}` immediately before DONE, citing exact repository reads you ran.\n'
                 '- If the request is unclear or missing information: put `needs_clarification {"question":"one concrete question?"}` immediately before DONE. Leave unpublished changes in the saved worktree; they will not be submitted.\n'
