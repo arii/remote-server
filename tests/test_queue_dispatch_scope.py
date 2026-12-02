@@ -17,6 +17,35 @@ from scripts import queue_runner
 
 
 class FactoryWorktreeSetup(unittest.TestCase):
+    def test_reconciled_repeat_guard_park_without_revision_resumes(self):
+        key = "owner/repo#42"
+        reason = "RuntimeError: exact repeated tool call: grep docs"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            saved = root / "owner_repo-42"
+            saved.mkdir()
+            queue_runner.write_json(saved / "job.json", {"attempt_id": "one"})
+            summary = {
+                "attempt_id": "one",
+                "halt_queue": False,
+                "reconciliation": {"reconciled": True},
+                "result": {"status": "BLOCKED", "detail": reason},
+            }
+            park = {"reason": reason, "stop_class": "blocked", "revision": None}
+            status = {"skipped": {key: park}, "stall_retries": {key: {}}}
+            args = ({}, root, status, root / "status.json", {key}, None, "new")
+            queue_runner.write_json(
+                saved / "summary.json", {**summary, "attempt_id": "stale"}
+            )
+            with patch.object(queue_runner, "clarified_park", return_value=False):
+                queue_runner.reconcile_parked(*args)
+            self.assertIn(key, status["skipped"])
+            queue_runner.write_json(saved / "summary.json", summary)
+            queue_runner.reconcile_parked(*args)
+            self.assertEqual(status["resume"], [key])
+            self.assertNotIn(key, status["skipped"])
+            self.assertNotIn(key, status["stall_retries"])
+
     def test_factory_setup_and_push_parks_resume_only_on_new_revision(self):
         setup = "owner/one#1"
         push = "owner/two#2"
@@ -157,7 +186,7 @@ class CoderScope(unittest.TestCase):
             self.assertTrue(audit.can_write("src/new.ts"))
             self.assertTrue(audit.can_write("pnpm-lock.yaml"))
 
-    def test_repeat_stops_only_when_content_is_unchanged(self):
+    def test_repeat_replays_until_stall_and_resets_on_worktree_change_or_resume(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "checkout"
             root.mkdir()
@@ -182,9 +211,21 @@ class CoderScope(unittest.TestCase):
             changed, result = audit.before_tool("run_check", args)
             self.assertIsNone(result)
             audit.after_tool("run_check", args, "exit=0", "success", signature=changed)
-            audit.before_tool("run_check", args)
-            with self.assertRaises(IssueHold):
-                audit.before_tool("run_check", args)
+            for turn in range(1, 11):
+                audit.no_progress_turns = turn
+                status, feedback = audit.before_tool("run_check", args)[1]
+                self.assertEqual(status, "replayed")
+                self.assertIn("Act on the earlier result", feedback)
+                self.assertIn("exit=0", feedback)
+                self.assertEqual(audit.no_progress_turns, turn)
+                if turn < 10:
+                    audit.require_progress()
+            audit.bind(root, "")
+            self.assertEqual(audit.no_progress_turns, 0)
+            self.assertIsNone(audit.before_tool("run_check", args)[1])
+            audit.no_progress_turns = 10
+            with self.assertRaisesRegex(IssueHold, "10 consecutive turns"):
+                audit.require_progress()
 
 
 class VerifyCanaryDispatch(unittest.TestCase):

@@ -117,7 +117,6 @@ class QueueAudit:
         self.trace_ids = set()
         self.coder_models = set()
         self.reviewing = False
-        self.repeat_replayed = False
         self.tool_lock = threading.Lock()
         self.hold_reason = None
         self.halt_reason = None
@@ -224,6 +223,9 @@ class QueueAudit:
 
     def bind(self, worktree, brief):
         self.worktree = Path(worktree).resolve()
+        self.tool_results.clear()
+        self.worktree_state = None
+        self.no_progress_turns = 0
         explicit, inline = brief_paths(brief)
         self.targets = {
             path
@@ -401,22 +403,8 @@ class QueueAudit:
         if state != self.worktree_state:
             self.worktree_state = state
             self.tool_results.clear()
-            self.repeat_replayed = False
         signature = state, name, json.dumps(normalized, sort_keys=True)
         if signature in self.tool_results:
-            repeated = f"exact repeated tool call: {name} {path or ''}".rstrip()
-            if self.repeat_replayed:
-                reason = f"second {repeated} without a mutation"
-                self.emit(
-                    "tool",
-                    name=name,
-                    args=args,
-                    path=path,
-                    status="blocked",
-                    result=reason,
-                )
-                self.hold(reason)
-            self.repeat_replayed = True
             earlier = self.tool_results[signature]
             self.emit(
                 "tool",

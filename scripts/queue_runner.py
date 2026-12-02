@@ -2644,6 +2644,28 @@ def invalid_saved_coder_completion(root, key, park):
     )
 
 
+def saved_repeat_guard_failure(root, key, park):
+    prefix = "RuntimeError: exact repeated tool call: "
+    reason = park["reason"]
+    if not reason.startswith(prefix):
+        return False
+    directory = root / key.replace("/", "_").replace("#", "-")
+    try:
+        summary = read_json(directory / "summary.json")
+        job = read_json(directory / "job.json")
+    except FileNotFoundError:
+        return False
+    result = summary.get("result", {})
+    return (
+        bool(job.get("attempt_id"))
+        and summary.get("attempt_id") == job["attempt_id"]
+        and summary.get("halt_queue") is False
+        and summary.get("reconciliation", {}).get("reconciled") is True
+        and result.get("status") == "BLOCKED"
+        and result.get("detail") == reason
+    )
+
+
 def reconcile_parked(config, root, status, status_path, discovered, only, revision):
     parked = dict.fromkeys(
         [
@@ -2663,6 +2685,11 @@ def reconcile_parked(config, root, status, status_path, discovered, only, revisi
         if key in discovered:
             repo = key.rsplit("#", 1)[0]
             park = status.get("skipped", {}).get(key)
+            repeat_recovery = (
+                isinstance(park, dict)
+                and park.get("revision") != revision
+                and saved_repeat_guard_failure(root, key, park)
+            )
             updated_revision = (
                 isinstance(park, dict)
                 and park.get("revision")
@@ -2682,7 +2709,7 @@ def reconcile_parked(config, root, status, status_path, discovered, only, revisi
                 )
             )
             with issue_safety(status, status_path, key, park=False):
-                if not updated_revision:
+                if not (updated_revision or repeat_recovery):
                     try:
                         if not clarified_park(config, root, key, park):
                             continue
@@ -2691,7 +2718,7 @@ def reconcile_parked(config, root, status, status_path, discovered, only, revisi
                             f"cannot verify clarification for {key}: {error}"
                         ) from error
                 status["skipped"].pop(key)
-                if updated_revision:
+                if updated_revision or repeat_recovery:
                     status.get("stall_retries", {}).pop(key, None)
                 if key not in status.setdefault("resume", []):
                     status["resume"].append(key)
@@ -2699,7 +2726,9 @@ def reconcile_parked(config, root, status, status_path, discovered, only, revisi
                 print(
                     f"RESUME {key}: "
                     + (
-                        f"factory/model blocker parked at {park['revision'][:8]}"
+                        "saved repeat-guard failure"
+                        if repeat_recovery
+                        else f"factory/model blocker parked at {park['revision'][:8]}"
                         if updated_revision
                         else "issue clarification changed the saved input"
                     ),
