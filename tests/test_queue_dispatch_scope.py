@@ -367,6 +367,68 @@ class ClarificationDispatch(unittest.TestCase):
 
 
 class ReviewDispatch(unittest.TestCase):
+    def test_exact_head_verify_runs_configured_setup_in_isolated_checkout(self):
+        repo, command = "owner/repo", "python3 verify.py"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "verify.py").write_text(
+                "from pathlib import Path\nassert Path('generated').read_text() == 'ready'\n"
+            )
+            (root / "setup.py").write_text(
+                "from pathlib import Path\nPath('generated').write_text('ready')\n"
+            )
+            git = [
+                "git",
+                "-C",
+                directory,
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+            ]
+            subprocess.run([*git, "init", "-q"], check=True)
+            subprocess.run([*git, "add", "setup.py", "verify.py"], check=True)
+            subprocess.run([*git, "commit", "-qm", "Base"], check=True)
+            head = subprocess.check_output(
+                [*git, "rev-parse", "HEAD"], text=True
+            ).strip()
+            integration = s5tools.INTEGRATION_COMMANDS.set(
+                (repo, (("python3", "verify.py"),))
+            )
+            setup = s5tools.SETUP_COMMANDS.set((("python3", "setup.py"),))
+            try:
+                evidence = queue_runner.verify_review_head(
+                    directory, head, f"{repo}#1", f"Verify: {command}"
+                )
+            finally:
+                s5tools.INTEGRATION_COMMANDS.reset(integration)
+                s5tools.SETUP_COMMANDS.reset(setup)
+            self.assertEqual(evidence["exit_code"], 0)
+            self.assertEqual(evidence["head"], head)
+            self.assertTrue(evidence["setup_completed"])
+            self.assertFalse((root / "generated").exists())
+
+    def test_passing_recheck_cancels_repair_for_unprepared_verify(self):
+        key = "owner/repo#1"
+        stale = {"verify": {"exit_code": 1}, "verdict": {"unmet": ["build"]}}
+        entry = {"review": stale}
+        status = {"completed": [], "resume": [key]}
+        fresh = {
+            "verify": {"exit_code": 0, "setup_completed": True},
+            "verdict": {"unmet": []},
+            "line": "passed review",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = queue_runner.QueueLedger(
+                {}, status, Path(directory) / "status.json"
+            )
+            self.assertTrue(queue_runner.unprepared_review_verify(stale))
+            ledger.record_pr_review(key, entry, fresh)
+        self.assertEqual(entry["review"], fresh)
+        self.assertFalse(queue_runner.unprepared_review_verify(fresh))
+        self.assertEqual(status["resume"], [])
+        self.assertEqual(status["completed"], [key])
+
     def test_blocked_pr_records_failure_and_enqueues_repair(self):
         key = "owner/repo#1"
         entry = {"pr": "https://github.com/owner/repo/pull/2", "worktree": "/work"}

@@ -588,6 +588,7 @@ class QueueLedger:
                 ledger_log(f"retry failed, dropped: {type(error).__name__}")
 
     def record_pr_review(self, key, entry, review):
+        supersedes_unprepared_verify = unprepared_review_verify(entry.get("review"))
         entry.pop("review_retry_at", None)
         entry["review"] = review
         if review["verdict"]["unmet"]:
@@ -595,6 +596,11 @@ class QueueLedger:
                 self.status["completed"].remove(key)
             if key not in self.status.setdefault("resume", []):
                 self.status["resume"].append(key)
+        elif supersedes_unprepared_verify:
+            if key in self.status.get("resume", []):
+                self.status["resume"].remove(key)
+            if key not in self.status["completed"]:
+                self.status["completed"].append(key)
         write_json(self.status_path, self.status)
         print(review["line"], flush=True)
 
@@ -712,6 +718,7 @@ class QueueLedger:
                         review.get("head") != head
                         or review.get("base") != view["baseRefOid"]
                         or "verify" not in review
+                        or unprepared_review_verify(review)
                         or (not verdict.get("unmet") and verdict_schema_errors(verdict))
                     ):
                         if entry.get("review_retry_at", 0) > time.time():
@@ -1731,6 +1738,11 @@ def factory_verify_block(status, key, revision):
     return False
 
 
+def unprepared_review_verify(review):
+    verify = (review or {}).get("verify") or {}
+    return bool(verify.get("exit_code")) and not verify.get("setup_completed")
+
+
 def verify_review_head(checkout, head, key, body, saved_pr_ci=None):
     from backend.shared import done_review, queue_audit, s5tools
 
@@ -1801,7 +1813,17 @@ def verify_review_head(checkout, head, key, body, saved_pr_ci=None):
                 raise SafetyStop(
                     "review checkout HEAD does not match requested PR head"
                 )
-            result = s5tools.run_repo_command(worktree, command, repo)
+            setup_results = {}
+            for _, setup_argv in s5tools.worktree_setup_commands(repo):
+                setup_result = s5tools.run_verification(worktree, setup_argv, repo)
+                if setup_result.partition("\n")[0] != "exit=0":
+                    raise done_review.ReviewUnavailable(
+                        f"review setup failed: {shlex.join(setup_argv)}: {ci_fetch_error(setup_result)}"
+                    )
+                setup_results[setup_argv] = setup_result
+            result = setup_results.get(tuple(argv))
+            if result is None:
+                result = s5tools.run_repo_command(worktree, command, repo)
     except (OSError, ValueError, SafetyStop, subprocess.SubprocessError) as error:
         raise done_review.ReviewUnavailable(
             f"issue Verify could not run: {ci_fetch_error(error)}"
@@ -1822,6 +1844,7 @@ def verify_review_head(checkout, head, key, body, saved_pr_ci=None):
         "head": head,
         "command": command,
         "exit_code": exit_code,
+        "setup_completed": True,
         "output_tail": queue_audit.QueueAudit.redact(ANSI_ESCAPE.sub("", output)),
     }
 
@@ -1836,6 +1859,9 @@ def review_worker(directory):
             request["key"].rsplit("#", 1)[0],
             s5tools.load_integration_commands(request["integration_commands"]),
         )
+    )
+    s5tools.SETUP_COMMANDS.set(
+        s5tools.load_integration_commands(request["setup_commands"])
     )
 
     audit = queue_audit.QueueAudit(
@@ -1977,6 +2003,7 @@ def review_pr(config, key, entry, view):
             "integration_commands": config.get("repo_integration_commands", {}).get(
                 repo, []
             ),
+            "setup_commands": config.get("repo_setup_commands", {}).get(repo, []),
             "post_merge_ci": {
                 "branch": branch_ci.get("branch"),
                 "required_contexts": branch_ci.get("required_contexts"),
