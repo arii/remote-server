@@ -1133,6 +1133,11 @@ def worker(job_dir):
             instance.reviewed_head = job.get("reviewed_head")
             instance.prior_coder_models = prior_coder_models(directory)
             value = original_run(instance)
+            if "stop" in stops and not fatal:
+                resume_review = saved_review_pending(
+                    directory, {"result": value, "attempt_id": job["attempt_id"]}, job
+                )
+                value.update(status="INTERRUPTED", resume_review=resume_review)
             result.update(value)
             save("pipeline-result.json", value)
             return value
@@ -2680,6 +2685,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     print(
                         f"RESUME_PENDING {key}: healthy candidate remains", flush=True
                     )
+                elif summary["result"].get("status") == "INTERRUPTED":
+                    print(f"STOPPED {key}: pending on restart", flush=True)
                 elif not was_held:
                     print(
                         "FINISH "
