@@ -11,6 +11,7 @@ MOCK = re.compile(
     r"\b(?:monkeypatch|unittest\.mock|Mock|MagicMock|AsyncMock|mocker|"
     r"(?:jest|vi)\.(?:mock|spyOn)|mock\.patch)\b"
 )
+TEST_ENV_CHANGE = re.compile(r"^\s*monkeypatch\.(?:setenv|delenv)\(")
 INLINE_DIFF_CHARS = 12_000
 PATCH_READ_CHARS = 8_000
 MAX_PATCH_READS = 4
@@ -42,7 +43,11 @@ def mock_findings(patch):
         elif match := re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", text):
             line = int(match[1])
         elif path and queue_audit.is_unit_test_path(path):
-            if text.startswith("+") and MOCK.search(text[1:]):
+            if (
+                text.startswith("+")
+                and MOCK.search(text[1:])
+                and not TEST_ENV_CHANGE.match(text[1:])
+            ):
                 findings.append(
                     {
                         "item": "Do not add mocked or stubbed tests.",
@@ -227,7 +232,16 @@ def review_reply(model, messages, patch, audit, key):
             remaining = max(0, remaining - 1)
 
 
-def review(key, body, comments, patch, models, audit, *, saved_pr_ci=None):
+def pr_head_evidence_block(evidence):
+    return (
+        "GitHub evidence captured at dispatch: required checks on the "
+        "saved PR head below. These results apply to that commit only, "
+        "not to subsequent worktree changes:\n"
+        + json.dumps(evidence, ensure_ascii=False)
+    )
+
+
+def review(key, body, comments, patch, models, audit, *, saved_pr_ci=None, verify=None):
     from openai import APIStatusError
 
     decision = {
@@ -256,6 +270,8 @@ def review(key, body, comments, patch, models, audit, *, saved_pr_ci=None):
                 "change lands; otherwise set it to false. For a pre-submission patch, "
                 "use local verification and the proposed workflow until GitHub runs CI "
                 "on that exact PR head. "
+                "For a current-head review, use the exact-head Verify command "
+                "result when supplied as local verification evidence for that SHA. "
                 "A change in a target file is still out of scope if it changes behavior "
                 "the issue says to preserve or introduces unrelated behavior or a silent fallback. "
                 "List each explicit preserve or must-not-change requirement separately. "
@@ -277,6 +293,10 @@ def review(key, body, comments, patch, models, audit, *, saved_pr_ci=None):
                 "response omits a URL does not replace asserting the actual request URL. "
                 "If no assertions were removed or weakened, say so in the evidence; if "
                 "you could not inspect relevant hunks, report that in unmet. "
+                "Judge only added or changed mocks and stubs against the no-mocks rule. "
+                "Compare with removed and context lines: an unchanged test double "
+                "in an adapted existing test is not a new stub, and setting or "
+                "clearing an environment variable is not a stub. "
                 "Do not treat mocked success as evidence that a feature works. "
                 "Reject changes that add or broaden type-check baseline exemptions "
                 "to hide errors instead of fixing their causes. Baseline removals "
@@ -295,7 +315,10 @@ def review(key, body, comments, patch, models, audit, *, saved_pr_ci=None):
                     {
                         "issue": body,
                         "comments": comments,
-                        "saved_pr_ci": saved_pr_ci,
+                        "saved_pr_ci": pr_head_evidence_block(saved_pr_ci)
+                        if saved_pr_ci
+                        else None,
+                        "verify": verify,
                         "diff": patch[:INLINE_DIFF_CHARS],
                         "next_offset": INLINE_DIFF_CHARS
                         if len(patch) > INLINE_DIFF_CHARS

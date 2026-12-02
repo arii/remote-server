@@ -389,12 +389,7 @@ class Pipeline:
                 + json.dumps(self.default_branch_ci, ensure_ascii=False)
             )
         if self.saved_pr_ci:
-            issue += (
-                "\n\nGitHub evidence captured at dispatch: required checks on the "
-                "saved PR head below. These results apply to that commit only, "
-                "not to subsequent worktree changes:\n"
-                + json.dumps(self.saved_pr_ci, ensure_ascii=False)
-            )
+            issue += "\n\n" + done_review.pr_head_evidence_block(self.saved_pr_ci)
         if self.stall_reason:
             issue += (
                 f"\n\nThe prior coder attempt stalled: {self.stall_reason}\n"

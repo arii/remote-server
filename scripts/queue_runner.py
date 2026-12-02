@@ -22,6 +22,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -643,6 +644,7 @@ class QueueLedger:
                 if (
                     review.get("head") != head
                     or review.get("base") != view["baseRefOid"]
+                    or "verify" not in review
                     or (not verdict.get("unmet") and verdict_schema_errors(verdict))
                 ):
                     if entry.get("review_retry_at", 0) > time.time():
@@ -1465,6 +1467,78 @@ def worker_command(config, mode, directory):
     ]
 
 
+def verify_review_head(checkout, head, key, body):
+    from backend.shared import done_review, queue_audit, s5tools
+
+    commands = {
+        match.strip().removeprefix("`").removesuffix("`").strip()
+        for match in re.findall(
+            r"^[ \t]*Verify:[ \t]*(.*)$", body, re.IGNORECASE | re.MULTILINE
+        )
+    }
+    if not commands:
+        return None
+    if len(commands) != 1 or not all(commands):
+        raise done_review.ReviewUnavailable(
+            "issue has empty or conflicting Verify commands"
+        )
+    command = commands.pop()
+    repo = key.rsplit("#", 1)[0]
+    try:
+        argv = s5tools.parse_check_command(command, repo)
+        with tempfile.TemporaryDirectory(prefix="current-head-review-") as directory:
+            worktree = str(Path(directory) / "checkout")
+            checked_command(
+                [
+                    "git",
+                    "clone",
+                    "--quiet",
+                    "--shared",
+                    "--no-checkout",
+                    "--",
+                    checkout,
+                    worktree,
+                ],
+                "create isolated review checkout",
+            )
+            git = ["git", "-C", worktree]
+            checked_command(
+                [*git, "switch", "--quiet", "--detach", head], "check out exact PR head"
+            )
+            if (
+                checked_command(
+                    [*git, "rev-parse", "HEAD"], "verify review checkout SHA"
+                ).strip()
+                != head
+            ):
+                raise SafetyStop(
+                    "review checkout HEAD does not match requested PR head"
+                )
+            result = s5tools.run_repo_command(worktree, command, repo)
+    except (OSError, ValueError, SafetyStop, subprocess.SubprocessError) as error:
+        raise done_review.ReviewUnavailable(
+            f"issue Verify could not run: {ci_fetch_error(error)}"
+        ) from error
+    first, _, output = result.partition("\n")
+    if not re.fullmatch(r"exit=\d+", first):
+        raise done_review.ReviewUnavailable(
+            f"issue Verify could not run: {ci_fetch_error(first)}"
+        )
+    exit_code = int(first.removeprefix("exit="))
+    if (
+        argv[0] == "pytest" or argv[:3] == ["python3", "-m", "pytest"]
+    ) and exit_code in (2, 3, 4, 5):
+        raise done_review.ReviewUnavailable(
+            f"issue Verify did not complete (pytest exit={exit_code}): {ci_fetch_error(output)}"
+        )
+    return {
+        "head": head,
+        "command": command,
+        "exit_code": exit_code,
+        "output_tail": queue_audit.QueueAudit.redact(ANSI_ESCAPE.sub("", output)),
+    }
+
+
 def review_worker(directory):
     request = read_json(directory / "review-request.json")
     state = configure_worker(directory, request)
@@ -1502,8 +1576,14 @@ def review_worker(directory):
     ]
     unavailable = None
     stopped = False
+    verify = None
     with twt_receipts.run(request["attempt_id"]):
         try:
+            verify = verify_review_head(
+                request["checkout"], head, request["key"], request["issue_body"]
+            )
+            if verify is not None:
+                audit.emit("current_head_verify", **verify)
             verdict = done_review.review(
                 request["key"],
                 request["body"],
@@ -1512,6 +1592,7 @@ def review_worker(directory):
                 prior_coder_models(directory),
                 audit,
                 saved_pr_ci=request.get("saved_pr_ci"),
+                verify=verify,
             )
         except done_review.ReviewUnavailable as error:
             unavailable = error
@@ -1545,6 +1626,15 @@ def review_worker(directory):
             for item in verdict["unmet"]
         ):
             verdict["unmet"].append(finding)
+    if verify and verify["exit_code"] != 0:
+        path = re.search(r"^\+\+\+ b/(.+)$", patch, re.MULTILINE)
+        verdict["unmet"].append(
+            {
+                "item": f"Verify command failed on {head}: {verify['command']} (exit={verify['exit_code']}).",
+                "file": path[1] if path else ".",
+                "line": 1,
+            }
+        )
     audit.emit("merge_review", head=head, base=base, verdict=verdict)
     write_json(
         directory / "review-result.json",
@@ -1552,6 +1642,7 @@ def review_worker(directory):
             "head": head,
             "base": base,
             "verdict": verdict,
+            "verify": verify,
             "post_merge_ci": request.get("post_merge_ci")
             if verdict["post_merge_default_branch_ci"] and not verdict["unmet"]
             else None,
@@ -1589,6 +1680,7 @@ def review_pr(config, key, entry, view):
             "head": view["headRefOid"],
             "base": view["baseRefOid"],
             "body": issue["title"] + "\n\n" + (issue.get("body") or ""),
+            "issue_body": issue.get("body") or "",
             "comments": issue_comments(config, key, issue),
             "saved_pr_ci": head_evidence,
             "post_merge_ci": {
@@ -3102,6 +3194,13 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
             pending = []
             for issue in issues:
                 key = f"{issue['repo']}#{issue['number']}"
+                entry = status.get("ledger_open_prs", {}).get(key, {})
+                if (
+                    entry.get("review_retry_at", 0) > eligible_at
+                    and key not in pending_ci
+                    and key != status.get("retry")
+                ):
+                    continue
                 if (
                     key in status["completed"] and key not in pending_ci
                 ) or deferred.get(key, 0) > eligible_at:
