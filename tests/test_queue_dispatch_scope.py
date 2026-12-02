@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from backend.pr_gates import evaluate_merge_gates
 from backend.shared import github_app_push, s5tools
 from backend.shared.queue_audit import IssueHold, QueueAudit
 from scripts import queue_runner
@@ -398,6 +399,58 @@ class ClarificationDispatch(unittest.TestCase):
 
 
 class ReviewDispatch(unittest.TestCase):
+    def test_unreviewed_pr_is_held_even_with_green_ci_and_passing_review(self):
+        key = "owner/repo#1"
+        entry = {"pr": "https://github.com/owner/repo/pull/2", "worktree": "/work"}
+        review = {
+            "head": "head",
+            "base": "base",
+            "verify": {},
+            "verdict": {"unmet": [], "post_merge_default_branch_ci": False},
+        }
+        entry["review"] = review
+        status = {"completed": [key], "ledger_open_prs": {key: entry}}
+        view = {
+            "headRefName": "agent/issue-1",
+            "state": "OPEN",
+            "isDraft": False,
+            "mergeStateStatus": "CLEAN",
+            "headRefOid": "head",
+            "baseRefOid": "base",
+            "labels": [{"name": "unreviewed"}],
+            "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            config = {"state_dir": directory}
+            ledger = queue_runner.QueueLedger(
+                config, status, Path(directory) / "status.json"
+            )
+            with (
+                patch.object(
+                    queue_runner, "pr_head", side_effect=[{**view, "labels": []}, view]
+                ) as pr_head,
+                patch.object(
+                    queue_runner,
+                    "issue_view",
+                    return_value={"state": "OPEN", "labels": []},
+                ),
+                patch.object(queue_runner, "comment_review", return_value=None),
+                patch.object(queue_runner, "head_ci", return_value="green"),
+                patch(
+                    "backend.shared.done_review.verdict_schema_errors", return_value=[]
+                ),
+                patch.object(queue_runner, "checked_command") as command,
+            ):
+                ledger.reconcile_prs(config, None)
+            command.assert_not_called()
+            self.assertEqual(pr_head.call_count, 2)
+        self.assertIs(status["ledger_open_prs"][key]["review"], review)
+        self.assertEqual(
+            evaluate_merge_gates(view)[1],
+            [("hold", "unreviewed", "no merge hold labels")],
+        )
+        self.assertTrue(evaluate_merge_gates({**view, "labels": []})[0])
+
     def test_exact_head_verify_runs_configured_setup_in_isolated_checkout(self):
         repo, command = "owner/repo", "python3 verify.py"
         with tempfile.TemporaryDirectory() as directory:

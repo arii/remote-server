@@ -605,6 +605,7 @@ class QueueLedger:
         print(review["line"], flush=True)
 
     def reconcile_prs(self, config, only):
+        from backend.merge_gated import merge_hold_labels
         from backend.shared.done_review import verdict_schema_errors
 
         self.reconcile_post_merge_ci(config, only)
@@ -758,7 +759,10 @@ class QueueLedger:
                     ):
                         waiting = True
                         continue
-                    if any(label["name"] == "hold" for label in merge_view["labels"]):
+                    if held := merge_hold_labels(merge_view["labels"]):
+                        print(
+                            f"MERGE HOLD {key}: {', '.join(sorted(held))}", flush=True
+                        )
                         continue
                     if review["verdict"]["post_merge_default_branch_ci"]:
                         target = review.get("post_merge_ci") or {}
