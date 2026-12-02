@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sequential, restart-safe supervisor for the existing deep-agent CLI.
+"""Restart-safe supervisor for the existing deep-agent CLI.
 
 Host mode reads --config. Worker mode runs in the configured Python runtime,
 which may be reached through docker exec -i with this source on stdin.
@@ -408,6 +408,22 @@ def configured_hold(config, repo, number):
     return holds.get(f"{repo}#{number}") or holds.get(f"#{number}")
 
 
+def active_claims(status):
+    if "active" not in status and status.get("current"):
+        return {status["current"]: status.get("started_at", 0)}
+    return status.get("active", {})
+
+
+def update_claim(status, key, started_at=None):
+    active = status["active"] = active_claims(status)
+    if started_at is None:
+        active.pop(key, None)
+    else:
+        active[key] = started_at
+    status["current"] = next(iter(active), None)
+    status["started_at"] = active.get(status["current"])
+
+
 def only_issue_keys(value):
     """`only_issues` config: a list of exactly one "owner/repo#N". The pass dispatches
     only that issue (still subject to ready, ledger and budget checks), then ends."""
@@ -558,7 +574,7 @@ class QueueLedger:
         for key, entry in list(self.status.get("ledger_open_prs", {}).items()):
             if only is not None and key not in only:
                 continue
-            if key in (self.status.get("retry"), self.status.get("current")):
+            if key == self.status.get("retry") or key in active_claims(self.status):
                 continue
             repo, number = key.rsplit("#", 1)
             url = entry["pr"]
@@ -605,7 +621,7 @@ class QueueLedger:
                     if entry.get("review_retry_at", 0) > time.time():
                         waiting = True
                         continue
-                    if self.status.get("current"):
+                    if active_claims(self.status):
                         waiting = True
                         continue
                     review = review_pr(config, key, entry, view)
@@ -1633,7 +1649,7 @@ def reconcile_completed(config, root, status):
     """
     dropped = []
     for key in list(status.get("completed", [])):
-        if key == status.get("current"):
+        if key in active_claims(status):
             continue
         try:
             repo, number = key.rsplit("#", 1)
@@ -1670,7 +1686,7 @@ def reconcile_completed(config, root, status):
     return dropped
 
 
-def reconcile_parked(config, root, status, status_path, discovered, only):
+def reconcile_parked(config, root, status, status_path, discovered, only, revision):
     parked = dict.fromkeys(
         [
             *status.get("skipped", {}),
@@ -1680,7 +1696,24 @@ def reconcile_parked(config, root, status, status_path, discovered, only):
         ]
     )
     for key in parked:
-        if not key or key in discovered or (only is not None and key not in only):
+        if not key or (only is not None and key not in only):
+            continue
+        if key in discovered:
+            park = status.get("skipped", {}).get(key)
+            if (
+                isinstance(park, dict)
+                and park.get("stop_class") in {"factory_failure", "model_failure"}
+                and park.get("revision")
+                and park["revision"] != revision
+            ):
+                status["skipped"].pop(key)
+                if key not in status.setdefault("resume", []):
+                    status["resume"].append(key)
+                write_json(status_path, status)
+                print(
+                    f"RESUME {key}: {park['stop_class']} parked at {park['revision'][:8]}",
+                    flush=True,
+                )
             continue
         try:
             fresh = issue_view(config, key)
@@ -1692,42 +1725,47 @@ def reconcile_parked(config, root, status, status_path, discovered, only):
             write_json(status_path, status)
 
 
-def retry_issue(config_path, key):
-    only_issue_keys([key])
-    repo, number = key.rsplit("#", 1)
-    issue = {"repo": repo, "number": int(number)}
+def retry_issues(config_path, keys):
+    for key in keys:
+        only_issue_keys([key])
     config = read_json(config_path)
     cap = checked_cap(config["cap_usd"])
     root = Path(config["state_dir"]).resolve()
-    name = repo.replace("/", "_") + "-" + str(issue["number"])
-    directory = root / name
     with (root / "queue.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         status_path = root / "status.json"
         status = read_json(status_path)
-        if status.get("current") or status.get("retry"):
+        if active_claims(status) or status.get("retry"):
             raise SafetyStop("resolve the current or pending retry before retrying")
-        fresh = issue_view(config, key, "state,labels")
-        if fresh["state"] == "CLOSED":
-            drop_closed_issue(config, root, status, key)
-            write_json(status_path, status)
-            return 0
-        labels = {label["name"] for label in fresh["labels"]}
-        if fresh["state"] != "OPEN" or "ready" not in labels or "hold" in labels:
-            raise SafetyStop(f"retry requires an eligible open ready issue: {key}")
-        job = read_json(directory / "job.json")
-        saved = job["issue"]
-        if (saved["repo"], saved["number"]) != (repo, issue["number"]):
-            raise SafetyStop("retry issue differs from saved job")
-        summary = read_json(directory / "summary.json")
-        require_retryable(config, summary, job)
         runtime = Path(config["runtime_state_dir"])
         if not runtime.is_absolute():
             raise ValueError("runtime_state_dir must be absolute")
-        recovery = reconcile_job(
-            config, Path(__file__).read_text(), directory, runtime / name
-        )
-        queue_retry(status_path, status, key, recovery, cap)
+        source = Path(__file__).read_text()
+        for key in dict.fromkeys(keys):
+            repo, number = key.rsplit("#", 1)
+            fresh = issue_view(config, key, "state,labels")
+            if fresh["state"] == "CLOSED":
+                drop_closed_issue(config, root, status, key)
+                write_json(status_path, status)
+                continue
+            labels = {label["name"] for label in fresh["labels"]}
+            if (
+                fresh["state"] != "OPEN"
+                or "ready" not in labels
+                or "hold" in labels
+                or configured_hold(config, repo, int(number))
+            ):
+                raise SafetyStop(f"retry requires an eligible open ready issue: {key}")
+            name = repo.replace("/", "_") + "-" + number
+            directory = root / name
+            job = read_json(directory / "job.json")
+            saved = job["issue"]
+            if (saved["repo"], saved["number"]) != (repo, int(number)):
+                raise SafetyStop("retry issue differs from saved job")
+            summary = read_json(directory / "summary.json")
+            require_retryable(config, summary, job)
+            recovery = reconcile_job(config, source, directory, runtime / name)
+            queue_retry(status_path, status, key, recovery, cap, resume=len(keys) > 1)
     return 0
 
 
@@ -1976,7 +2014,28 @@ def stall_reason(summary):
     return None
 
 
-def record_issue_hold(status, key, summary):
+def record_park(status, key, job, summary, reason):
+    result = summary.get("result") or {}
+    stop_class = "blocked"
+    if summary.get("halt_queue") is False and summary.get("reconciliation", {}).get(
+        "reconciled"
+    ):
+        if stall_reason(summary) or result.get("status") == "RUNNER_ERROR":
+            stop_class = "factory_failure"
+        elif reason.startswith(("OpenAIAPIError:", "pipeline error: OpenAIAPIError:")):
+            stop_class = "model_failure"
+    status.setdefault("skipped", {})[key] = {
+        "reason": reason,
+        "stop_class": stop_class,
+        "revision": job.get("pipeline_revision"),
+    }
+
+
+def park_reason(park):
+    return park["reason"] if isinstance(park, dict) else park
+
+
+def record_issue_hold(status, key, job, summary):
     result = summary.get("result", {})
     stall = stall_reason(summary)
     if result.get("status") != "HELD_ISSUE" and not stall:
@@ -2002,7 +2061,7 @@ def record_issue_hold(status, key, summary):
             if not first:
                 print(f"ESCALATE {key}: {reason}", flush=True)
             return True
-    skipped[key] = reason
+    record_park(status, key, job, summary, reason)
     return True
 
 
@@ -2023,7 +2082,7 @@ def record_provider_deferral(status, key, summary):
     return True
 
 
-def queue_retry(status_path, status, key, recovery, cap):
+def queue_retry(status_path, status, key, recovery, cap, *, resume=False):
     spent = recovery.get("cost_usd")
     if type(spent) not in (int, float) or not math.isfinite(spent) or spent < 0:
         raise SafetyStop("retry requires known nonnegative prior spend")
@@ -2033,7 +2092,12 @@ def queue_retry(status_path, status, key, recovery, cap):
         )
     status["completed"] = [item for item in status["completed"] if item != key]
     status.get("skipped", {}).pop(key, None)
-    status.update(retry=key, done=False)
+    if resume:
+        if key not in status.setdefault("resume", []):
+            status["resume"].append(key)
+    else:
+        status["retry"] = key
+    status["done"] = False
     write_json(status_path, status)
     print(f"REQUEUED {key} prior_spend_usd={spent:.8f}")
 
@@ -2099,19 +2163,31 @@ def review_retry_at(deadline):
     return minimum
 
 
-def wait_for_worker(process, source, reconcile):
+@contextmanager
+def draining_workers():
+    workers = set()
+    try:
+        yield workers
+    finally:
+        for process in workers:
+            process.wait()
+
+
+def wait_for_worker(process, reconcile):
     while True:
         try:
-            process.communicate(source, timeout=PR_RECONCILE_INTERVAL_SECONDS)
+            process.wait(timeout=PR_RECONCILE_INTERVAL_SECONDS)
             return
         except subprocess.TimeoutExpired:
-            source = None
-        reconcile()
+            reconcile()
 
 
 def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
     config = read_json(config_path)
     cap = checked_cap(config["cap_usd"])
+    max_workers = config.get("max_issue_workers", 1)
+    if type(max_workers) is not int or not 1 <= max_workers <= 2:
+        raise ValueError("max_issue_workers must be 1 or 2")
     root = Path(config["state_dir"]).resolve()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     runtime_root = Path(config["runtime_state_dir"])
@@ -2120,17 +2196,22 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
     pipeline_checkout = Path(config["pipeline_checkout"])
     if not pipeline_checkout.is_absolute():
         raise ValueError("pipeline_checkout must be absolute")
+    revision = checked_command(
+        ["git", "-C", str(pipeline_checkout), "rev-parse", "HEAD"],
+        "identify deployed pipeline revision",
+    ).strip()
     source = Path(__file__).read_text()
     status_path = root / "status.json"
-    with supervisor_lock(root, status_path):
+    with supervisor_lock(root, status_path), draining_workers() as workers:
         # queue_status reads this to tell a live supervisor from a --retry
         # holding the same lock while the service is stopped.
         (root / "supervisor.pid").write_text(str(os.getpid()))
         status = read_json(status_path) if status_path.exists() else {"completed": []}
-        if only is not None and status.get("current") and status["current"] not in only:
+        claims = tuple(active_claims(status))
+        if only is not None and (outside := set(claims) - only):
             status.update(
                 halted=True,
-                reason=f"only_issues set but {status['current']} is claimed; inspect it first",
+                reason=f"only_issues set but {', '.join(sorted(outside))} is claimed; inspect first",
             )
             write_json(status_path, status)
             return 2
@@ -2143,7 +2224,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
             raise SafetyStop("resolve the pending retry before retrying")
         if retry_key:
             fresh = issue_view(config, retry_key, "state,labels")
-            if fresh["state"] == "CLOSED" and status.get("current") != retry_key:
+            if fresh["state"] == "CLOSED" and retry_key not in claims:
                 drop_closed_issue(config, root, status, retry_key)
                 write_json(status_path, status)
                 return 0
@@ -2152,8 +2233,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 raise SafetyStop(
                     f"retry requires an eligible open ready issue: {retry_key}"
                 )
-        claimed = status.get("current")
-        if current := claimed or retry_key:
+        for current in claims or ((retry_key,) if retry_key else ()):
+            claimed = current in claims
             try:
                 only_issue_keys([current])
                 repo, number = current.rsplit("#", 1)
@@ -2212,9 +2293,10 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     status["completed"].append(current)
                 if retry:
                     require_retryable(config, summary, job)
-                status.update(current=None, last_recovery=recovery)
+                update_claim(status, current)
+                status["last_recovery"] = recovery
                 if (
-                    record_issue_hold(status, current, summary)
+                    record_issue_hold(status, current, job, summary)
                     or record_provider_deferral(status, current, summary)
                     or summary.get("result", {}).get("status") == "INTERRUPTED"
                 ):
@@ -2300,6 +2382,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 status_path,
                 {f"{issue['repo']}#{issue['number']}" for issue in issues},
                 only,
+                revision,
             )
             issues.sort(
                 key=lambda issue: (
@@ -2332,13 +2415,18 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
             if not pending and only is not None:
                 key = next(iter(only))
                 if key in status.get("skipped", {}):
-                    print(f"HOLD {key}: {status['skipped'][key]}", flush=True)
-            dispatched = False
+                    print(
+                        f"HOLD {key}: {park_reason(status['skipped'][key])}", flush=True
+                    )
+            batch = []
+            batch_repos = set()
+            remaining_pending = False
             for issue in pending:
                 if stopping or (root / "STOP").exists():
-                    status.update(stopped=True, current=None)
-                    write_json(status_path, status)
-                    return 0
+                    break
+                if len(batch) >= max_workers or issue["repo"] in batch_repos:
+                    remaining_pending = True
+                    continue
                 key = f"{issue['repo']}#{issue['number']}"
                 resume = key in status.get("resume", []) or key in deferred
                 if status.get("retry") == key and key in status.get("skipped", {}):
@@ -2419,7 +2507,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                                 or "; ".join(summary.get("halt_reasons") or [])
                                 or str(error)
                             )
-                            status.setdefault("skipped", {})[key] = reason
+                            record_park(status, key, previous_job, summary, reason)
                             write_json(status_path, status)
                             print(f"HOLD {key}: {reason}", flush=True)
                             continue
@@ -2437,9 +2525,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         resume = True
                         print(f"RESUME {key}: saved job reconciled", flush=True)
                 if stopping or (root / "STOP").exists():
-                    status.update(stopped=True, current=None)
-                    write_json(status_path, status)
-                    return 0
+                    break
                 directory.mkdir(mode=0o700, exist_ok=True)
                 runtime_directory = runtime_root / name
                 tier, tier_reason = "strong", "coding route"
@@ -2465,6 +2551,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     "cap_usd": cap,
                     "checkout": config["repo_paths"][issue["repo"]],
                     "pipeline_checkout": config["pipeline_checkout"],
+                    "pipeline_revision": revision,
                     "integration_commands": config.get(
                         "repo_integration_commands", {}
                     ).get(issue["repo"], []),
@@ -2482,7 +2569,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 write_json(directory / "job.json", job)
                 if retry_stall:
                     stall["retry_attempt_id"] = job["attempt_id"]
-                status.update(current=key, started_at=time.time())
+                update_claim(status, key, time.time())
                 if status.get("retry") == key:
                     status.pop("retry")
                 if key in status.get("resume", []):
@@ -2491,7 +2578,6 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     status.get("skipped", {}).pop(key, None)
                 write_json(status_path, status)
                 ledger.claim(key)
-                dispatched = True
                 print(f"START {key} tier={tier} reason={tier_reason}", flush=True)
                 with (directory / "run.log").open("a") as log:
                     process = subprocess.Popen(
@@ -2501,14 +2587,21 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         stderr=subprocess.STDOUT,
                         text=True,
                     )
-                    wait_for_worker(
-                        process,
-                        source,
-                        lambda: (
-                            not (root / "STOP").exists()
-                            and ledger.reconcile_prs(config, only)
-                        ),
-                    )
+                    workers.add(process)
+                    with process.stdin:
+                        process.stdin.write(source)
+                batch_repos.add(issue["repo"])
+                batch.append((key, directory, runtime_directory, job, process))
+            pause_after_batch = False
+            for key, directory, runtime_directory, job, process in batch:
+                wait_for_worker(
+                    process,
+                    lambda: (
+                        not (root / "STOP").exists()
+                        and ledger.reconcile_prs(config, only)
+                    ),
+                )
+                workers.remove(process)
                 audit_failures(config)
                 if process.returncode == -signal.SIGTERM:
                     (root / "STOP").touch(mode=0o600)
@@ -2516,10 +2609,11 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         config, source, directory, runtime_directory
                     )
                     summary = record_interruption(directory, job, recovery)
-                    status.update(current=None, last=summary, stopped=True)
+                    update_claim(status, key)
+                    status.update(last=summary, stopped=True)
                     write_json(status_path, status)
                     ledger.result(key, summary)
-                    return 0
+                    continue
                 summary_path = directory / "summary.json"
                 if not summary_path.exists():
                     halt_queue(
@@ -2557,19 +2651,20 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     return 2
                 if summary["exit_code"] == 0:
                     ledger.complete_issue(key, summary)
-                status.update(last=summary, current=None)
+                update_claim(status, key)
+                status["last"] = summary
                 if summary["exit_code"] == 0:
                     status["completed"].append(key)
                 status.setdefault("attempts", {}).setdefault(key, []).append(
                     {
                         "attempt_id": job["attempt_id"],
-                        "tier": tier,
-                        "reason": tier_reason,
+                        "tier": job["model_tier"],
+                        "reason": job["tier_reason"],
                         "status": summary["result"].get("status"),
                         "exit_code": summary["exit_code"],
                     }
                 )
-                was_held = record_issue_hold(status, key, summary)
+                was_held = record_issue_hold(status, key, job, summary)
                 was_deferred = record_provider_deferral(status, key, summary)
                 if not was_deferred:
                     deferred.pop(key, None)
@@ -2580,7 +2675,9 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     finish_clarification(config, root, status, key, summary)
                     write_json(status_path, status)
                 if was_held and key in status.get("skipped", {}):
-                    print(f"HOLD {key}: {status['skipped'][key]}", flush=True)
+                    print(
+                        f"HOLD {key}: {park_reason(status['skipped'][key])}", flush=True
+                    )
                 elif was_deferred:
                     retry_at = datetime.datetime.fromtimestamp(
                         deferred[key], datetime.UTC
@@ -2606,8 +2703,14 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     and not (was_deferred or was_held)
                     and summary["result"].get("status") != "RESUME_PROVIDER"
                 ):
-                    time.sleep(config.get("inter_issue_delay_seconds", 60))
+                    pause_after_batch = True
+            if stopping or (root / "STOP").exists():
+                continue
+            if pause_after_batch:
+                time.sleep(config.get("inter_issue_delay_seconds", 60))
             if not is_standing:
+                if remaining_pending:
+                    continue
                 if only is not None and any(
                     key in status.get("ledger_open_prs", {}) for key in only
                 ):
@@ -2615,7 +2718,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 status.update(done=True, current=None)
                 write_json(status_path, status)
                 return 0
-            if not dispatched:
+            if not batch:
                 print(
                     f"IDLE: nothing dispatched; sleeping {idle_delay}s...", flush=True
                 )
@@ -2691,18 +2794,17 @@ def _queue_state(config, now=None):
                 return "BUSY queue.lock held by a non-supervisor process (e.g. --retry). Next action: wait for it to finish"
         else:
             return "DOWN runner heartbeat missing. Next action: Restart Service"
-    current = status.get("current")
-    if not current:
+    active = active_claims(status)
+    if not active:
         return "IDLE nothing claimed. Next action: Ready"
-    repo, number = current.rsplit("#", 1)
-    log = root / (repo.replace("/", "_") + "-" + number) / "run.log"
-    # A fresh claim has no run.log yet (the claim is recorded before the
-    # worker starts); fall back to the recorded claim time, not the epoch.
-    activity = log.stat().st_mtime if log.exists() else status.get("started_at", 0)
-    quiet = (now or time.time()) - activity
-    if quiet > config.get("stall_seconds", STALL_SECONDS):
-        return f"STALLED {current} no activity for {int(quiet)}s. Next action: Investigate/Restart"
-    return f"RUNNING {current} active"
+    for key, started_at in active.items():
+        repo, number = key.rsplit("#", 1)
+        log = root / (repo.replace("/", "_") + "-" + number) / "run.log"
+        activity = max(started_at, log.stat().st_mtime) if log.exists() else started_at
+        quiet = (now or time.time()) - activity
+        if quiet > config.get("stall_seconds", STALL_SECONDS):
+            return f"STALLED {key} no activity for {int(quiet)}s. Next action: Investigate/Restart"
+    return f"RUNNING {', '.join(active)} active"
 
 
 def print_queue_proof(config, issue_key=None, reader=None):
@@ -2837,6 +2939,7 @@ def main():
     group.add_argument("--review", type=Path)
     parser.add_argument(
         "--retry",
+        action="append",
         metavar="REPO#ISSUE",
         help="resume a failed run or a submitted PR with failed head CI; queue must be idle",
     )
@@ -2923,10 +3026,12 @@ def main():
         if args.worker or args.reconcile or args.only_issue:
             parser.error("--retry requires supervisor configuration")
         if args.clear_halt:
+            if len(args.retry) != 1:
+                parser.error("--clear-halt requires a single --retry issue")
             return supervise(
-                args.config, clear_halt=True, only_issue=args.retry, retry=True
+                args.config, clear_halt=True, only_issue=args.retry[0], retry=True
             )
-        return retry_issue(args.config, args.retry)
+        return retry_issues(args.config, args.retry)
     directory = args.worker or args.reconcile
     if directory:
         if args.clear_halt or args.only_issue:

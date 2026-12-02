@@ -60,6 +60,7 @@
   "worker_python": "/opt/venvs/td/bin/python",
   "cap_usd": 5.0,
   "inter_issue_delay_seconds": 60,
+  "max_issue_workers": 2,
   "standing": true,
   "idle_poll_seconds": 60,
   "environment": {
