@@ -143,7 +143,17 @@ def refresh_spend(scope):
     unowned_cost = 0.0
     if scope is not None and scope.ids:
         ids, local = set(scope.ids), set(scope.local_ids)
-        receipts = twt_receipts.fetch(scope.base_url, sorted(ids), uds=scope.uds)
+        try:
+            receipts = twt_receipts.fetch(
+                scope.base_url,
+                sorted(ids),
+                uds=scope.uds,
+                timeout=10 + min(len(ids), 1000) / 10,
+            )
+        except (OSError, ValueError) as error:
+            raise LedgerError(
+                f"refresh TwT spend for {len(ids)} trace receipts: {error}"
+            ) from error
         receipt_total(ids, local, receipts)
         represented = set()
         path = Path(ledger.LEDGER)
@@ -751,6 +761,15 @@ class QueueLedger:
                         if entry.get("review_retry_at", 0) > time.time():
                             waiting = True
                             continue
+                        invalid = {
+                            "head": head,
+                            "base": view["baseRefOid"],
+                            "revision": self.status.get("verify_canary", {}).get(
+                                "revision"
+                            ),
+                        }
+                        if entry.get("invalid_review") == invalid:
+                            continue
                         review = review_pr(config, key, entry, view)
                         if review.get("stopped") is True:
                             print(review["line"], flush=True)
@@ -761,6 +780,12 @@ class QueueLedger:
                             print(review["line"], flush=True)
                             waiting = True
                             continue
+                        if review.get("invalid") is True:
+                            entry["invalid_review"] = invalid
+                            write_json(self.status_path, self.status)
+                            print(review["line"], flush=True)
+                            continue
+                        entry.pop("invalid_review", None)
                         if not review["verdict"]["unmet"]:
                             review = comment_review(config, key, view) or review
                         self.record_pr_review(key, entry, review)
@@ -1364,6 +1389,7 @@ def worker(job_dir):
         s5tools.SETUP_COMMANDS.set(
             s5tools.load_integration_commands(job.get("setup_commands", []))
         )
+        s5tools.SETUP_TIMEOUT.set(job.get("setup_timeout_s"))
         s5tools.SUBMIT_CONFIG.set(job.get("submit_config", {}))
         audit = queue_audit.QueueAudit(
             directory,
@@ -1616,6 +1642,7 @@ def canary_worker(request_path):
     s5tools.SETUP_COMMANDS.set(
         s5tools.load_integration_commands(request["setup_commands"])
     )
+    s5tools.SETUP_TIMEOUT.set(request.get("setup_timeout_s"))
     checks = {}
     sha = None
     try:
@@ -1650,7 +1677,9 @@ def canary_worker(request_path):
             ).strip()
             for _, argv in s5tools.worktree_setup_commands(repo):
                 command = shlex.join(argv)
-                checks[command] = s5tools.run_verification(worktree, argv, repo)
+                checks[command] = s5tools.run_verification(
+                    worktree, argv, repo, setup=True
+                )
             for argv in dict.fromkeys(commands):
                 command = shlex.join(argv)
                 if command not in checks:
@@ -1667,6 +1696,8 @@ def canary_worker(request_path):
 
 
 def run_verify_canaries(config, root, status, status_path, revision, source):
+    from backend.shared import s5tools
+
     repos = config.get("repo_integration_commands", {})
     if not repos:
         return
@@ -1685,6 +1716,7 @@ def run_verify_canaries(config, root, status, status_path, revision, source):
                     "setup_commands": config.get("repo_setup_commands", {}).get(
                         repo, []
                     ),
+                    "setup_timeout_s": config.get("repo_setup_timeout_s", {}).get(repo),
                     "environment": repo_environment(config, repo),
                 }
                 request_name = repo.replace("/", "_") + ".json"
@@ -1695,8 +1727,16 @@ def run_verify_canaries(config, root, status, status_path, revision, source):
                     text=True,
                     capture_output=True,
                     check=True,
-                    timeout=90
-                    + 300 * (len(repos[repo]) + len(request["setup_commands"])),
+                    timeout=120
+                    + s5tools.CHECK_TIMEOUT * len(repos[repo])
+                    + s5tools.setup_timeout(request["setup_timeout_s"])
+                    * (
+                        len(request["setup_commands"])
+                        + int(
+                            s5tools.PNPM_FROZEN_INSTALL
+                            in s5tools.load_integration_commands(repos[repo])
+                        )
+                    ),
                 )
                 return json.loads(result.stdout)
             except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
@@ -1845,7 +1885,9 @@ def verify_review_head(checkout, head, key, body, saved_pr_ci=None):
                 )
             setup_results = {}
             for _, setup_argv in s5tools.worktree_setup_commands(repo):
-                setup_result = s5tools.run_verification(worktree, setup_argv, repo)
+                setup_result = s5tools.run_verification(
+                    worktree, setup_argv, repo, setup=True
+                )
                 if setup_result.partition("\n")[0] != "exit=0":
                     raise done_review.ReviewUnavailable(
                         f"review setup failed: {shlex.join(setup_argv)}: {ci_fetch_error(setup_result)}"
@@ -1893,6 +1935,7 @@ def review_worker(directory):
     s5tools.SETUP_COMMANDS.set(
         s5tools.load_integration_commands(request["setup_commands"])
     )
+    s5tools.SETUP_TIMEOUT.set(request.get("setup_timeout_s"))
 
     audit = queue_audit.QueueAudit(
         directory,
@@ -1924,7 +1967,7 @@ def review_worker(directory):
             )
         )
     ]
-    unavailable = None
+    unavailable = invalid = None
     stopped = False
     verify = None
     with twt_receipts.run(request["attempt_id"]):
@@ -1951,6 +1994,8 @@ def review_worker(directory):
             )
         except done_review.ReviewUnavailable as error:
             unavailable = error
+        except done_review.InvalidReviewVerdict as error:
+            invalid = error
         except BudgetStop:
             if not dispatch_stops or dispatch_stops[-1] != "stop":
                 raise
@@ -1972,6 +2017,15 @@ def review_worker(directory):
             {
                 "retry_at": review_retry_at(unavailable.retry_at),
                 "line": f"REVIEW {request['key']}: infrastructure failure: {unavailable}",
+            },
+        )
+        return 0
+    if invalid is not None:
+        write_json(
+            directory / "review-result.json",
+            {
+                "invalid": True,
+                "line": f"REVIEW {request['key']}: invalid verdict after correction: {invalid}",
             },
         )
         return 0
@@ -2034,6 +2088,7 @@ def review_pr(config, key, entry, view):
                 repo, []
             ),
             "setup_commands": config.get("repo_setup_commands", {}).get(repo, []),
+            "setup_timeout_s": config.get("repo_setup_timeout_s", {}).get(repo),
             "post_merge_ci": {
                 "branch": branch_ci.get("branch"),
                 "required_contexts": branch_ci.get("required_contexts"),
@@ -3347,23 +3402,44 @@ def failed_ci_checks(pr):
     ]
 
 
-def upstream_workflow_fixes(gh, repo, pr, git, merge_base):
-    def query(endpoint):
-        return json.loads(checked_command(gh + ["api", endpoint], endpoint))
+def ci_evidence(gh, endpoint, *, paginated=False):
+    flags = ["--paginate", "--slurp"] if paginated else []
+    return json.loads(checked_command(gh + ["api", *flags, endpoint], endpoint))
 
-    base, head = pr["baseRefOid"], pr["headRefOid"]
+
+def live_branch_tip(gh, repo, branch):
+    from urllib.parse import quote
+
+    ref = f"refs/heads/{branch}"
+    evidence = ci_evidence(gh, f"repos/{repo}/git/ref/{quote(ref[5:], safe='/')}")
+    sha = evidence["object"]["sha"]
+    if evidence["ref"] != ref or not re.fullmatch(r"[a-f0-9]{40}", sha):
+        raise ValueError(f"unexpected tip evidence for {ref}")
+    return sha
+
+
+def upstream_workflow_fixes(gh, repo, pr, git, merge_base, base):
+    head = pr["headRefOid"]
     branch = pr["baseRefName"]
-    fixes = set()
-    if query(f"repos/{repo}")["default_branch"] != branch:
-        return fixes
-    for check in failed_ci_checks(pr):
+    runs = {}
+
+    def check_workflow(url):
         link = re.fullmatch(
             rf"https://github\.com/{re.escape(repo)}/actions/runs/(\d+)/job/(\d+)",
-            str(check.get("detailsUrl")),
+            str(url),
         )
-        if not link or not check.get("name"):
+        if not link:
+            return {}
+        if link[1] not in runs:
+            runs[link[1]] = ci_evidence(gh, f"repos/{repo}/actions/runs/{link[1]}")
+        return runs[link[1]]
+
+    checks = None
+    fixes = set()
+    for check in failed_ci_checks(pr):
+        if not check.get("name"):
             return set()
-        run = query(f"repos/{repo}/actions/runs/{link[1]}")
+        run = check_workflow(check.get("detailsUrl"))
         workflow = run.get("path", "").partition("@")[0]
         if (
             run.get("head_sha") != head
@@ -3380,24 +3456,33 @@ def upstream_workflow_fixes(gh, repo, pr, git, merge_base):
 
         if changed(head) or not changed(base):
             return set()
-        runs = query(
-            f"repos/{repo}/actions/workflows/{run['workflow_id']}/runs"
-            f"?head_sha={base}&status=completed&per_page=100"
-        )["workflow_runs"]
-        passed = False
-        for candidate in runs:
-            if candidate["head_sha"] != base or candidate["head_branch"] != branch:
-                continue
-            jobs = query(
-                f"repos/{repo}/actions/runs/{candidate['id']}/jobs?per_page=100"
-            )["jobs"]
-            if any(
-                job["name"] == check["name"] and job["conclusion"] == "success"
-                for job in jobs
+        if checks is None:
+            checks = [
+                candidate
+                for page in ci_evidence(
+                    gh,
+                    f"repos/{repo}/commits/{base}/check-runs?per_page=100",
+                    paginated=True,
+                )
+                for candidate in page["check_runs"]
+            ]
+        for candidate in checks:
+            if (
+                candidate.get("name") != check["name"]
+                or candidate.get("head_sha") != base
+                or candidate.get("status") != "completed"
+                or candidate.get("conclusion") != "success"
             ):
-                passed = True
+                continue
+            passed_run = check_workflow(candidate.get("details_url"))
+            if (
+                passed_run.get("head_sha") == base
+                and passed_run.get("head_branch") == branch
+                and passed_run.get("workflow_id") == run["workflow_id"]
+                and passed_run.get("path", "").partition("@")[0] == workflow
+            ):
                 break
-        if not passed:
+        else:
             return set()
         fixes.add(workflow)
     return fixes
@@ -3408,28 +3493,28 @@ def refresh_failed_ci_from_default(config, key, entry, pr):
     from backend.shared import github_app_push
 
     repo, number = key.rsplit("#", 1)
-    base, head = pr["baseRefOid"], pr["headRefOid"]
-    if (
-        base == head
-        or merge_hold_labels(pr["labels"])
-        or configured_hold(config, repo, number)
-    ):
+    branch, head = pr["baseRefName"], pr["headRefOid"]
+    if merge_hold_labels(pr["labels"]) or configured_hold(config, repo, number):
         return False
     checkout = config["repo_paths"][repo]
     git = ["git", "-C", checkout, "--literal-pathspecs"]
-    checked_command(
-        git + ["fetch", "--no-write-fetch-head", "origin", head, base],
-        f"fetch exact CI repair commits for {key}",
-    )
-    ancestor = checked_command(
-        git + ["merge-base", head, base], "find PR merge base"
-    ).strip()
-    if ancestor == base:
-        return False
+    gh = config.get("gh_command", ["gh"])
     try:
-        fixes = upstream_workflow_fixes(
-            config.get("gh_command", ["gh"]), repo, pr, git, ancestor
+        if ci_evidence(gh, f"repos/{repo}")["default_branch"] != branch:
+            return False
+        base = live_branch_tip(gh, repo, branch)
+        if base == head:
+            return False
+        checked_command(
+            git + ["fetch", "--no-write-fetch-head", "origin", head, base],
+            f"fetch exact CI repair commits for {key}",
         )
+        ancestor = checked_command(
+            git + ["merge-base", head, base], "find PR merge base"
+        ).strip()
+        if ancestor == base:
+            return False
+        fixes = upstream_workflow_fixes(gh, repo, pr, git, ancestor, base)
     except (KeyError, TypeError, ValueError) as error:
         raise SafetyStop(
             f"invalid GitHub workflow evidence for {key}: {error}"
@@ -3464,12 +3549,16 @@ def refresh_failed_ci_from_default(config, key, entry, pr):
         Path(config["state_dir"], "STOP").exists()
         or fresh["state"] != "OPEN"
         or fresh["headRefOid"] != head
-        or fresh["baseRefOid"] != base
         or fresh["baseRefName"] != pr["baseRefName"]
         or fresh["headRefName"] != pr["headRefName"]
         or merge_hold_labels(fresh["labels"])
     ):
         return False
+    try:
+        if live_branch_tip(gh, repo, branch) != base:
+            return False
+    except (KeyError, TypeError, ValueError) as error:
+        raise SafetyStop(f"invalid GitHub branch tip for {key}: {error}") from error
     try:
         result = subprocess.run(
             git + ["push", "origin", f"{updated}:refs/heads/{pr['headRefName']}"],
@@ -3751,7 +3840,7 @@ def record_park(status, key, job, summary, reason):
     ):
         if (
             stall_reason(summary)
-            or result.get("status") == "RUNNER_ERROR"
+            or result.get("status") in {"RUNNER_ERROR", "REVIEW_INVALID"}
             or factory_worktree_failure(reason)
             or reason.startswith(("FileNotFoundError:", "ModuleNotFoundError:"))
         ):
@@ -4418,6 +4507,9 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         ).get(issue["repo"], []),
                         "setup_commands": config.get("repo_setup_commands", {}).get(
                             issue["repo"], []
+                        ),
+                        "setup_timeout_s": config.get("repo_setup_timeout_s", {}).get(
+                            issue["repo"]
                         ),
                         "submit_config": config.get("repo_submit_config", {}).get(
                             issue["repo"], {}

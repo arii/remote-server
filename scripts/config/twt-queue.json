@@ -50,6 +50,9 @@
       "./.venv/bin/python -m pip install -r requirements.txt pytest-timeout"
     ]
   },
+  "repo_setup_timeout_s": {
+    "arii/tech-dancer": 900
+  },
   "repo_environment": {
     "arii/hrm": {
       "IGNORE_BUILD_ERRORS": "true",
