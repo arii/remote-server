@@ -24,6 +24,49 @@ from backend.shared.queue_audit import IssueHold, QueueAudit
 from scripts import queue_runner
 
 
+class ReceiptTimeoutRecovery(unittest.TestCase):
+    def test_only_timed_out_issue_is_released_and_resumes_after_reconciliation(self):
+        key, unrelated = "owner/repo#1", "owner/other#2"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "status.json"
+            directory = root / "owner_repo-1"
+            directory.mkdir()
+            queue_runner.write_json(directory / "job.json", {"attempt_id": "saved"})
+            summary = {"attempt_id": "saved", "halt_queue": False, "exit_code": 1}
+            queue_runner.write_json(directory / "summary.json", summary)
+            status = {"active": {key: 1, unrelated: 2}, "completed": []}
+            with (
+                patch.object(queue_runner.time, "time", return_value=100) as clock,
+                patch.object(
+                    queue_runner,
+                    "reconcile_job",
+                    side_effect=[
+                        queue_runner.ReceiptReconciliationTimeout("TwT timeout"),
+                        {"reconciled": True},
+                    ],
+                ) as recover,
+                patch.object(queue_runner, "drop_if_closed", return_value=False),
+            ):
+                with queue_runner.issue_safety(status, path, key):
+                    raise queue_runner.ReceiptReconciliationTimeout("TwT timeout")
+                self.assertEqual(queue_runner.active_claims(status), {unrelated: 2})
+                ledger = Mock()
+                args = ({}, root, root, status, path, ledger, "", None)
+                queue_runner.retry_receipts(*args)
+                recover.assert_not_called()
+                clock.return_value = 131
+                queue_runner.retry_receipts(*args)
+                self.assertNotIn(key, status.get("resume", []))
+                clock.return_value = 162
+                queue_runner.retry_receipts(*args)
+                self.assertEqual(status["resume"], [key])
+                self.assertNotIn(key, status["receipt_retries"])
+                self.assertNotIn("halted", status)
+                self.assertFalse((root / "STOP").exists())
+                ledger.complete_issue.assert_not_called()
+
+
 class LedgerDiscovery(unittest.TestCase):
     def test_discovers_locally_labeled_open_issues_across_api_pages(self):
         labels = [{"name": "ledger-intake"}]
