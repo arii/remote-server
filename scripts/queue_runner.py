@@ -52,6 +52,10 @@ class ReceiptSafetyStop(SafetyStop):
     """Receipt accounting must be reconciled before the queue continues."""
 
 
+class ReceiptReconciliationTimeout(ReceiptSafetyStop, LedgerError):
+    pass
+
+
 class IssueClosed(SafetyStop):
     pass
 
@@ -150,6 +154,10 @@ def refresh_spend(scope):
                 uds=scope.uds,
                 timeout=10 + min(len(ids), 1000) / 10,
             )
+        except TimeoutError as error:
+            raise ReceiptReconciliationTimeout(
+                f"refresh TwT spend for {len(ids)} trace receipts: {error}"
+            ) from error
         except (OSError, ValueError) as error:
             raise LedgerError(
                 f"refresh TwT spend for {len(ids)} trace receipts: {error}"
@@ -207,7 +215,7 @@ def ceiling_text(cap, paid):
     return str(headroom) if headroom > 0 else None
 
 
-def install_budget_guard(cap, directory, fatal, stops=None, audit=None):
+def install_budget_guard(cap, directory, fatal, stops=None, audit=None, timeouts=None):
     """Per-issue cap: recorded spend plus each call's estimated worst case stays <= cap.
 
     The worst case is TwT's heuristic upper bound (catalog prices, one token per
@@ -229,8 +237,14 @@ def install_budget_guard(cap, directory, fatal, stops=None, audit=None):
             raise BudgetStop("queue stop requested before dispatch")
         if fatal:
             raise SafetyStop(fatal[0])
+        if timeouts:
+            raise ReceiptReconciliationTimeout(timeouts[0])
         try:
             return check_budget(twt_receipts.current.get(), cap)
+        except ReceiptReconciliationTimeout as error:
+            if timeouts is not None:
+                timeouts.append(str(error))
+            raise
         except BudgetStop:
             if stops is not None:
                 stops.append("cap")
@@ -454,6 +468,8 @@ def update_claim(status, key, started_at=None):
 def issue_safety(status, status_path, key, *, park=True):
     try:
         yield
+    except ReceiptReconciliationTimeout as error:
+        defer_receipts(status, status_path, key, str(error), resume=park)
     except ReceiptSafetyStop:
         raise
     except SafetyStop as error:
@@ -676,6 +692,9 @@ class QueueLedger:
             if only is not None and key not in only:
                 continue
             if key == self.status.get("retry") or key in active_claims(self.status):
+                continue
+            if key in self.status.get("receipt_retries", {}):
+                waiting = True
                 continue
             if key == self.status.get("reviewing_pr"):
                 waiting = True
@@ -1255,6 +1274,8 @@ def coverage(state):
         if not settlement.exists():
             raise SafetyStop("receipt journal has no automatic settlement")
         record = read_json(settlement)
+        if record.get("error") == "TimeoutError":
+            raise ReceiptReconciliationTimeout("automatic TwT reconciliation timed out")
         if record.get("error") or record.get("missing"):
             raise SafetyStop(
                 "automatic reconciliation failed: "
@@ -1280,7 +1301,10 @@ def coverage(state):
     for (base_url, uds), ids in sources.items():
         missing = ids & missing_snapshots
         if missing:
-            fresh = twt_receipts.fetch(base_url, sorted(missing), uds=uds)
+            try:
+                fresh = twt_receipts.fetch(base_url, sorted(missing), uds=uds)
+            except TimeoutError as error:
+                raise ReceiptReconciliationTimeout(str(error)) from error
             receipt_total(missing, (), fresh)
             receipts.update((row["trace_id"], row) for row in fresh)
     rows = []
@@ -1431,6 +1455,7 @@ def worker(job_dir):
     stops = []
     deferred_until = None
     resume_provider = False
+    receipt_timeouts = []
     audit = None
     started = time.time()
 
@@ -1467,7 +1492,7 @@ def worker(job_dir):
                     "stalled_models": models,
                 }
             )
-        install_budget_guard(cap, directory, fatal, stops, audit)
+        install_budget_guard(cap, directory, fatal, stops, audit, receipt_timeouts)
         print(
             f"tier={tier} reason={job.get('tier_reason', 'default')}",
             file=sys.stderr,
@@ -1483,6 +1508,14 @@ def worker(job_dir):
                     mark = time.time()
                     entry = {"stage": stage, "started_at": mark}
                     try:
+                        if stage == "submit":
+                            if receipt_timeouts:
+                                raise ReceiptReconciliationTimeout(receipt_timeouts[0])
+                            try:
+                                check_budget(twt_receipts.current.get(), cap)
+                            except ReceiptReconciliationTimeout as error:
+                                receipt_timeouts.append(str(error))
+                                raise
                         output = original(instance, *args, **kwargs)
                         entry["outcome"] = output[0]
                         if stage == "submit":
@@ -1552,12 +1585,22 @@ def worker(job_dir):
             attempt_id=job["attempt_id"],
             issue_comments=issue.get("comments", []),
         )
+    except ReceiptReconciliationTimeout as error:
+        code = 1
+        receipt_timeouts.append(str(error))
+        result.update(status="RUNNER_ERROR", detail=str(error))
     except BaseException as error:
         code = 1
         fatal.append(f"{type(error).__name__}: {error}")
         result.update(status="RUNNER_ERROR", detail=fatal[-1])
     try:
         reconciliation = coverage(state)
+    except ReceiptReconciliationTimeout as error:
+        reconciliation = {
+            "reconciled": False,
+            "retryable_timeout": True,
+            "error": str(error),
+        }
     except BaseException as error:
         fatal.append(f"{type(error).__name__}: {error}")
         reconciliation = {"reconciled": False, "error": fatal[-1]}
@@ -1602,6 +1645,7 @@ def worker(job_dir):
         "result": result,
         "stages": stages,
         "reconciliation": reconciliation,
+        "receipt_timeout": next(iter(receipt_timeouts), None),
         "halt_queue": bool(fatal),
         "halt_reasons": fatal,
         "elapsed_s": round(time.time() - started, 3),
@@ -1666,9 +1710,13 @@ def recover(job_dir):
                     raise SafetyStop("invalid saved TwT request ceiling")
                 ceilings[entry["trace_id"]] = bound
             scope.reconcile(missing_ceiling=ceilings)
+            if scope.error == "TimeoutError":
+                raise ReceiptReconciliationTimeout("TwT receipt recovery timed out")
             if scope.error:
                 raise SafetyStop(scope.error)
         result = coverage(state)
+    except ReceiptReconciliationTimeout as error:
+        result = {"reconciled": False, "retryable_timeout": True, "error": str(error)}
     except Exception as error:
         result = {"reconciled": False, "error": f"{type(error).__name__}: {error}"}
     write_json(directory / "recovery.json", result, owner)
@@ -2059,12 +2107,22 @@ def review_worker(directory):
             unavailable = error
         except done_review.InvalidReviewVerdict as error:
             invalid = error
+        except ReceiptReconciliationTimeout as error:
+            unavailable = error
         except BudgetStop:
             if not dispatch_stops or dispatch_stops[-1] != "stop":
                 raise
             stopped = True
-    if not coverage(state)["reconciled"]:
-        raise SafetyStop("PR review receipts did not reconcile")
+    try:
+        if not coverage(state)["reconciled"]:
+            raise SafetyStop("PR review receipts did not reconcile")
+    except ReceiptReconciliationTimeout as error:
+        unavailable = error
+    if isinstance(unavailable, ReceiptReconciliationTimeout):
+        write_json(
+            directory / "review-result.json", {"receipt_timeout": str(unavailable)}
+        )
+        return 0
     if stopped:
         write_json(
             directory / "review-result.json",
@@ -2182,7 +2240,10 @@ def review_pr(config, key, entry, view):
             Path(config["runtime_state_dir"]) / name,
         )
         raise SafetyStop(f"PR review failed for {key}; see {directory / 'review.log'}")
-    return read_json(output)
+    result = read_json(output)
+    if result.get("receipt_timeout"):
+        raise ReceiptReconciliationTimeout(result["receipt_timeout"])
+    return result
 
 
 def reconcile_job(config, source, directory, runtime_directory):
@@ -2197,7 +2258,10 @@ def reconcile_job(config, source, directory, runtime_directory):
             text=True,
         )
         process.communicate(source)
-    if process.returncode != 0 or read_json(recovery).get("reconciled") is not True:
+    result = read_json(recovery) if recovery.exists() else {}
+    if process.returncode == 2 and result.get("retryable_timeout") is True:
+        raise ReceiptReconciliationTimeout(result["error"])
+    if process.returncode != 0 or result.get("reconciled") is not True:
         raise ReceiptSafetyStop("startup receipt reconciliation failed")
     summary_path = directory / "summary.json"
     if summary_path.exists():
@@ -2205,9 +2269,60 @@ def reconcile_job(config, source, directory, runtime_directory):
         if summary.get("attempt_id") == read_json(directory / "job.json").get(
             "attempt_id"
         ):
-            summary["reconciliation"] = read_json(recovery)
+            summary["reconciliation"] = result
             sync_to_canonical_ledger(directory, summary)
-    return read_json(recovery)
+            write_json(summary_path, summary)
+    return result
+
+
+def defer_receipts(status, status_path, key, reason, *, resume):
+    retries = status.setdefault("receipt_retries", {})
+    retries[key] = {
+        "retry_at": review_retry_at(None),
+        "resume": resume or retries.get(key, {}).get("resume", False),
+    }
+    update_claim(status, key)
+    write_json(status_path, status)
+    print(f"DEFERRED {key}: {reason}", flush=True)
+
+
+def retry_receipts(
+    config, root, runtime_root, status, status_path, ledger, source, only
+):
+    retries = status.get("receipt_retries", {})
+    for key, retry in list(retries.items()):
+        if (only is not None and key not in only) or retry["retry_at"] > time.time():
+            continue
+        repo, number = key.rsplit("#", 1)
+        name = repo.replace("/", "_") + "-" + number
+        directory = root / name
+        try:
+            recovery = reconcile_job(config, source, directory, runtime_root / name)
+        except ReceiptReconciliationTimeout as error:
+            defer_receipts(status, status_path, key, str(error), resume=retry["resume"])
+            continue
+        if retry["resume"]:
+            job = read_json(directory / "job.json")
+            path = directory / "summary.json"
+            summary = read_json(path) if path.exists() else {}
+            if summary.get("attempt_id") != job["attempt_id"]:
+                summary = record_interruption(directory, job, recovery)
+            with issue_safety(status, status_path, key):
+                if not drop_if_closed(config, root, status, key):
+                    if summary["halt_queue"]:
+                        raise SafetyStop("; ".join(summary["halt_reasons"]))
+                    if summary["exit_code"] == 0:
+                        if ledger.complete_issue(config, root, key, summary):
+                            if key not in status["completed"]:
+                                status["completed"].append(key)
+                            if awaits_human(summary["result"]):
+                                finish_clarification(status, key, summary)
+                    elif key not in status.setdefault("resume", []):
+                        status["resume"].append(key)
+                    ledger.result(key, summary)
+        retries.pop(key, None)
+        write_json(status_path, status)
+        print(f"RECONCILED {key}: receipt timeout recovered", flush=True)
 
 
 def issue_view(config, key, fields="state"):
@@ -2406,6 +2521,7 @@ def drop_issue_job(config, root, status, key):
     for field in (
         "skipped",
         "deferred",
+        "receipt_retries",
         "stall_retries",
         "factory_clarifications",
         "factory_verify_blocked",
@@ -2446,7 +2562,7 @@ def reconcile_completed(config, root, status):
     """
     dropped = []
     for key in list(status.get("completed", [])):
-        if key in active_claims(status):
+        if key in active_claims(status) or key in status.get("receipt_retries", {}):
             continue
         try:
             repo, number = key.rsplit("#", 1)
@@ -2848,7 +2964,7 @@ def reconcile_parked(config, root, status, status_path, discovered, only, revisi
     for key in parked:
         if not key or (only is not None and key not in only):
             continue
-        if key in active_claims(status):
+        if key in active_claims(status) or key in status.get("receipt_retries", {}):
             continue
         if key in discovered:
             repo = key.rsplit("#", 1)[0]
@@ -4306,6 +4422,10 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     ):
                         finish_clarification(status, current, summary)
                         write_json(status_path, status)
+            except ReceiptReconciliationTimeout as error:
+                if retry:
+                    raise
+                defer_receipts(status, status_path, current, str(error), resume=True)
             except Exception as error:
                 halt_queue(
                     root, status_path, status, f"startup reconciliation: {error}"
@@ -4364,6 +4484,16 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 )
                 return RELOAD_FACTORY_REVISION
             try:
+                retry_receipts(
+                    config,
+                    root,
+                    runtime_root,
+                    status,
+                    status_path,
+                    ledger,
+                    source,
+                    only,
+                )
                 waiting = ledger.reconcile_prs(config, only)
                 if stopping or (root / "STOP").exists():
                     continue
@@ -4440,6 +4570,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
             pending = []
             for issue in issues:
                 key = f"{issue['repo']}#{issue['number']}"
+                if key in status.get("receipt_retries", {}):
+                    continue
                 if key == status.get("reviewing_pr"):
                     continue
                 entry = status.get("ledger_open_prs", {}).get(key, {})
@@ -4737,9 +4869,15 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 audit_failures(config)
                 if process.returncode == -signal.SIGTERM:
                     (root / "STOP").touch(mode=0o600)
-                    recovery = reconcile_job(
-                        config, source, directory, runtime_directory
-                    )
+                    try:
+                        recovery = reconcile_job(
+                            config, source, directory, runtime_directory
+                        )
+                    except ReceiptReconciliationTimeout as error:
+                        defer_receipts(
+                            status, status_path, key, str(error), resume=True
+                        )
+                        continue
                     summary = record_interruption(directory, job, recovery)
                     update_claim(status, key)
                     status.update(last=summary, stopped=True)
@@ -4773,7 +4911,16 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     )
                     ledger.result(key, None)
                     return 2
-                if not summary["reconciliation"]["reconciled"]:
+                reconciliation = summary["reconciliation"]
+                timeout = summary.get("receipt_timeout") or (
+                    reconciliation.get("error")
+                    if reconciliation.get("retryable_timeout") is True
+                    else None
+                )
+                if timeout and not summary["halt_queue"]:
+                    defer_receipts(status, status_path, key, timeout, resume=True)
+                    continue
+                if not reconciliation["reconciled"]:
                     halt_queue(
                         root,
                         status_path,
