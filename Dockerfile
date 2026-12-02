@@ -26,9 +26,28 @@ RUN VITE_BASE=/buttons/ pnpm --filter frontend build
 # runtime image (-L: pnpm installs are symlinked).
 RUN mkdir -p /tscheck && cp -rL /build/frontend/node_modules/typescript/lib /tscheck/lib
 
-# ---- Runtime ----
-FROM python:3.11-slim
+# ---- Python dependencies ----
+FROM python:3.11-slim AS python-base
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+FROM python-base AS python-deps
 ARG BOOMTICK_CLI_REF=3f7dfe961e258901f561c217c6bbcb0899dbb365
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python3 -m venv /opt/venvs/td \
+ && /opt/venvs/td/bin/pip install \
+    "git+https://github.com/arii/boomtick.git@${BOOMTICK_CLI_REF}#subdirectory=cli" \
+ && /opt/venvs/td/bin/python -c "import chromadb, sentence_transformers" \
+ && /opt/venvs/td/bin/td --help > /dev/null
+WORKDIR /deps
+COPY backend/requirements.txt ./backend-requirements.txt
+COPY deep-agent/requirements.txt ./deep-agent-requirements.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    /opt/venvs/td/bin/pip install -r backend-requirements.txt -r deep-agent-requirements.txt
+
+# ---- Runtime ----
+FROM python-base
 ARG DOCKER_VERSION=27.4.1
 ARG COMPOSE_VERSION=v2.32.4
 ARG NODE_VERSION=24.16.0
@@ -38,7 +57,7 @@ RUN mkdir -p /usr/share/keyrings \
  && chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg \
  && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
  && apt-get update \
- && apt-get install -y --no-install-recommends git gh curl ca-certificates openssh-client xz-utils \
+ && apt-get install -y --no-install-recommends gh curl openssh-client xz-utils \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /home/ari \
  && ln -sfn /root/.ssh /home/ari/.ssh \
@@ -59,13 +78,7 @@ RUN mkdir -p /usr/share/keyrings \
   -o /usr/local/libexec/docker/cli-plugins/docker-compose \
  && chmod +x /usr/local/libexec/docker/cli-plugins/docker-compose \
  && HOME=/nonexistent docker compose version > /dev/null \
- && echo "compose plugin resolves HOME-independently" \
- && python3 -m venv /opt/venvs/td \
- && /opt/venvs/td/bin/pip install --no-cache-dir \
-  "git+https://github.com/arii/boomtick.git@${BOOMTICK_CLI_REF}#subdirectory=cli" \
- && /opt/venvs/td/bin/pip install --no-cache-dir chromadb \
- && /opt/venvs/td/bin/python -c "import chromadb, sentence_transformers" \
- && /opt/venvs/td/bin/td --help > /dev/null
+ && echo "compose plugin resolves HOME-independently"
 # impact-pass toolchain (#881): node 24 + pnpm. Debian's nodejs (18)
 # is too old for @axe-core/playwright (>= 22.12), so node comes from
 # the pinned upstream tarball (replaces the apt nodejs the #488 gate
@@ -107,11 +120,7 @@ RUN apt-get update \
  && pnpm exec playwright install --with-deps chromium \
  && rm -rf /var/lib/apt/lists/* \
  && echo "playwright chromium baked"
-COPY backend/requirements.txt ./backend-requirements.txt
-COPY deep-agent/requirements.txt ./deep-agent-requirements.txt
-# Backend runs ON the td venv (single python): boomtick's agent stack and
-# our server share it. Absolute pip path: never depend on PATH order.
-RUN /opt/venvs/td/bin/pip install --no-cache-dir -r backend-requirements.txt -r deep-agent-requirements.txt
+COPY --link --from=python-deps /opt/venvs/td /opt/venvs/td
 COPY backend/ ./backend/
 COPY deep-agent/ ./deep-agent/
 COPY scripts/buttons-entrypoint.sh /usr/local/bin/buttons-entrypoint.sh
