@@ -574,6 +574,8 @@ class QueueLedger:
     def reconcile_prs(self, config, only):
         waiting = False
         for key, entry in list(self.status.get("ledger_open_prs", {}).items()):
+            if (Path(config["state_dir"]) / "STOP").exists():
+                return True
             if only is not None and key not in only:
                 continue
             if key == self.status.get("retry") or key in active_claims(self.status):
@@ -627,6 +629,9 @@ class QueueLedger:
                         waiting = True
                         continue
                     review = review_pr(config, key, entry, view)
+                    if review.get("stopped") is True:
+                        print(review["line"], flush=True)
+                        return True
                     if "retry_at" in review:
                         entry["review_retry_at"] = review["retry_at"]
                         write_json(self.status_path, self.status)
@@ -1328,7 +1333,10 @@ def review_worker(directory):
         request["attempt_id"],
         os.environ.get("TWT_AUDIT_CONTAINER", "remote-twt-1"),
     )
-    install_budget_guard(request["cap_usd"], directory, [], audit=audit)
+    dispatch_stops = []
+    install_budget_guard(
+        request["cap_usd"], directory, [], stops=dispatch_stops, audit=audit
+    )
     git = ["git", "-C", request["checkout"]]
     head, base = request["head"], request["base"]
     checked_command(
@@ -1351,6 +1359,7 @@ def review_worker(directory):
         )
     ]
     unavailable = None
+    stopped = False
     with twt_receipts.run(request["attempt_id"]):
         try:
             verdict = done_review.review(
@@ -1363,8 +1372,21 @@ def review_worker(directory):
             )
         except done_review.ReviewUnavailable as error:
             unavailable = error
+        except BudgetStop:
+            if not dispatch_stops or dispatch_stops[-1] != "stop":
+                raise
+            stopped = True
     if not coverage(state)["reconciled"]:
         raise SafetyStop("PR review receipts did not reconcile")
+    if stopped:
+        write_json(
+            directory / "review-result.json",
+            {
+                "stopped": True,
+                "line": f"REVIEW {request['key']}: stopped before dispatch; pending on restart",
+            },
+        )
+        return 0
     if unavailable is not None:
         write_json(
             directory / "review-result.json",
@@ -2357,6 +2379,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 return 0
             try:
                 waiting = ledger.reconcile_prs(config, only)
+                if stopping or (root / "STOP").exists():
+                    continue
                 if only is not None and waiting:
                     if merge_deadline is None:
                         merge_deadline = time.monotonic() + 300
