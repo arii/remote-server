@@ -20,7 +20,6 @@
     "arii/boomtick#1301": "Operator/provider investigation and timeout-policy decision",
     "arii/boomtick#1305": "Needs authoritative provider billing confirmation",
     "arii/boomtick#1306": "Already fixed in merged main: exact allowed path precedence",
-    "arii/boomtick#1501": "Operator hold: do not retry",
     "arii/remote-server#1356": "Merged in deadcode cleanup",
     "arii/remote-server#1357": "Merged in deadcode cleanup",
     "arii/remote-server#1358": "Merged in deadcode cleanup",
