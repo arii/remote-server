@@ -41,7 +41,8 @@
     "arii/boomtick": [
       "pnpm install --frozen-lockfile",
       "pnpm --filter @arii/boomtick-mcp run test src/mcp/http.test.ts src/lib/session_manager.roundtrip.test.ts",
-      "pnpm --filter @arii/boomtick-workflows run test src/gateway.test.ts"
+      "pnpm --filter @arii/boomtick-workflows run test src/gateway.test.ts",
+      "python3 -m pytest cli/tests"
     ],
     "arii/portfolio": [
       "pnpm install --frozen-lockfile",
