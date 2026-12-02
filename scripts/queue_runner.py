@@ -29,6 +29,9 @@ import zoneinfo
 
 
 MAX_ISSUE_CAP_USD = 5.0
+ANSI_ESCAPE = re.compile(
+    r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])"
+)
 
 
 class SafetyStop(RuntimeError):
@@ -1846,6 +1849,8 @@ def failed_ci_checks(pr):
 
 
 def failed_ci_feedback(gh, repo, pr):
+    from backend.shared.queue_audit import QueueAudit
+
     checks = []
     for check in failed_ci_checks(pr)[:5]:
         name = str(check.get("name") or check.get("context") or "Unnamed check")
@@ -1862,15 +1867,22 @@ def failed_ci_feedback(gh, repo, pr):
             report["job_url"] = link
             try:
                 logs = checked_command(
-                    gh + ["api", f"repos/{repo}/actions/jobs/{match[1]}/logs"],
-                    "read failed GitHub Actions job",
+                    gh
+                    + [
+                        "api",
+                        "--allow-escape-sequences",
+                        f"repos/{repo}/actions/jobs/{match[1]}/logs",
+                    ],
+                    f"fetch GitHub Actions job {match[1]} log",
                 )
-            except SafetyStop:
-                report["diagnostics"] = "GitHub Actions job logs unavailable"
+            except SafetyStop as error:
+                report["log_fetch_error"] = QueueAudit.redact(
+                    ANSI_ESCAPE.sub("", str(error))
+                )[:500]
             else:
                 failures = re.findall(
                     r"\bFAILED ([\w./-]+::[\w:.-]+)(?: - (\w+(?:Error|Exception)))?",
-                    logs,
+                    ANSI_ESCAPE.sub("", logs),
                 )
                 report["failed_tests"] = [
                     ": ".join(filter(None, pair))[:240]
