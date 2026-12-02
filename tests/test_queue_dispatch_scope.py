@@ -1,6 +1,7 @@
 """Regression coverage for review dispatch and scoped coder writes."""
 
 from contextlib import redirect_stdout
+from concurrent.futures import Future
 import io
 import json
 import os
@@ -47,6 +48,65 @@ class LedgerDiscovery(unittest.TestCase):
 
 
 class UpstreamCIRefresh(unittest.TestCase):
+    def test_green_behind_pr_updates_then_waits_for_new_head(self):
+        repo, key = "owner/repo", "owner/repo#1"
+        url = f"https://github.com/{repo}/pull/2"
+        base = "b" * 40
+        pr = {
+            "state": "OPEN",
+            "headRefName": "agent/issue-1",
+            "headRefOid": "head",
+            "baseRefName": "main",
+            "baseRefOid": "old",
+            "isDraft": False,
+            "mergeStateStatus": "BEHIND",
+            "labels": [],
+            "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}],
+        }
+        entry = {"pr": url, "worktree": "/saved"}
+        status = {"completed": [key], "ledger_open_prs": {key: entry}}
+        with tempfile.TemporaryDirectory() as directory:
+            config = {"state_dir": directory, "repo_paths": {repo: "/checkout"}}
+            runner = queue_runner.QueueLedger(
+                config, status, Path(directory) / "status.json"
+            )
+            with (
+                patch.object(queue_runner, "pr_head", return_value=pr),
+                patch.object(
+                    queue_runner,
+                    "issue_view",
+                    return_value={"state": "OPEN", "labels": []},
+                ),
+                patch.object(queue_runner, "comment_review", return_value=None),
+                patch.object(
+                    queue_runner, "ci_evidence", return_value={"default_branch": "main"}
+                ),
+                patch.object(queue_runner, "live_branch_tip", return_value=base),
+                patch.object(
+                    queue_runner,
+                    "checked_command",
+                    side_effect=["", "old", "tree", "updated"],
+                ),
+                patch.object(
+                    github_app_push, "push_environment", return_value={"app": "env"}
+                ),
+                patch.object(
+                    queue_runner.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess([], 0),
+                ) as push,
+                patch.object(runner, "review_result") as review,
+            ):
+                self.assertTrue(runner.reconcile_prs(config, None))
+                self.assertTrue(runner.reconcile_prs(config, None))
+            push.assert_called_once()
+            self.assertEqual(
+                push.call_args.args[0][-3:],
+                ["push", "origin", "updated:refs/heads/agent/issue-1"],
+            )
+            self.assertEqual(entry["upstream_ci_refresh"]["base"], base)
+            review.assert_not_called()
+
     def test_refresh_pushes_a_merge_with_app_credentials_without_code_repair(self):
         repo, key = "owner/repo", "owner/repo#1"
         url = f"https://github.com/{repo}/pull/2"
@@ -176,6 +236,51 @@ class UpstreamCIRefresh(unittest.TestCase):
 
 
 class FactoryWorktreeSetup(unittest.TestCase):
+    def test_reconciled_saved_timeout_requeues_only_after_revision_changes(self):
+        key = "owner/repo#42"
+        reason = "timed out"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            saved = root / "owner_repo-42"
+            journals = saved / "state" / "receipts"
+            journals.mkdir(parents=True)
+            (journals / "turn.jsonl").touch()
+            queue_runner.write_json(
+                saved / "job.json", {"attempt_id": "one", "pipeline_revision": "old"}
+            )
+            summary_path = saved / "summary.json"
+            queue_runner.write_json(
+                summary_path,
+                {
+                    "attempt_id": "one",
+                    "halt_queue": True,
+                    "budget_stop": False,
+                    "halt_reasons": [reason],
+                    "reconciliation": {"reconciled": True},
+                    "result": {"status": "BLOCKED", "detail": "SafetyStop: timed out"},
+                },
+            )
+            status = {"skipped": {key: reason}}
+            args = (
+                {"runtime_state_dir": directory},
+                root,
+                status,
+                root / "status.json",
+                {key},
+                None,
+            )
+            with patch.object(queue_runner, "reconcile_job") as reconcile:
+                queue_runner.reconcile_parked(*args, "old")
+                reconcile.assert_not_called()
+                self.assertEqual(status["skipped"], {key: reason})
+                queue_runner.reconcile_parked(*args, "new")
+                reconcile.assert_called_once()
+            self.assertEqual(status["resume"], [key])
+            self.assertEqual(
+                queue_runner.read_json(summary_path)["acknowledged_halt_reasons"],
+                [reason],
+            )
+
     def test_setup_timeout_does_not_extend_verify_commands(self):
         timeout = s5tools.SETUP_TIMEOUT.set(900)
         try:
@@ -992,15 +1097,78 @@ class ReviewDispatch(unittest.TestCase):
             root = Path(directory)
             config = {"state_dir": directory}
             ledger = queue_runner.QueueLedger(config, status, root / "status.json")
-            with patch.multiple(
-                queue_runner,
-                pr_head=lambda *_: view,
-                issue_view=lambda *_: {"state": "OPEN"},
-                comment_review=lambda *_: None,
-                head_ci=lambda _: "green",
-                review_pr=lambda *_: verdict,
+            with (
+                patch.multiple(
+                    queue_runner,
+                    pr_head=lambda *_: view,
+                    issue_view=lambda *_: {"state": "OPEN"},
+                    comment_review=lambda *_: None,
+                    head_ci=lambda _: "green",
+                    review_pr=lambda *_: verdict,
+                ),
+                ledger.dispatch_reviews(),
             ):
+                ledger.reconcile_prs(config, None)
+                ledger.pending_review[1].result(timeout=5)
                 ledger.reconcile_prs(config, None)
         self.assertEqual(entry["review"], verdict)
         self.assertNotIn(key, status["completed"])
         self.assertIn(key, status["resume"])
+
+    def test_in_flight_review_does_not_block_reconciliation_or_authorize_stale_result(
+        self,
+    ):
+        first, second = "owner/repo#1", "owner/other#2"
+        entries = {
+            first: {
+                "pr": "https://github.com/owner/repo/pull/10",
+                "worktree": "/first",
+            },
+            second: {
+                "pr": "https://github.com/owner/other/pull/20",
+                "worktree": "/second",
+            },
+        }
+        status = {"completed": [first, second], "ledger_open_prs": entries}
+        views = {
+            entry["pr"]: {
+                "state": "OPEN",
+                "isDraft": False,
+                "headRefName": f"agent/issue-{key.rsplit('#', 1)[1]}",
+                "headRefOid": "head",
+                "baseRefOid": "base",
+            }
+            for key, entry in entries.items()
+        }
+        first_review, next_review = Future(), Future()
+        pool = Mock()
+        pool.submit.side_effect = [first_review, next_review]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = {"state_dir": directory}
+            ledger = queue_runner.QueueLedger(config, status, root / "status.json")
+            ledger.review_pool = pool
+            with (
+                patch.object(
+                    queue_runner, "pr_head", side_effect=lambda *args: views[args[-1]]
+                ) as pr_head,
+                patch.object(
+                    queue_runner, "issue_view", return_value={"state": "OPEN"}
+                ),
+                patch.object(queue_runner, "comment_review", return_value=None),
+                patch.object(
+                    queue_runner,
+                    "head_ci",
+                    side_effect=["green", "pending", "pending", "green", "pending"],
+                ),
+            ):
+                self.assertTrue(ledger.reconcile_prs(config, None))
+                self.assertEqual(status["reviewing_pr"], first)
+                self.assertTrue(ledger.reconcile_prs(config, None))
+                self.assertEqual(pr_head.call_args.args[-1], entries[second]["pr"])
+                pool.submit.assert_called_once()
+                views[entries[first]["pr"]]["headRefOid"] = "new-head"
+                first_review.set_result({"verdict": {"unmet": ["stale"]}})
+                self.assertTrue(ledger.reconcile_prs(config, None))
+                self.assertEqual(ledger.pending_review[0], (first, "new-head", "base"))
+                self.assertNotIn("review", entries[first])
