@@ -298,12 +298,25 @@ def trace_middleware(recorder):
         t0 = time.time()
         signature = None
         if audit is not None:
-            signature, replay = audit.before_tool(name, args)
-            if replay is not None:
+            signature, feedback = audit.before_tool(name, args)
+            if feedback is not None:
+                status, content = feedback
+                rejected = status == "rejected"
                 recorder.tool_call(
-                    name, args, time.time() - t0, True, result=replay, status="replayed"
+                    name,
+                    args,
+                    time.time() - t0,
+                    not rejected,
+                    result=content,
+                    error=content if rejected else None,
+                    status=status,
                 )
-                return ToolMessage(content=replay, name=name, tool_call_id=call["id"])
+                return ToolMessage(
+                    content=content,
+                    name=name,
+                    tool_call_id=call["id"],
+                    status="error" if rejected else "success",
+                )
         try:
             result = handler(request)
         except Exception as exc:

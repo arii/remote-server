@@ -23,6 +23,7 @@ latest = contextvars.ContextVar("twt_request", default=None)
 # Per-call spend ceiling: a callable returning the X-Max-Cost-Usd value for the
 # next hosted request. Set by the queue's budget guard around each model call.
 ceiling = contextvars.ContextVar("twt_cost_ceiling", default=None)
+routing_decision = contextvars.ContextVar("twt_routing_decision", default=None)
 
 
 def capture(request):
@@ -30,6 +31,10 @@ def capture(request):
         limit = ceiling.get()
         if limit is not None:
             request.headers["X-Max-Cost-Usd"] = limit()
+        if decision := routing_decision.get():
+            request.headers["X-Routing-Decision"] = json.dumps(
+                decision, separators=(",", ":")
+            )
     scope = current.get()
     if scope is None or not request.url.path.endswith(
         ("/chat/completions", "/api/chat")
@@ -48,25 +53,37 @@ async def acapture(request):
     capture(request)
 
 
-def retryable_provider_failure(error):
+def gateway_error(error):
+    if getattr(error, "status_code", None) not in (502, 503):
+        return None
     body = getattr(error, "body", None)
     if isinstance(body, dict):
         body = body.get("error", body)
-    attempts = body.get("attempts") if isinstance(body, dict) else None
+    if not isinstance(body, dict) or body.get("type") != "no_provider_available":
+        return None
+    attempts = body.get("attempts")
+    if isinstance(attempts, list) and all(isinstance(a, dict) for a in attempts):
+        return body
+    return None
+
+
+def retryable_provider_failure(error):
+    body = gateway_error(error)
     if (
         current.get() is None
-        or getattr(error, "status_code", None) != 502
-        or not isinstance(body, dict)
-        or body.get("type") != "no_provider_available"
-        or not isinstance(attempts, list)
-        or len(attempts) != 1
-        or not isinstance(attempt := attempts[0], dict)
+        or body is None
+        or len(body["attempts"]) != 1
+        or not (attempt := body["attempts"][0])
         or attempt.get("called") is not True
     ):
         return False
     status, reason = attempt.get("http_status"), attempt.get("reason") or ""
     if not (
         status == 429
+        or status in (400, 404)
+        and body.get("healthy_candidate") is True
+        or attempt.get("model_contract_rejected") is True
+        and status == 200
         or type(status) is int
         and 500 <= status < 600
         or reason
@@ -75,6 +92,22 @@ def retryable_provider_failure(error):
     ):
         return False
     return error.response.headers.get("X-Trace-Id") in current.get().ids
+
+
+def retry_provider_turn(call, *, require_healthy=False):
+    from openai import APIStatusError
+
+    try:
+        return call()
+    except APIStatusError as error:
+        if not retryable_provider_failure(error):
+            raise
+        if (
+            require_healthy
+            and error.body.get("error", error.body).get("healthy_candidate") is not True
+        ):
+            raise
+        return call()
 
 
 def tag(result):

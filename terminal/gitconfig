@@ -3,3 +3,5 @@
 [user]
 	name = Ariel Anders
 	email = anders.ariel@gmail.com
+[credential "https://github.com"]
+	helper = !gh auth git-credential

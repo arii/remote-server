@@ -46,9 +46,10 @@ import sys
 import threading
 import time
 from collections import Counter
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import Literal
 
-from backend.shared import cli
+from backend.shared import cli, queue_audit
 
 cli.bootstrap()
 
@@ -57,8 +58,8 @@ from backend.shared.s5tools import (  # noqa: E402
     CHECK_TIMEOUT,
     UNITTEST_PREFIX,
     active_checkout_path,
+    check_invocation,
     configured_checks_text,
-    exec_argv,
     integration_commands,
     is_test_command,
     parse_configured_check,
@@ -240,6 +241,111 @@ CODER_FILE_TOOL_DESCRIPTIONS = {
         "it reads from the beginning again. The @@ header is not file content."
     ),
 }
+
+
+def build_snapshot_filesystem(worktree, backend, default_branch, merge_base):
+    from deepagents.middleware.filesystem import FilesystemMiddleware
+
+    class SnapshotFilesystem(FilesystemMiddleware):
+        def _create_read_file_tool(self):
+            return snapshot_read_tool(
+                super()._create_read_file_tool(), worktree, default_branch, merge_base
+            )
+
+    return SnapshotFilesystem(
+        backend=backend,
+        tools=["ls", "read_file", "delete"],
+        custom_tool_descriptions=CODER_FILE_TOOL_DESCRIPTIONS,
+    )
+
+
+class SnapshotPathNotFound(ValueError):
+    pass
+
+
+def snapshot_read_tool(live_read, worktree, default_branch, merge_base):
+    from langchain.tools import ToolRuntime
+    from langchain_core.messages import ToolMessage
+    from langchain_core.tools import tool
+
+    @tool(
+        description=live_read.description + " Use ref='merge_base' or "
+        "ref='default_branch' to read historical text, including deleted files."
+    )
+    def read_file(
+        file_path: str,
+        runtime: ToolRuntime,
+        offset: int = 0,
+        limit: int = READ_FILE_LINES,
+        ref: Literal["merge_base", "default_branch"] | None = None,
+    ):
+        if ref is None:
+            return live_read.func(file_path, runtime, offset, limit)
+        try:
+            content = read_snapshot_file(
+                worktree,
+                file_path,
+                merge_base()
+                if ref == "merge_base"
+                else f"refs/remotes/origin/{default_branch}",
+                offset,
+                limit,
+            )
+        except SnapshotPathNotFound:
+            return f"File not found. {file_path} does not exist at {ref}."
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return ToolMessage(
+                content=f"Historical read failed ({ref}): {exc}",
+                tool_call_id=runtime.tool_call_id,
+                name="read_file",
+                status="error",
+            )
+        return content
+
+    return read_file
+
+
+def read_snapshot_file(worktree, file_path, revision, offset, limit):
+    path = PurePosixPath(file_path)
+    if (
+        path.is_absolute()
+        or not path.parts
+        or {"..", ".git", ".worktrees"}.intersection(path.parts)
+    ):
+        raise ValueError("use a worktree-relative file path")
+    git = ["git", "-C", worktree]
+    obj = f"{revision}:{path}"
+    kind = subprocess.run(
+        [*git, "cat-file", "-t", obj], capture_output=True, text=True, timeout=5
+    )
+    if kind.returncode:
+        listed = subprocess.check_output(
+            [*git, "--literal-pathspecs", "ls-tree", "-z", revision, "--", str(path)],
+            stderr=subprocess.PIPE,
+            timeout=5,
+        )
+        if not listed:
+            raise SnapshotPathNotFound(file_path)
+    if kind.returncode or kind.stdout.strip() != "blob":
+        raise ValueError(kind.stderr.strip() or f"Not a file: {file_path}")
+    result = subprocess.run(
+        [*git, "show", "--no-ext-diff", "--no-textconv", obj],
+        capture_output=True,
+        timeout=5,
+    )
+    if result.returncode:
+        raise ValueError(result.stderr.decode(errors="replace").strip())
+    if b"\0" in result.stdout:
+        raise ValueError("historical reads support text files only")
+    lines = result.stdout.decode().splitlines()
+    start = min(len(lines), max(0, offset))
+    end = min(len(lines), start + max(0, min(limit, READ_FILE_LINES)))
+    if end == start:
+        return f"No lines at offset {offset} ({len(lines)} total)."
+    next_offset = f"; next offset: {end}" if end < len(lines) else ""
+    body = "\n".join(f"{i + 1} | {lines[i][:2000]}" for i in range(start, end))
+    return f"@@ lines {start + 1}-{end} of {len(lines)}{next_offset} @@\n{body}"
+
 
 # Plan-then-implement (#654): deterministic multi-file bar, no LLM
 # judge. CODER_PLAN=always forces planning, =never skips it.
@@ -619,7 +725,7 @@ def build_check_tool(worktree, written_files=None, repo=None, *, deadline=None):
     # empty-success, or unchanged-output (#1374) commands. Any
     # different command or a success with new output resets it, and
     # so does an actual edit observed through written_files.
-    spin = {"last": None, "streak": 0, "last_out": None, "edits": 0}
+    spin = {"last": None, "streak": 0, "last_out": None, "state": None}
     results = getattr(written_files, "failed_checks", {})
     timeouts = getattr(written_files, "check_timeouts", set())
 
@@ -637,7 +743,9 @@ def build_check_tool(worktree, written_files=None, repo=None, *, deadline=None):
             return f"REJECTED: bad command line: {exc}"
         tracker = written_files if isinstance(written_files, WriteTracker) else None
         generation = tracker.mutations if tracker is not None else None
-        key = (generation, tuple(argv))
+        audit = queue_audit.current.get()
+        state = audit.fingerprint() if audit and audit.worktree else generation
+        key = (state, tuple(argv))
         if key in results:
             return results[key]
         timeout = (
@@ -649,10 +757,11 @@ def build_check_tool(worktree, written_files=None, repo=None, *, deadline=None):
         try:
             if timeout <= 0:
                 raise subprocess.TimeoutExpired(argv, timeout)
-            with verification_env(worktree) as env:
+            with verification_env(worktree, repo) as env:
+                executable, cwd = check_invocation(worktree, argv, repo)
                 proc = subprocess.run(
-                    exec_argv(argv),
-                    cwd=worktree,
+                    executable,
+                    cwd=cwd,
                     capture_output=True,
                     text=True,
                     timeout=timeout,
@@ -683,12 +792,8 @@ def build_check_tool(worktree, written_files=None, repo=None, *, deadline=None):
         if proc.returncode:
             results[key] = result
         empty_success = proc.returncode == 0 and not out.strip()
-        if written_files is None:
-            edits = 0
-        else:
-            edits = getattr(written_files, "mutations", len(written_files))
-        if edits != spin["edits"]:
-            spin["edits"] = edits
+        if state != spin["state"]:
+            spin["state"] = state
             spin["streak"] = 0
             spin["last_out"] = None
         cmd_key = shlex.join(argv)
@@ -1295,7 +1400,9 @@ class WriteTracker(set):
         return bool(commands) and all(self.checks.get(argv) for argv in commands)
 
 
-def worktree_file_middleware(worktree, written_files, *, repo=None, edit_scope=None):
+def worktree_file_middleware(
+    worktree, written_files, *, repo=None, edit_scope=None, checkout=None
+):
     from langchain.agents.middleware import wrap_tool_call
     from langchain_core.messages import ToolMessage
 
@@ -1310,7 +1417,10 @@ def worktree_file_middleware(worktree, written_files, *, repo=None, edit_scope=N
 
     def file_call(request, handler):
         call = request.tool_call
-        if call["name"] in MUTATING_TOOLS | {
+        historical_read = (
+            call["name"] == "read_file" and call["args"].get("ref") is not None
+        )
+        if not historical_read and call["name"] in MUTATING_TOOLS | {
             "ls",
             "read_file",
             "glob",
@@ -1323,6 +1433,14 @@ def worktree_file_middleware(worktree, written_files, *, repo=None, edit_scope=N
                     continue
                 try:
                     relative = worktree_file_key(worktree, path)
+                    if (
+                        checkout
+                        and call["name"] not in MUTATING_TOOLS
+                        and os.path.isabs(path)
+                        and relative == path.lstrip("/")
+                        and Path(path).is_relative_to(checkout)
+                    ):
+                        relative = str(Path(path).relative_to(checkout))
                     target = active_checkout_path(worktree, relative)
                     if (
                         os.path.isabs(path)
@@ -1603,12 +1721,7 @@ def provider_retry_middleware():
 
     class RetryProviderTurn(AgentMiddleware):
         def wrap_model_call(self, request, handler):
-            try:
-                return handler(request)
-            except APIStatusError as error:
-                if not twt_receipts.retryable_provider_failure(error):
-                    raise
-                return handler(request)
+            return twt_receipts.retry_provider_turn(lambda: handler(request))
 
         async def awrap_model_call(self, request, handler):
             try:

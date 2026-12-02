@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Write the kiro-gate ledger-ok stamps for ready issues without a fresh foreign
+"""Write the kiro-gate ledger-ok stamps for open ledger-intake issues without a fresh foreign
 Agent Ledger claim. A failed ledger read writes no stamps (fail closed).
 
 Runs as the Compose `ledger-stamp` service. One failed `gh issue list`
 or any other error skips that repo or that cycle and is logged; it never ends the
-process (#1705: one transient gh failure killed it and every ready issue was then
+process (#1705: one transient GitHub failure killed it and every issue was then
 skipped for hours). After each cycle that read the ledger and listed every repo,
 the heartbeat file is touched, so `queue_runner.py --status` can report a stale
 stamp daemon (config key `ledger_stamp_heartbeat`).
@@ -13,8 +13,6 @@ stamp daemon (config key `ledger_stamp_heartbeat`).
 
 import argparse
 import datetime
-import json
-import subprocess
 import time
 import traceback
 from pathlib import Path
@@ -34,28 +32,8 @@ def log_stamp(line):
     print(f"STAMP {line}", flush=True)
 
 
-def ready_issues(repo):
-    """Open issues labelled ready in repo. Raises on any gh or JSON failure."""
-    out = subprocess.check_output(
-        [
-            "/usr/bin/gh",
-            "issue",
-            "list",
-            "-R",
-            repo,
-            "--state",
-            "open",
-            "--label",
-            "ready",
-            "--json",
-            "number",
-            "--limit",
-            "100",
-        ],
-        text=True,
-        timeout=GH_TIMEOUT_SECONDS,
-    )
-    return json.loads(out)
+def ledger_issues(repo):
+    return queue_runner.open_ledger_issues(repo, ("/usr/bin/gh",), GH_TIMEOUT_SECONDS)
 
 
 def held_reason(runner, rows, link, now):
@@ -72,7 +50,7 @@ def held_reason(runner, rows, link, now):
     return None
 
 
-def stamp_cycle(runner, repos, stamps, log, list_issues=ready_issues, now=None):
+def stamp_cycle(runner, repos, stamps, log, list_issues=ledger_issues, now=None):
     """One pass. Returns True when the ledger was read and every repo was listed.
 
     A repo whose listing fails is skipped this cycle: its stamps are left as they

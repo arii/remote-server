@@ -1,5 +1,7 @@
 """Read-only PR facts for Console PR actions."""
 
+from backend.merge_gated import merge_hold_labels
+
 FAILING_CONCLUSIONS = {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED"}
 
 
@@ -27,13 +29,15 @@ def merge_argv(gh: str, pr_number: int) -> list:
 def evaluate_merge_gates(view: dict) -> tuple:
     """(ok, fails, facts) for a pr-view dict.
 
-    fails = [(gate, actual, want)] in ci/merge/review check order.
+    fails = [(gate, actual, want)].
     """
     view = view if isinstance(view, dict) else {}
     ci = ci_label(view.get("statusCheckRollup"))
     merge = str(view.get("mergeStateStatus") or "?").lower()
     review = str(view.get("reviewDecision") or "")
     fails = []
+    if held := merge_hold_labels(view.get("labels") or ()):
+        fails.append(("hold", ", ".join(sorted(held)), "no merge hold labels"))
     if ci != "passing":
         fails.append(("ci", ci, "passing"))
     if merge != "clean":

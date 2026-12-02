@@ -3,6 +3,7 @@
   "state_dir": "/srv/repos/.twt-queue",
   "runtime_state_dir": "/srv/repos/.twt-queue",
   "pipeline_checkout": "/srv/remote-server",
+  "session_base_url": "https://dev-onasafari.ddns.net:8443/buttons",
   "repo_paths": {
     "arii/remote-server": "/srv/remote-server",
     "arii/boomtick": "/srv/repos/boomtick",
@@ -35,30 +36,89 @@
     "arii/remote-server#1377": "Explicit hold: non-remote-server pipeline generalization/design",
     "arii/sf-promises#126": "Needs live database access unavailable in this sandbox (10 failed attempts); re-enable when an integration DB is reachable"
   },
+  "repo_setup_commands": {
+    "arii/boomtick": [
+      "python3 -m venv --system-site-packages .venv",
+      "./.venv/bin/python -m pip install -r cli/requirements-dev.txt -e cli",
+      "./.venv/bin/python -m dev_tools.schema_gen"
+    ],
+    "arii/tech-dancer": [
+      "python3 -m venv --system-site-packages .venv",
+      "./.venv/bin/python -m pip install -r requirements-dev.txt -r etl/requirements.txt -r wcs_navigator_api/requirements.txt"
+    ],
+    "arii/sf-promises": [
+      "python3 -m venv --system-site-packages .venv",
+      "./.venv/bin/python -m pip install -r requirements.txt pytest-timeout"
+    ]
+  },
+  "repo_environment": {
+    "arii/hrm": {
+      "IGNORE_BUILD_ERRORS": "true",
+      "NEXTAUTH_URL": "http://localhost:3000",
+      "NEXTAUTH_SECRET": "build-verification-secret-do-not-use-in-production"
+    }
+  },
+  "repo_submit_config": {
+    "arii/portfolio": {"vite_base_path": "/"}
+  },
   "repo_integration_commands": {
-    "arii/remote-server": ["pnpm install --frozen-lockfile"],
+    "arii/remote-server": [
+      "pnpm install --frozen-lockfile",
+      "bash scripts/check-format-diff.sh && npm run lint",
+      "bash scripts/check-format-diff.sh",
+      "npm run compile-check",
+      "npm run lint:python",
+      "python3 -m backend.validate_config",
+      "curl --disable --fail --silent --show-error --max-time 10 --noproxy '*' --unix-socket /run/twt/gateway.sock http://twt/v1/models",
+      "pnpm --filter frontend lint",
+      "frontend/node_modules/.bin/tsc --noEmit",
+      "pnpm --filter frontend build",
+      "pnpm --filter buttons-pair lint",
+      "pnpm --filter localform-ai-extension run build"
+    ],
     "arii/boomtick": [
       "pnpm install --frozen-lockfile",
+      "pnpm --filter @arii/boomtick-mcp run lint",
+      "pnpm --filter @arii/boomtick-mcp run type-check",
+      "pnpm --filter @arii/boomtick-workflows run lint",
+      "pnpm run type-check:ts",
+      "pnpm run lint:python",
+      "pnpm run type-check:python",
+      "pnpm run lint:format",
       "pnpm --filter @arii/boomtick-mcp run test src/mcp/http.test.ts src/lib/session_manager.roundtrip.test.ts",
-      "pnpm --filter @arii/boomtick-workflows run test src/gateway.test.ts"
+      "pnpm --filter @arii/boomtick-workflows run test src/gateway.test.ts",
+      "pnpm run test:python"
     ],
     "arii/portfolio": [
       "pnpm install --frozen-lockfile",
+      "pnpm run lint",
       "pnpm run type-check",
       "pnpm run build",
       "pnpm run test:smoke"
     ],
     "arii/tech-dancer": [
       "pnpm install --frozen-lockfile",
+      "pnpm run lint",
+      "pnpm run type-check",
+      "pnpm run lint:python",
+      "pnpm run lint:ox",
       "pnpm run build",
       "pnpm run test:e2e"
     ],
-    "arii/hrm": ["pnpm install --frozen-lockfile", "pnpm run test:integration"]
+    "arii/hrm": [
+      "pnpm install --frozen-lockfile",
+      "./scripts/ci/run-linter.sh",
+      "pnpm run type-check --pretty false",
+      "./scripts/ci/run-build.sh",
+      "pnpm run test:integration"
+    ],
+    "arii/sf-promises": ["pytest tests/ -v --timeout=120 -rs"]
   },
   "runtime_command": [],
   "worker_python": "/opt/venvs/td/bin/python",
   "cap_usd": 5.0,
   "inter_issue_delay_seconds": 60,
+  "max_issue_workers": 3,
   "standing": true,
   "idle_poll_seconds": 60,
   "environment": {

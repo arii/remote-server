@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sequential, restart-safe supervisor for the existing deep-agent CLI.
+"""Restart-safe supervisor for the existing deep-agent CLI.
 
 Host mode reads --config. Worker mode runs in the configured Python runtime,
 which may be reached through docker exec -i with this source on stdin.
@@ -8,6 +8,7 @@ No provider credentials belong in queue configuration.
 
 import argparse
 import collections
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 import datetime
 from decimal import Decimal, ROUND_FLOOR
@@ -19,9 +20,11 @@ import math
 import os
 from pathlib import Path
 import re
+import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -29,6 +32,10 @@ import zoneinfo
 
 
 MAX_ISSUE_CAP_USD = 5.0
+RELOAD_FACTORY_REVISION = object()
+ANSI_ESCAPE = re.compile(
+    r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])"
+)
 
 
 class SafetyStop(RuntimeError):
@@ -39,6 +46,38 @@ class SafetyStop(RuntimeError):
 
 class LedgerError(SafetyStop):
     """A ledger inconsistency that should park the issue."""
+
+
+class ReceiptSafetyStop(SafetyStop):
+    """Receipt accounting must be reconciled before the queue continues."""
+
+
+class IssueClosed(SafetyStop):
+    pass
+
+
+class ClarificationLabelError(SafetyStop):
+    pass
+
+
+def clarification_lines(result):
+    if report := result.get("infeasible"):
+        return [
+            "Blocked on a prerequisite outside the coder's reach:",
+            "",
+            report["blocker"],
+            "",
+            f"Evidence: {report['evidence']}",
+        ]
+    report = result["needs_clarification"]
+    evidence = "; ".join(report["evidence"]) or "no repository reads recorded."
+    return [
+        "Clarification needed before work can continue:",
+        "",
+        report["question"],
+        "",
+        f"Evidence from this attempt: {evidence}",
+    ]
 
 
 class BudgetStop(RuntimeError):
@@ -154,32 +193,6 @@ def ceiling_text(cap, paid):
     return str(headroom) if headroom > 0 else None
 
 
-def gateway_exhaustion(error):
-    if getattr(error, "status_code", None) not in (502, 503):
-        return None
-    body = getattr(error, "body", None)
-    if not isinstance(body, dict):
-        return None
-    body = body.get("error", body)
-    if not isinstance(body, dict) or body.get("type") != "no_provider_available":
-        return None
-    attempts = body.get("attempts")
-    if isinstance(attempts, list) and all(
-        isinstance(attempt, dict) for attempt in attempts
-    ):
-        return attempts
-    return None
-
-
-def provider_defer_until(error):
-    if gateway_exhaustion(error) is None:
-        return None
-    deadline = error.body.get("error", error.body).get("retry_at")
-    if type(deadline) in (int, float) and math.isfinite(deadline) and deadline > 0:
-        return deadline
-    return time.time() + 300
-
-
 def install_budget_guard(cap, directory, fatal, stops=None, audit=None):
     """Per-issue cap: recorded spend plus each call's estimated worst case stays <= cap.
 
@@ -248,8 +261,8 @@ def install_budget_guard(cap, directory, fatal, stops=None, audit=None):
     def refused(error):
         if "request cost ceiling" not in str(error):
             return None
-        attempts = gateway_exhaustion(error)
-        if attempts and any(attempt.get("called") for attempt in attempts):
+        body = twt_receipts.gateway_error(error)
+        if body and any(attempt.get("called") for attempt in body["attempts"]):
             return None
         if stops is not None:
             stops.append("cap")
@@ -333,60 +346,63 @@ def install_budget_guard(cap, directory, fatal, stops=None, audit=None):
     history._agenerate = agated(history._agenerate)
 
 
-DISCOVERY_LIMIT = 100
+def open_ledger_issues(repo, gh=("gh",), timeout=30):
+    pages = json.loads(
+        subprocess.check_output(
+            [
+                *gh,
+                "api",
+                "--paginate",
+                "--slurp",
+                f"repos/{repo}/issues?state=open&labels=ledger-intake&per_page=100",
+            ],
+            text=True,
+            timeout=timeout,
+        )
+    )
+    if not isinstance(pages, list) or any(
+        not isinstance(page, list) or any(not isinstance(row, dict) for row in page)
+        for page in pages
+    ):
+        raise ValueError("GitHub issue listing did not return issue pages")
+    return [row for page in pages for row in page if "pull_request" not in row]
 
 
-def discover_ready(config, completed=()):
-    """Return eligible open `ready` issues from all configured checkouts.
+def eligible_ledger_issue(config, repo, number, labels):
+    return (
+        "ledger-intake" in labels
+        and not {"needs-info", "hold"} & labels
+        and not configured_hold(config, repo, number)
+    )
 
-    Read-only: lists with `gh` and never edits labels. A repo whose
-    listing fails is logged and skipped; nothing from it is dispatched.
+
+def discover_ledger_issues(config, completed=()):
+    """Return eligible open ledger issues from all configured checkouts.
+
+    A repo whose listing fails is logged and skipped.
     """
     found = []
     for repo in config["repo_paths"]:
         try:
-            listed = json.loads(
-                subprocess.check_output(
-                    config.get("gh_command", ["gh"])
-                    + [
-                        "issue",
-                        "list",
-                        "--repo",
-                        repo,
-                        "--state",
-                        "open",
-                        "--label",
-                        "ready",
-                        "--json",
-                        "number,title,createdAt,labels",
-                        "--limit",
-                        str(DISCOVERY_LIMIT),
-                    ],
-                    text=True,
-                    timeout=30,
-                )
-            )
-            if not isinstance(listed, list):
-                raise ValueError("gh issue list did not return a list")
+            listed = open_ledger_issues(repo, config.get("gh_command", ["gh"]))
         except (subprocess.SubprocessError, OSError, ValueError) as error:
             print(f"DISCOVERY {repo} skipped: {error}", flush=True)
             continue
-        if len(listed) >= DISCOVERY_LIMIT:
-            print(f"DISCOVERY {repo} hit the {DISCOVERY_LIMIT} issue limit", flush=True)
         for item in listed:
             labels = {label.get("name") for label in item.get("labels", [])}
             number = item["number"]
             if type(number) is not int or number <= 0:
-                raise SafetyStop(f"invalid issue number from GitHub for {repo}")
-            if (
-                "ready" not in labels
-                or "hold" in labels
-                or f"{repo}#{number}" in completed
-                or configured_hold(config, repo, number)
+                print(
+                    f"DISCOVERY {repo}: skipped issue with an invalid number",
+                    flush=True,
+                )
+                continue
+            if f"{repo}#{number}" in completed or not eligible_ledger_issue(
+                config, repo, number, labels
             ):
                 continue
             found.append(
-                {"repo": repo, "number": number, "created_at": item["createdAt"]}
+                {"repo": repo, "number": number, "created_at": item["created_at"]}
             )
     return sorted(found, key=lambda issue: issue["created_at"])
 
@@ -396,9 +412,50 @@ def configured_hold(config, repo, number):
     return holds.get(f"{repo}#{number}") or holds.get(f"#{number}")
 
 
+def active_claims(status):
+    if active := status.get("active"):
+        return active
+    if status.get("current"):
+        return {status["current"]: status.get("started_at", 0)}
+    return {}
+
+
+def update_claim(status, key, started_at=None):
+    active = status["active"] = active_claims(status)
+    if started_at is None:
+        active.pop(key, None)
+    else:
+        active[key] = started_at
+    status["current"] = next(iter(active), None)
+    status["started_at"] = active.get(status["current"])
+
+
+@contextmanager
+def issue_safety(status, status_path, key, *, park=True):
+    try:
+        yield
+    except ReceiptSafetyStop:
+        raise
+    except SafetyStop as error:
+        reason = ci_fetch_error(error)
+        failures = status.setdefault("issue_failures", {})
+        if park:
+            for field in ("deferred", "stall_retries"):
+                status.get(field, {}).pop(key, None)
+            if key in status.get("resume", []):
+                status["resume"].remove(key)
+            if status.get("retry") == key:
+                status.pop("retry")
+            status.setdefault("skipped", {})[key] = reason
+        if park or failures.get(key) != reason:
+            failures[key] = reason
+            write_json(status_path, status)
+            print(f"BLOCKED {key}: {reason}", flush=True)
+
+
 def only_issue_keys(value):
     """`only_issues` config: a list of exactly one "owner/repo#N". The pass dispatches
-    only that issue (still subject to ready, ledger and budget checks), then ends."""
+    only that issue (still subject to ledger and budget checks), then ends."""
     if (
         not isinstance(value, list)
         or len(value) != 1
@@ -494,6 +551,7 @@ class QueueLedger:
         if not isinstance(self.stale_hours, (int, float)) or self.stale_hours <= 0:
             raise ValueError("ledger_stale_hours must be positive")
         self.gh = config.get("gh_command", ["gh"])
+        self.session_base_url = config.get("session_base_url")
         self.status, self.status_path = status, status_path
         self.run_id = uuid.uuid4().hex[:12]
 
@@ -529,76 +587,337 @@ class QueueLedger:
             except Exception as error:
                 ledger_log(f"retry failed, dropped: {type(error).__name__}")
 
+    def record_pr_review(self, key, entry, review):
+        supersedes_unprepared_verify = unprepared_review_verify(entry.get("review"))
+        entry.pop("review_retry_at", None)
+        entry["review"] = review
+        if review["verdict"]["unmet"]:
+            if key in self.status["completed"]:
+                self.status["completed"].remove(key)
+            if key not in self.status.setdefault("resume", []):
+                self.status["resume"].append(key)
+        elif supersedes_unprepared_verify:
+            if key in self.status.get("resume", []):
+                self.status["resume"].remove(key)
+            if key not in self.status["completed"]:
+                self.status["completed"].append(key)
+        write_json(self.status_path, self.status)
+        print(review["line"], flush=True)
+
     def reconcile_prs(self, config, only):
+        from backend.merge_gated import merge_hold_labels
+        from backend.shared.done_review import verdict_schema_errors
+
+        self.reconcile_post_merge_ci(config, only)
         waiting = False
         for key, entry in list(self.status.get("ledger_open_prs", {}).items()):
+            if (Path(config["state_dir"]) / "STOP").exists():
+                return True
             if only is not None and key not in only:
                 continue
-            if key in (self.status.get("retry"), self.status.get("current")):
+            if key == self.status.get("retry") or key in active_claims(self.status):
                 continue
-            repo, number = key.rsplit("#", 1)
-            url = entry["pr"]
-            view = pr_head(config, repo, url)
-            worktree = entry.get("worktree")
-            if view["headRefName"] != f"agent/issue-{number}":
-                raise SafetyStop(f"unexpected issue branch for {url}")
-            if view["state"] == "OPEN":
-                if not worktree:
-                    raise SafetyStop(f"missing issue worktree for {url}")
-                if view["isDraft"]:
-                    raise SafetyStop(f"factory PR is still a draft: {url}")
-                ci = head_ci(view)
-                if ci == "failed":
-                    if entry.get("failed_head") != view["headRefOid"]:
-                        entry["failed_head"] = view["headRefOid"]
-                        write_json(self.status_path, self.status)
-                        self.post(
-                            f"Later: current-head CI failed, {url}",
-                            "Later",
-                            entry["issue"],
-                        )
-                        print(f"CI FAILED {key} {view['headRefOid']} {url}", flush=True)
-                    if only is not None:
-                        raise SafetyStop(
-                            f"current-head CI failed: {url}; use --retry {key}"
-                        )
-                    continue
-                if ci != "green" or view["mergeStateStatus"] != "CLEAN":
-                    waiting = True
-                    continue
-                head = view["headRefOid"]
-                checked_command(
-                    self.gh
-                    + [
-                        "pr",
-                        "merge",
-                        url,
-                        "--repo",
-                        repo,
-                        "--squash",
-                        "--delete-branch",
-                        "--match-head-commit",
-                        head,
-                    ],
-                    f"squash merge {url}",
-                )
+            with issue_safety(self.status, self.status_path, key, park=False):
+                repo, number = key.rsplit("#", 1)
+                url = entry["pr"]
                 view = pr_head(config, repo, url)
-                if view["state"] != "MERGED" or view["headRefOid"] != head:
-                    raise SafetyStop(
-                        f"GitHub did not confirm the squash merge of {url}"
+                worktree = entry.get("worktree")
+                if view["headRefName"] != f"agent/issue-{number}":
+                    raise SafetyStop(f"unexpected issue branch for {url}")
+                if view["state"] == "OPEN":
+                    if issue_view(config, key)["state"] == "CLOSED":
+                        drop_closed_issue(
+                            config, Path(config["state_dir"]), self.status, key
+                        )
+                        self.status["ledger_open_prs"].pop(key)
+                        write_json(self.status_path, self.status)
+                        continue
+                    if entry.get("needs_clarification"):
+                        try:
+                            issue = issue_view(config, key, "state,labels")
+                            state = issue["state"]
+                            labels = {label["name"] for label in issue["labels"]}
+                        except (
+                            SafetyStop,
+                            OSError,
+                            ValueError,
+                            KeyError,
+                            TypeError,
+                        ) as error:
+                            print(
+                                f"SKIP {key} clarification check failed: {error}",
+                                flush=True,
+                            )
+                            continue
+                        if (
+                            state != "OPEN"
+                            or "ledger-intake" not in labels
+                            or "needs-info" in labels
+                        ):
+                            continue
+                        entry.pop("needs_clarification")
+                        review = entry.get("review", {})
+                        if (
+                            review.get("head") == view["headRefOid"]
+                            and review.get("base") == view["baseRefOid"]
+                            and review.get("verdict", {}).get("unmet")
+                        ):
+                            self.record_pr_review(key, entry, review)
+                        else:
+                            if key not in self.status["completed"]:
+                                self.status["completed"].append(key)
+                            write_json(self.status_path, self.status)
+                        print(
+                            f"ACK CLARIFICATION {key}: no needs-info label",
+                            flush=True,
+                        )
+                    if not worktree:
+                        raise SafetyStop(f"missing issue worktree for {url}")
+                    if view["isDraft"]:
+                        raise SafetyStop(f"factory PR is still a draft: {url}")
+                    findings = comment_review(config, key, view)
+                    if findings:
+                        if entry.get("review") != findings:
+                            self.record_pr_review(key, entry, findings)
+                    ci = head_ci(view)
+                    if ci == "failed":
+                        head = view["headRefOid"]
+                        if entry.get("ci_repair", {}).get("head") != head:
+                            entry["ci_repair"] = {
+                                "head": head,
+                                "checks": failed_ci_feedback(self.gh, repo, view),
+                            }
+                            write_json(self.status_path, self.status)
+                        if entry.get("failed_head") != head:
+                            entry["failed_head"] = head
+                            write_json(self.status_path, self.status)
+                            self.post(
+                                f"Later: current-head CI failed, {url}",
+                                "Later",
+                                entry["issue"],
+                            )
+                            print(
+                                f"CI FAILED {key} {view['headRefOid']} {url}",
+                                flush=True,
+                            )
+                        if only is not None and entry["ci_repair"].get("dispatched"):
+                            raise SafetyStop(
+                                f"current-head CI failed: {url}; use --retry {key}"
+                            )
+                        continue
+                    if entry.pop("failed_head", None):
+                        write_json(self.status_path, self.status)
+                    if findings:
+                        continue
+                    if ci != "green":
+                        waiting = True
+                        continue
+                    head = view["headRefOid"]
+                    review = entry.get("review", {})
+                    verdict = review.get("verdict", {})
+                    if (
+                        review.get("head") != head
+                        or review.get("base") != view["baseRefOid"]
+                        or "verify" not in review
+                        or unprepared_review_verify(review)
+                        or (not verdict.get("unmet") and verdict_schema_errors(verdict))
+                    ):
+                        if entry.get("review_retry_at", 0) > time.time():
+                            waiting = True
+                            continue
+                        review = review_pr(config, key, entry, view)
+                        if review.get("stopped") is True:
+                            print(review["line"], flush=True)
+                            return True
+                        if "retry_at" in review:
+                            entry["review_retry_at"] = review["retry_at"]
+                            write_json(self.status_path, self.status)
+                            print(review["line"], flush=True)
+                            waiting = True
+                            continue
+                        if not review["verdict"]["unmet"]:
+                            review = comment_review(config, key, view) or review
+                        self.record_pr_review(key, entry, review)
+                    if review["verdict"]["unmet"]:
+                        continue
+                    fresh_issue = issue_view(config, key, "state,labels")
+                    if (
+                        fresh_issue["state"] != "OPEN"
+                        or configured_hold(config, repo, number)
+                        or any(
+                            label["name"] == "hold" for label in fresh_issue["labels"]
+                        )
+                    ):
+                        continue
+                    merge_view = pr_head(config, repo, url)
+                    if (
+                        merge_view["state"] != "OPEN"
+                        or merge_view["headRefOid"] != head
+                        or merge_view["baseRefOid"] != view["baseRefOid"]
+                        or head_ci(merge_view) != "green"
+                        or merge_view["mergeStateStatus"] != "CLEAN"
+                    ):
+                        waiting = True
+                        continue
+                    if held := merge_hold_labels(merge_view["labels"]):
+                        print(
+                            f"MERGE HOLD {key}: {', '.join(sorted(held))}", flush=True
+                        )
+                        continue
+                    if review["verdict"]["post_merge_default_branch_ci"]:
+                        target = review.get("post_merge_ci") or {}
+                        if target.get("branch") != view[
+                            "baseRefName"
+                        ] or not target.get("required_contexts"):
+                            entry.pop("review")
+                            entry["review_retry_at"] = review_retry_at(None)
+                            write_json(self.status_path, self.status)
+                            print(
+                                f"REVIEW {key}: cannot verify required default-branch contexts for post-merge CI",
+                                flush=True,
+                            )
+                            waiting = True
+                            continue
+                    checked_command(
+                        self.gh
+                        + [
+                            "pr",
+                            "merge",
+                            url,
+                            "--repo",
+                            repo,
+                            "--squash",
+                            "--delete-branch",
+                            "--match-head-commit",
+                            head,
+                        ],
+                        f"squash merge {url}",
                     )
-            if view.get("state") == "MERGED":
-                if worktree:
-                    remove_merged_worktree(config["repo_paths"][repo], worktree, view)
-                sha = str((view.get("mergeCommit") or {}).get("oid") or "")[:7]
-                self.post(
-                    f"merged {sha or 'unknown'} {entry['pr']}", "Done", entry["issue"]
-                )
-                print(f"MERGED {key} {sha} {url}", flush=True)
-            if view.get("state") in ("MERGED", "CLOSED"):
-                self.status["ledger_open_prs"].pop(key)
-                write_json(self.status_path, self.status)
+                    view = pr_head(config, repo, url)
+                    if view["state"] != "MERGED" or view["headRefOid"] != head:
+                        raise SafetyStop(
+                            f"GitHub did not confirm the squash merge of {url}"
+                        )
+                if view.get("state") == "MERGED":
+                    sha = (view.get("mergeCommit") or {}).get("oid")
+                    review = entry.get("review") or {}
+                    planned = review.get("post_merge_ci")
+                    if planned and review.get("head") == view["headRefOid"]:
+                        if not re.fullmatch(r"[a-f0-9]{40}", sha or ""):
+                            raise SafetyStop(f"missing merge commit for {url}")
+                        records = self.status.setdefault("post_merge_ci", {})
+                        if records.get(key, {}).get("merge_commit") != sha:
+                            records[key] = {
+                                **planned,
+                                "merge_commit": sha,
+                                "pr": url,
+                                "issue": entry["issue"],
+                            }
+                            write_json(self.status_path, self.status)
+                    if worktree:
+                        try:
+                            remove_merged_worktree(
+                                config["repo_paths"][repo], worktree, view
+                            )
+                        except SafetyStop as error:
+                            self.status.setdefault("cleanup_failures", {})[key] = {
+                                "pr": url,
+                                "head": view["headRefOid"],
+                                "worktree": worktree,
+                                "reason": str(error),
+                            }
+                            write_json(self.status_path, self.status)
+                            print(f"CLEANUP BLOCKED {key}: {error}", flush=True)
+                    self.post(
+                        f"merged {sha[:7] if sha else 'unknown'} {url}"
+                        + ("; post-merge default-branch CI pending" if planned else ""),
+                        "Later" if planned else "Done",
+                        entry["issue"],
+                    )
+                    print(f"MERGED {key} {(sha or '')[:7]} {url}", flush=True)
+                if view.get("state") in ("MERGED", "CLOSED"):
+                    self.status["ledger_open_prs"].pop(key)
+                    write_json(self.status_path, self.status)
         return waiting
+
+    def reconcile_post_merge_ci(self, config, only):
+        for key, record in self.status.get("post_merge_ci", {}).items():
+            if (Path(config["state_dir"]) / "STOP").exists():
+                return
+            if record.get("outcome") or key in self.status.get("ledger_open_prs", {}):
+                continue
+            if only is not None and key not in only:
+                continue
+            with issue_safety(self.status, self.status_path, key, park=False):
+                repo, number = key.rsplit("#", 1)
+                try:
+                    results = first_merge_checks(self.gh, repo, record)
+                except (SafetyStop, ValueError, KeyError, TypeError) as error:
+                    detail = ci_fetch_error(error)
+                    if record.get("fetch_error") != detail:
+                        record["fetch_error"] = detail
+                        write_json(self.status_path, self.status)
+                        print(
+                            f"POST-MERGE CI {key}: fetch failed: {detail}", flush=True
+                        )
+                    continue
+                if (
+                    record.pop("fetch_error", None) is not None
+                    or record.get("results") != results
+                ):
+                    record["results"] = results
+                    write_json(self.status_path, self.status)
+                failed = [
+                    row
+                    for row in results
+                    if row["status"] == "COMPLETED"
+                    and row["conclusion"] not in (None, "SUCCESS")
+                ]
+                if not failed and not all(
+                    row["conclusion"] == "SUCCESS" for row in results
+                ):
+                    continue
+                if failed:
+                    body = "\n".join(
+                        [
+                            f"Post-merge default-branch CI did not pass on `{record['branch']}` "
+                            f"at [`{record['merge_commit'][:7]}`](https://github.com/{repo}/commit/{record['merge_commit']}) "
+                            f"after {record['pr']}. First observed run of each failing required context:",
+                            "",
+                            *(
+                                f"- {row['context']}: {row['conclusion']}"
+                                + (f" ([check]({row['url']}))" if row["url"] else "")
+                                for row in failed
+                            ),
+                        ]
+                    )
+                    if not any(
+                        row["body"] == body
+                        for row in issue_comment_rows(config, repo, number)
+                    ):
+                        checked_command(
+                            self.gh
+                            + ["issue", "comment", record["issue"], "--body", body],
+                            f"post failed post-merge checks for {key}",
+                        )
+                    if issue_view(config, key)["state"] == "CLOSED":
+                        checked_command(
+                            self.gh + ["issue", "reopen", record["issue"]],
+                            f"reopen {key} after post-merge CI failure",
+                        )
+                    if issue_view(config, key)["state"] != "OPEN":
+                        raise SafetyStop(f"GitHub did not confirm reopening {key}")
+                    outcome, ledger_state = "failed; issue open", "Later"
+                else:
+                    outcome, ledger_state = "passed", "Done"
+                record["outcome"] = outcome
+                write_json(self.status_path, self.status)
+                self.post(
+                    f"post-merge CI {outcome}: {record['pr']}",
+                    ledger_state,
+                    record["issue"],
+                )
+                print(f"POST-MERGE CI {key}: {outcome}", flush=True)
 
     def claim(self, key):
         link = self.url(key)
@@ -622,7 +941,12 @@ class QueueLedger:
             raise SafetyStop(
                 f"approved issue {key} did not record its PR URL and worktree"
             )
-        entry = {"issue": self.url(key), "pr": pr, "worktree": worktree}
+        entry = {
+            "issue": self.url(key),
+            "pr": pr,
+            "worktree": worktree,
+            "attempt_id": summary["attempt_id"],
+        }
         entries = self.status.setdefault("ledger_open_prs", {})
         if any(
             entries.get(key, {}).get(field) != value for field, value in entry.items()
@@ -635,9 +959,129 @@ class QueueLedger:
                 or view["headRefName"] != f"agent/issue-{number}"
             ):
                 raise SafetyStop(f"PR does not match approved issue {key}: {pr}")
+            previous = entries.get(key, {})
+            if previous.get("pr") == pr:
+                for field in ("ci_repair", "failed_head"):
+                    if field in previous:
+                        entry[field] = previous[field]
             entries[key] = entry
             write_json(self.status_path, self.status)
         return pr
+
+    def complete_issue(self, config, root, key, summary):
+        try:
+            self._complete_issue(key, summary)
+        except IssueClosed:
+            drop_closed_issue(config, root, self.status, key)
+            return False
+        except ClarificationLabelError as error:
+            self.status.setdefault("skipped", {})[key] = str(error)
+            self.status.get("deferred", {}).pop(key, None)
+            if key in self.status.get("resume", []):
+                self.status["resume"].remove(key)
+            if entry := self.status.get("ledger_open_prs", {}).get(key):
+                entry["needs_clarification"] = True
+            print(f"BLOCKED {key}: {error}", flush=True)
+            return False
+        except SafetyStop:
+            if issue_view(config, key)["state"] != "CLOSED":
+                raise
+            drop_closed_issue(config, root, self.status, key)
+            return False
+        return True
+
+    def _complete_issue(self, key, summary):
+        from backend.shared import runs
+
+        result = summary["result"]
+        evidence = result.get("already_resolved")
+        clarification = result.get("needs_clarification")
+        infeasible = result.get("infeasible")
+        if result.get("status") != "NO_CHANGES_NEEDED" or not (
+            evidence or clarification or infeasible
+        ):
+            return self.track_pr(key, summary)
+        if not self.session_base_url:
+            raise SafetyStop(
+                "no-change completion requires a configured session_base_url"
+            )
+        ledger = os.environ.get(
+            "CANONICAL_LEDGER_PATH", "/var/lib/buttons/deep-agent/ledger.jsonl"
+        )
+        session = next(
+            (
+                run["id"]
+                for run in runs.list_runs(100, ledger_path=ledger)
+                if run["thread"] == summary["attempt_id"]
+            ),
+            None,
+        )
+        if not session:
+            raise SafetyStop(f"no canonical run for no-change completion of {key}")
+        session_url = f"{self.session_base_url.rstrip('/')}/api/agents/runs/{session}"
+        if clarification or infeasible:
+            lines = clarification_lines(result)
+        else:
+            lines = [
+                "Already satisfied on the default branch; no changes required.",
+                "",
+                evidence["summary"],
+                "",
+                "Evidence (executed in this attempt):",
+                *(
+                    f"- {call['name']} {json.dumps(call['args'], sort_keys=True)} ({call['status']})"
+                    for call in evidence["calls"]
+                ),
+            ]
+        body = "\n".join([*lines, "", f"[Session]({session_url})"])
+        url = self.url(key)
+        view = json.loads(
+            checked_command(
+                self.gh
+                + ["issue", "view", url, "--json", "state,stateReason,comments,labels"],
+                f"inspect resolution for {key}",
+            )
+        )
+        posted = any(comment["body"] == body for comment in view["comments"])
+        if view["state"] == "OPEN":
+            if not posted:
+                checked_command(
+                    self.gh + ["issue", "comment", url, "--body", body],
+                    f"comment evidence for {key}",
+                )
+        if clarification or infeasible:
+            if view["state"] != "OPEN":
+                raise IssueClosed(f"{key} closed before clarification")
+            labels = {label["name"] for label in view["labels"]}
+            if "needs-info" not in labels:
+                repo = key.rsplit("#", 1)[0]
+                if not needs_info_label_exists(self.gh, repo):
+                    checked_command(
+                        self.gh
+                        + [
+                            "label",
+                            "create",
+                            "needs-info",
+                            "--repo",
+                            repo,
+                            "--color",
+                            "d4c5f9",
+                        ],
+                        f"create needs-info label for {key}",
+                    )
+                checked_command(
+                    self.gh + ["issue", "edit", url, "--add-label", "needs-info"],
+                    f"relabel clarification for {key}",
+                )
+            return
+        if view["state"] == "OPEN":
+            checked_command(
+                self.gh + ["issue", "close", url, "--reason", "not planned"],
+                f"close already resolved issue {key}",
+            )
+        elif view["stateReason"] != "NOT_PLANNED" or not posted:
+            raise IssueClosed(f"{key} closed outside the already_resolved path")
+        print(f"RESOLVED {key}: already satisfied", flush=True)
 
     def result(self, key, summary):
         link = self.url(key)
@@ -648,6 +1092,10 @@ class QueueLedger:
         code = str(result.get("status") or "UNKNOWN")
         code = code if STATUS_CODE.fullmatch(code) else "UNKNOWN"
         recon = summary.get("reconciliation") or {}
+        if summary["exit_code"] == 0 and result.get("already_resolved"):
+            return self.post(f"Already satisfied, {run}", "Done", link)
+        if summary["exit_code"] == 0 and awaits_human(result):
+            return self.post(f"Needs information, {run}", "Later", link)
         if pr := self.track_pr(key, summary):
             cost = recon.get("cost_usd")
             spend = f"${cost:.4f}" if type(cost) in (int, float) else "unknown"
@@ -833,12 +1281,25 @@ def sync_to_canonical_ledger(directory, summary):
                 with canonical.open("a", encoding="utf-8") as f:
                     for item in to_append:
                         f.write(item + "\n")
-    except Exception as e:
-        print(
-            f"WARNING: failed to sync canonical ledger: {e}",
-            file=sys.stderr,
-            flush=True,
-        )
+    except Exception as error:
+        raise SafetyStop(
+            f"failed to sync canonical ledger {canonical}: {error}"
+        ) from error
+
+
+def configure_worker(directory, job):
+    state = directory / "state"
+    state.mkdir(mode=0o700, exist_ok=True)
+    os.environ.update(job.get("environment", {}))
+    os.environ.update(
+        EVAL_LEDGER=str(directory / "ledger.jsonl"),
+        DEEP_AGENT_STATE_DIR=str(state),
+        S5_CHECKOUT=str(Path(job["checkout"]).resolve()),
+        S5_ISSUE_PROVIDER="twt",
+        S5_LOCAL_ONLY="0",
+        OLLAMA_STRICT="0",
+    )
+    return state
 
 
 def worker(job_dir):
@@ -847,17 +1308,7 @@ def worker(job_dir):
     cap = checked_cap(job["cap_usd"])
     owner = (directory.stat().st_uid, directory.stat().st_gid)
     repo = Path(job["checkout"]).resolve()
-    state = directory / "state"
-    state.mkdir(mode=0o700, exist_ok=True)
-    os.environ.update(job.get("environment", {}))
-    os.environ.update(
-        EVAL_LEDGER=str(directory / "ledger.jsonl"),
-        DEEP_AGENT_STATE_DIR=str(state),
-        S5_CHECKOUT=str(repo),
-        S5_ISSUE_PROVIDER="twt",
-        S5_LOCAL_ONLY="0",
-        OLLAMA_STRICT="0",
-    )
+    state = configure_worker(directory, job)
     tier = "strong"
     os.chdir(repo)
     result = {}
@@ -865,6 +1316,7 @@ def worker(job_dir):
     fatal = []
     stops = []
     deferred_until = None
+    resume_provider = False
     audit = None
     started = time.time()
 
@@ -872,7 +1324,7 @@ def worker(job_dir):
         write_json(directory / name, value, owner)
 
     try:
-        from backend.shared import cli
+        from backend.shared import cli, twt_receipts
         import pipeline
         from openai import APIConnectionError
         from backend.shared import queue_audit, runs, s5tools
@@ -883,12 +1335,23 @@ def worker(job_dir):
                 s5tools.load_integration_commands(job.get("integration_commands", [])),
             )
         )
+        s5tools.SETUP_COMMANDS.set(
+            s5tools.load_integration_commands(job.get("setup_commands", []))
+        )
+        s5tools.SUBMIT_CONFIG.set(job.get("submit_config", {}))
         audit = queue_audit.QueueAudit(
             directory,
             job["attempt_id"],
             os.environ.get("TWT_AUDIT_CONTAINER", "remote-twt-1"),
         )
         queue_audit.current.set(audit)
+        if models := job.get("stalled_models"):
+            twt_receipts.routing_decision.set(
+                {
+                    "issue": job["issue"]["repo"] + "#" + str(job["issue"]["number"]),
+                    "stalled_models": models,
+                }
+            )
         install_budget_guard(cap, directory, fatal, stops, audit)
         print(
             f"tier={tier} reason={job.get('tier_reason', 'default')}",
@@ -901,7 +1364,7 @@ def worker(job_dir):
             def timed(original=original, stage=stage):
                 @functools.wraps(original)
                 def call(instance, *args, **kwargs):
-                    nonlocal deferred_until
+                    nonlocal deferred_until, resume_provider
                     mark = time.time()
                     entry = {"stage": stage, "started_at": mark}
                     try:
@@ -912,8 +1375,14 @@ def worker(job_dir):
                         return output
                     except BaseException as error:
                         entry["error"] = f"{type(error).__name__}: {error}"
-                        if stage == "code":
-                            deferred_until = provider_defer_until(error)
+                        if provider_error := twt_receipts.gateway_error(error):
+                            resume_provider = (
+                                provider_error.get("healthy_candidate") is True
+                            )
+                            if not resume_provider:
+                                deferred_until = review_retry_at(
+                                    provider_error.get("retry_at")
+                                )
                         if isinstance(error, APIConnectionError):
                             fatal.append(f"TwT gateway unreachable: {error}")
                         raise
@@ -931,7 +1400,20 @@ def worker(job_dir):
 
         @functools.wraps(original_run)
         def capture_result(instance):
+            instance.stall_reason = job.get("stall_reason")
+            instance.review_feedback = job.get("review_feedback")
+            instance.ci_feedback = job.get("ci_feedback")
+            instance.default_branch_ci = job.get("default_branch_ci")
+            instance.saved_pr_ci = job.get("saved_pr_ci")
+            instance.resume_review = job.get("resume_review", False)
+            instance.reviewed_head = job.get("reviewed_head")
+            instance.prior_coder_models = prior_coder_models(directory)
             value = original_run(instance)
+            if "stop" in stops and not fatal:
+                resume_review = saved_review_pending(
+                    directory, {"result": value, "attempt_id": job["attempt_id"]}, job
+                )
+                value.update(status="INTERRUPTED", resume_review=resume_review)
             result.update(value)
             save("pipeline-result.json", value)
             return value
@@ -977,11 +1459,25 @@ def worker(job_dir):
     if not fatal and not stops:
         if audit is not None and audit.hold_reason:
             result.update(status="HELD_ISSUE", hold_reason=audit.hold_reason)
+        elif result.get("status") == "REVIEW_UNAVAILABLE":
+            deadline = next(
+                event.get("retry_at")
+                for event in reversed(result["events"])
+                if event["stage"] == "review"
+            )
+            result.update(
+                status="DEFERRED_PROVIDER",
+                retry_at=review_retry_at(deadline),
+                resume_review=True,
+            )
         elif deferred_until is not None:
             result.update(status="DEFERRED_PROVIDER", retry_at=deferred_until)
+        elif resume_provider:
+            result.update(status="RESUME_PROVIDER")
     code = 2 if fatal else code
     summary = {
         "attempt_id": job["attempt_id"],
+        "coding_trace_ids": sorted(audit.trace_ids) if audit else [],
         "issue": job["issue"]["number"],
         "repo": job["issue"]["repo"],
         "exit_code": code,
@@ -995,6 +1491,8 @@ def worker(job_dir):
         "halt_reasons": fatal,
         "elapsed_s": round(time.time() - started, 3),
     }
+    if job.get("pipeline_revision") and factory_clarification(directory, summary):
+        summary["factory_clarification_revision"] = job["pipeline_revision"]
     save("summary.json", summary)
     sync_to_canonical_ledger(directory, summary)
     print(json.dumps(summary, default=str), flush=True)
@@ -1075,6 +1573,474 @@ def worker_command(config, mode, directory):
     ]
 
 
+def repo_environment(config, repo):
+    return config.get("environment", {}) | config.get("repo_environment", {}).get(
+        repo, {}
+    )
+
+
+def canary_worker(request_path):
+    from backend.shared import queue_audit, s5tools
+
+    request = read_json(request_path)
+    repo, checkout = request["repo"], request["checkout"]
+    os.environ.update(request.get("environment", {}))
+    commands = s5tools.load_integration_commands(request["integration_commands"])
+    s5tools.INTEGRATION_COMMANDS.set((repo, commands))
+    s5tools.SETUP_COMMANDS.set(
+        s5tools.load_integration_commands(request["setup_commands"])
+    )
+    checks = {}
+    sha = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="verify-canary-") as directory:
+            worktree = str(Path(directory) / "checkout")
+            clone = str(Path(directory) / "origin")
+            origin = checked_command(
+                ["git", "-C", checkout, "remote", "get-url", "origin"],
+                "resolve canary origin",
+            ).strip()
+            checked_command(
+                [
+                    "git",
+                    "-C",
+                    checkout,
+                    "clone",
+                    "--quiet",
+                    "--depth=1",
+                    "--no-checkout",
+                    "--",
+                    origin,
+                    clone,
+                ],
+                "clone default branch for canary",
+            )
+            checked_command(
+                ["git", "-C", clone, "worktree", "add", "--detach", worktree, "HEAD"],
+                "create fresh default-branch worktree",
+            )
+            sha = checked_command(
+                ["git", "-C", worktree, "rev-parse", "HEAD"], "read canary HEAD"
+            ).strip()
+            for _, argv in s5tools.worktree_setup_commands(repo):
+                command = shlex.join(argv)
+                checks[command] = s5tools.run_verification(worktree, argv, repo)
+            for argv in dict.fromkeys(commands):
+                command = shlex.join(argv)
+                if command not in checks:
+                    checks[command] = s5tools.run_repo_command(worktree, command, repo)
+    except (OSError, SafetyStop) as error:
+        checks["default-branch worktree"] = str(error)
+    findings = {
+        cmd: queue_audit.QueueAudit.redact(result)[-1200:]
+        for cmd, result in checks.items()
+        if result.partition("\n")[0] != "exit=0"
+    }
+    print(json.dumps({"head": sha, "checked": list(checks), "broken": findings}))
+    return 0
+
+
+def run_verify_canaries(config, root, status, status_path, revision, source):
+    repos = config.get("repo_integration_commands", {})
+    if not repos:
+        return
+    status["verify_canary"] = {"revision": revision, "running": True, "repos": {}}
+    write_json(status_path, status)
+    with tempfile.TemporaryDirectory(prefix="verify-canaries-", dir=root) as directory:
+        path = Path(directory)
+        runtime = Path(config["runtime_state_dir"]) / path.name
+
+        def check_repo(repo):
+            try:
+                request = {
+                    "repo": repo,
+                    "checkout": config["repo_paths"][repo],
+                    "integration_commands": repos[repo],
+                    "setup_commands": config.get("repo_setup_commands", {}).get(
+                        repo, []
+                    ),
+                    "environment": repo_environment(config, repo),
+                }
+                request_name = repo.replace("/", "_") + ".json"
+                write_json(path / request_name, request)
+                result = subprocess.run(
+                    worker_command(config, "--canary", runtime / request_name),
+                    input=source,
+                    text=True,
+                    capture_output=True,
+                    check=True,
+                    timeout=90
+                    + 300 * (len(repos[repo]) + len(request["setup_commands"])),
+                )
+                return json.loads(result.stdout)
+            except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
+                detail = str(error)
+                if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+                    detail += "\n" + error.stderr[-1200:]
+                return {
+                    "head": None,
+                    "checked": [],
+                    "broken": {"canary worker": detail},
+                }
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futures = {pool.submit(check_repo, repo): repo for repo in repos}
+            for future in as_completed(futures):
+                repo = futures[future]
+                result = future.result()
+                status["verify_canary"]["repos"][repo] = result
+                if result["broken"]:
+                    for command, evidence in result["broken"].items():
+                        print(
+                            f"VERIFY CANARY BROKEN {repo} {command}: {evidence}",
+                            flush=True,
+                        )
+                else:
+                    print(
+                        f"VERIFY CANARY PASS {repo} {result['head']}: {len(result['checked'])} commands",
+                        flush=True,
+                    )
+                write_json(status_path, status)
+    status["verify_canary"]["running"] = False
+    write_json(status_path, status)
+
+
+def factory_worktree_failure(reason):
+    return reason.startswith(
+        (
+            "RuntimeError: python3 -m venv --system-site-packages .venv: ",
+            'RuntimeError: {"status": "error", "message": "Failed to push ',
+        )
+    )
+
+
+def factory_verify_block(status, key, revision):
+    repo = key.rsplit("#", 1)[0]
+    checks = (
+        status.get("verify_canary", {}).get("repos", {}).get(repo, {}).get("broken", {})
+    )
+    blocked = status.setdefault("factory_verify_blocked", {})
+    if checks:
+        entry = {"revision": revision, "commands": list(checks)}
+        if blocked.get(key) != entry:
+            blocked[key] = entry
+            print(
+                f"FACTORY BLOCKED {key}: failing default-branch checks: {', '.join(checks)}",
+                flush=True,
+            )
+        return True
+    if previous := blocked.get(key):
+        if previous["revision"] == revision:
+            return True
+        blocked.pop(key)
+        if key not in status.setdefault("resume", []):
+            status["resume"].append(key)
+        print(
+            f"RESUME {key}: default-branch verify canary passed on the new revision",
+            flush=True,
+        )
+    return False
+
+
+def unprepared_review_verify(review):
+    verify = (review or {}).get("verify") or {}
+    return bool(verify.get("exit_code")) and not verify.get("setup_completed")
+
+
+def verify_review_head(checkout, head, key, body, saved_pr_ci=None):
+    from backend.shared import done_review, queue_audit, s5tools
+
+    commands = {
+        match.strip()
+        for match in re.findall(
+            r"^[ \t]*Verify:[ \t]*(.*)$", body, re.IGNORECASE | re.MULTILINE
+        )
+    }
+    if not commands:
+        return None
+    if len(commands) != 1 or not all(commands):
+        raise done_review.ReviewUnavailable(
+            "issue has empty or conflicting Verify criteria"
+        )
+    criterion = commands.pop()
+    quoted = criterion.startswith("`") and criterion.endswith("`")
+    command = criterion[1:-1].strip() if quoted else criterion
+    repo = key.rsplit("#", 1)[0]
+    try:
+        argv = s5tools.parse_check_command(command, repo)
+    except ValueError:
+        evidence = saved_pr_ci or {}
+        exact = (
+            evidence.get("head") == head
+            and not evidence.get("fetch_error")
+            and isinstance(evidence.get("required_contexts"), list)
+            and isinstance(evidence.get("check_results"), list)
+            and all(
+                (row.get("latest_observed") or {}).get("commit") == head
+                for row in evidence["required_contexts"]
+            )
+        )
+        return {
+            "head": head,
+            "criterion": criterion,
+            "required_checks_passed": required_checks_passed(evidence)
+            if exact
+            else None,
+            "has_required_checks": bool(exact and evidence["required_contexts"]),
+        }
+    try:
+        with tempfile.TemporaryDirectory(prefix="current-head-review-") as directory:
+            worktree = str(Path(directory) / "checkout")
+            checked_command(
+                [
+                    "git",
+                    "clone",
+                    "--quiet",
+                    "--shared",
+                    "--no-checkout",
+                    "--",
+                    checkout,
+                    worktree,
+                ],
+                "create isolated review checkout",
+            )
+            git = ["git", "-C", worktree]
+            checked_command(
+                [*git, "switch", "--quiet", "--detach", head], "check out exact PR head"
+            )
+            if (
+                checked_command(
+                    [*git, "rev-parse", "HEAD"], "verify review checkout SHA"
+                ).strip()
+                != head
+            ):
+                raise SafetyStop(
+                    "review checkout HEAD does not match requested PR head"
+                )
+            setup_results = {}
+            for _, setup_argv in s5tools.worktree_setup_commands(repo):
+                setup_result = s5tools.run_verification(worktree, setup_argv, repo)
+                if setup_result.partition("\n")[0] != "exit=0":
+                    raise done_review.ReviewUnavailable(
+                        f"review setup failed: {shlex.join(setup_argv)}: {ci_fetch_error(setup_result)}"
+                    )
+                setup_results[setup_argv] = setup_result
+            result = setup_results.get(tuple(argv))
+            if result is None:
+                result = s5tools.run_repo_command(worktree, command, repo)
+    except (OSError, ValueError, SafetyStop, subprocess.SubprocessError) as error:
+        raise done_review.ReviewUnavailable(
+            f"issue Verify could not run: {ci_fetch_error(error)}"
+        ) from error
+    first, _, output = result.partition("\n")
+    if not re.fullmatch(r"exit=\d+", first):
+        raise done_review.ReviewUnavailable(
+            f"issue Verify could not run: {ci_fetch_error(first)}"
+        )
+    exit_code = int(first.removeprefix("exit="))
+    if (
+        argv[0] == "pytest" or argv[:3] == ["python3", "-m", "pytest"]
+    ) and exit_code in (2, 3, 4, 5):
+        raise done_review.ReviewUnavailable(
+            f"issue Verify did not complete (pytest exit={exit_code}): {ci_fetch_error(output)}"
+        )
+    return {
+        "head": head,
+        "command": command,
+        "exit_code": exit_code,
+        "setup_completed": True,
+        "output_tail": queue_audit.QueueAudit.redact(ANSI_ESCAPE.sub("", output)),
+    }
+
+
+def review_worker(directory):
+    request = read_json(directory / "review-request.json")
+    state = configure_worker(directory, request)
+    from backend.shared import done_review, queue_audit, s5tools, twt_receipts
+
+    s5tools.INTEGRATION_COMMANDS.set(
+        (
+            request["key"].rsplit("#", 1)[0],
+            s5tools.load_integration_commands(request["integration_commands"]),
+        )
+    )
+    s5tools.SETUP_COMMANDS.set(
+        s5tools.load_integration_commands(request["setup_commands"])
+    )
+
+    audit = queue_audit.QueueAudit(
+        directory,
+        request["attempt_id"],
+        os.environ.get("TWT_AUDIT_CONTAINER", "remote-twt-1"),
+    )
+    dispatch_stops = []
+    install_budget_guard(
+        request["cap_usd"], directory, [], stops=dispatch_stops, audit=audit
+    )
+    git = ["git", "-C", request["checkout"]]
+    head, base = request["head"], request["base"]
+    checked_command(
+        [*git, "fetch", "--no-tags", "origin", head, base], "fetch PR review revisions"
+    )
+    merge_base = checked_command(
+        [*git, "merge-base", base, head], "find PR merge base"
+    ).strip()
+    patch = done_review.diff(request["checkout"], merge_base, head)
+    scope_findings = [
+        {
+            "item": "Remove this path: no successful coder mutation authorized it.",
+            "file": path,
+            "line": 1,
+        }
+        for path in sorted(
+            audit.unaudited_commit_paths(
+                request["checkout"], merge_base, head, audit.coder_paths(directory)
+            )
+        )
+    ]
+    unavailable = None
+    stopped = False
+    verify = None
+    with twt_receipts.run(request["attempt_id"]):
+        try:
+            verify = verify_review_head(
+                request["checkout"],
+                head,
+                request["key"],
+                request["issue_body"],
+                request.get("saved_pr_ci"),
+            )
+            if verify is not None:
+                audit.emit("current_head_verify", **verify)
+            verdict = done_review.review(
+                request["key"],
+                request["body"],
+                request["comments"],
+                patch,
+                prior_coder_models(directory),
+                audit,
+                saved_pr_ci=request.get("saved_pr_ci"),
+                verify=verify,
+                verify_checkout=request["checkout"],
+            )
+        except done_review.ReviewUnavailable as error:
+            unavailable = error
+        except BudgetStop:
+            if not dispatch_stops or dispatch_stops[-1] != "stop":
+                raise
+            stopped = True
+    if not coverage(state)["reconciled"]:
+        raise SafetyStop("PR review receipts did not reconcile")
+    if stopped:
+        write_json(
+            directory / "review-result.json",
+            {
+                "stopped": True,
+                "line": f"REVIEW {request['key']}: stopped before dispatch; pending on restart",
+            },
+        )
+        return 0
+    if unavailable is not None:
+        write_json(
+            directory / "review-result.json",
+            {
+                "retry_at": review_retry_at(unavailable.retry_at),
+                "line": f"REVIEW {request['key']}: infrastructure failure: {unavailable}",
+            },
+        )
+        return 0
+    for finding in scope_findings + done_review.mock_findings(patch):
+        if not any(
+            (item["file"], item["line"]) == (finding["file"], finding["line"])
+            for item in verdict["unmet"]
+        ):
+            verdict["unmet"].append(finding)
+    if verify and verify.get("exit_code", 0) != 0:
+        path = re.search(r"^\+\+\+ b/(.+)$", patch, re.MULTILINE)
+        verdict["unmet"].append(
+            {
+                "item": f"Verify command failed on {head}: {verify['command']} (exit={verify['exit_code']}).",
+                "file": path[1] if path else ".",
+                "line": 1,
+            }
+        )
+    audit.emit("merge_review", head=head, base=base, verdict=verdict)
+    write_json(
+        directory / "review-result.json",
+        {
+            "head": head,
+            "base": base,
+            "verdict": verdict,
+            "verify": verify,
+            "post_merge_ci": request.get("post_merge_ci")
+            if verdict["post_merge_default_branch_ci"] and not verdict["unmet"]
+            else None,
+            "line": done_review.log_line(request["key"], verdict),
+        },
+    )
+    return 0
+
+
+def review_pr(config, key, entry, view):
+    repo, number = key.rsplit("#", 1)
+    name = repo.replace("/", "_") + "-" + number
+    directory = Path(config["state_dir"]) / name
+    issue = issue_view(config, key, "title,body,comments")
+    branch_ci = default_branch_ci(config.get("gh_command", ["gh"]), repo, history=False)
+    head_evidence = saved_pr_ci(
+        config, repo, entry["pr"], branch_ci, view=view, include_all=True
+    )
+    write_json(
+        directory / "review-request.json",
+        {
+            "attempt_id": "review-" + uuid.uuid4().hex,
+            "key": key,
+            "checkout": config["repo_paths"][repo],
+            "cap_usd": checked_cap(config["cap_usd"]),
+            "environment": repo_environment(config, repo),
+            "head": view["headRefOid"],
+            "base": view["baseRefOid"],
+            "body": issue["title"] + "\n\n" + (issue.get("body") or ""),
+            "issue_body": issue.get("body") or "",
+            "comments": issue_comments(config, key, issue),
+            "saved_pr_ci": head_evidence,
+            "integration_commands": config.get("repo_integration_commands", {}).get(
+                repo, []
+            ),
+            "setup_commands": config.get("repo_setup_commands", {}).get(repo, []),
+            "post_merge_ci": {
+                "branch": branch_ci.get("branch"),
+                "required_contexts": branch_ci.get("required_contexts"),
+            }
+            if head_evidence.get("required_contexts")
+            and required_checks_passed(head_evidence)
+            else None,
+        },
+    )
+    output = directory / "review-result.json"
+    output.unlink(missing_ok=True)
+    with (directory / "review.log").open("a") as log:
+        process = subprocess.run(
+            worker_command(
+                config, "--review", Path(config["runtime_state_dir"]) / name
+            ),
+            input=Path(__file__).read_text(),
+            text=True,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+    if process.returncode:
+        reconcile_job(
+            config,
+            Path(__file__).read_text(),
+            directory,
+            Path(config["runtime_state_dir"]) / name,
+        )
+        raise SafetyStop(f"PR review failed for {key}; see {directory / 'review.log'}")
+    return read_json(output)
+
+
 def reconcile_job(config, source, directory, runtime_directory):
     recovery = directory / "recovery.json"
     recovery.unlink(missing_ok=True)
@@ -1088,7 +2054,7 @@ def reconcile_job(config, source, directory, runtime_directory):
         )
         process.communicate(source)
     if process.returncode != 0 or read_json(recovery).get("reconciled") is not True:
-        raise SafetyStop("startup receipt reconciliation failed")
+        raise ReceiptSafetyStop("startup receipt reconciliation failed")
     summary_path = directory / "summary.json"
     if summary_path.exists():
         summary = read_json(summary_path)
@@ -1100,40 +2066,253 @@ def reconcile_job(config, source, directory, runtime_directory):
     return read_json(recovery)
 
 
+def issue_view(config, key, fields="state"):
+    repo, number = key.rsplit("#", 1)
+    return json.loads(
+        checked_command(
+            config.get("gh_command", ["gh"])
+            + ["issue", "view", number, "--repo", repo, "--json", fields],
+            f"inspect {key}",
+        )
+    )
+
+
+def issue_comments(config, key, issue):
+    if not issue.get("comments"):
+        return []
+    repo, number = key.rsplit("#", 1)
+    return [comment["body"] for comment in issue_comment_rows(config, repo, number)]
+
+
+def issue_comment_rows(config, repo, number):
+    pages = json.loads(
+        checked_command(
+            config.get("gh_command", ["gh"])
+            + [
+                "api",
+                "--paginate",
+                "--slurp",
+                f"repos/{repo}/issues/{number}/comments",
+            ],
+            f"fetch comments for {repo}#{number}",
+        )
+    )
+    return [comment for page in pages for comment in page]
+
+
+FINDINGS_HEADING = re.compile(
+    r"^(?:#{1,6}[ \t]+)?(?:#\d+[ \t]+)?"
+    r"(?:(?:operator(?:[ \t]+review)?|review)[ \t]+findings?|remaining[ \t]+findings?)\b",
+    re.IGNORECASE,
+)
+
+
+def comment_review(config, key, view):
+    repo, issue = key.rsplit("#", 1)
+    pr = view["url"].rsplit("/", 1)[-1]
+    comments = issue_comment_rows(config, repo, issue) + issue_comment_rows(
+        config, repo, pr
+    )
+    findings = [
+        row
+        for row in comments
+        if row["author_association"] in ("OWNER", "MEMBER", "COLLABORATOR")
+        and FINDINGS_HEADING.match(row["body"].lstrip())
+    ]
+    if not findings:
+        return None
+    head = view["headRefOid"]
+    committed_at = datetime.datetime.fromisoformat(
+        checked_command(
+            config.get("gh_command", ["gh"])
+            + ["api", f"repos/{repo}/commits/{head}", "--jq", ".commit.committer.date"],
+            f"fetch PR head commit time for {key}",
+        ).strip()
+    )
+    unmet = [
+        {"item": row["body"], "comment": row["html_url"]}
+        for row in sorted(findings, key=lambda row: row["id"])
+        if datetime.datetime.fromisoformat(row["updated_at"]) > committed_at
+    ]
+    if not unmet:
+        return None
+    from backend.shared.done_review import log_line
+
+    verdict = {"unmet": unmet}
+    return {
+        "head": head,
+        "base": view["baseRefOid"],
+        "verdict": verdict,
+        "line": log_line(key, verdict),
+    }
+
+
+def drop_closed_issue(config, root, status, key):
+    update_claim(status, key)
+    drop_issue_job(config, root, status, key)
+    if key not in status["completed"]:
+        status["completed"].append(key)
+    pending = status.setdefault("closed_cleanup_pending", {})
+    try:
+        cleanup_closed_issue(config, key)
+    except SafetyStop as error:
+        reason = ci_fetch_error(error)
+        if pending.get(key) != reason:
+            pending[key] = reason
+            print(f"CLEANUP BLOCKED {key}: {reason}", flush=True)
+    else:
+        pending.pop(key, None)
+        print(f"CLOSED {key}: skipped", flush=True)
+
+
+def drop_if_closed(config, root, status, key):
+    if issue_view(config, key)["state"] != "CLOSED":
+        return False
+    drop_closed_issue(config, root, status, key)
+    return True
+
+
+def cleanup_closed_issue(config, key):
+    repo, number = key.rsplit("#", 1)
+    branch = f"agent/issue-{number}"
+    gh = config.get("gh_command", ["gh"])
+    open_prs = json.loads(
+        checked_command(
+            gh
+            + [
+                "pr",
+                "list",
+                "--repo",
+                repo,
+                "--head",
+                branch,
+                "--state",
+                "open",
+                "--limit",
+                "1",
+                "--json",
+                "number",
+            ],
+            f"check for open PRs for {key}",
+        )
+    )
+    git = ["git", "-C", config["repo_paths"][repo]]
+    ref = f"refs/heads/{branch}"
+    listing = checked_command(
+        git + ["worktree", "list", "--porcelain", "-z"],
+        f"inspect worktrees for {key}",
+    ).split("\0\0")
+    for item in listing[1:]:
+        fields = item.split("\0")
+        if f"branch {ref}" in fields:
+            checked_command(
+                git
+                + [
+                    "worktree",
+                    "remove",
+                    "--force",
+                    fields[0].removeprefix("worktree "),
+                ],
+                f"remove closed issue worktree for {key}",
+            )
+    if (
+        checked_command(
+            git + ["for-each-ref", "--format=%(refname)", ref],
+            f"inspect branch for {key}",
+        ).strip()
+        == ref
+    ):
+        checked_command(
+            git + ["branch", "-D", "--", branch], f"delete branch for {key}"
+        )
+    if (
+        not open_prs
+        and checked_command(
+            git + ["ls-remote", "--heads", "origin", ref],
+            f"inspect remote branch for {key}",
+        ).strip()
+    ):
+        checked_command(
+            git + ["push", "origin", "--delete", branch],
+            f"delete remote branch for {key}",
+        )
+
+
+def drop_issue_job(config, root, status, key):
+    repo, number = key.rsplit("#", 1)
+    name = repo.replace("/", "_") + "-" + number
+    for state_dir in {root, Path(config["runtime_state_dir"])}:
+        (state_dir / name / "job.json").unlink(missing_ok=True)
+    for field in (
+        "skipped",
+        "deferred",
+        "stall_retries",
+        "factory_clarifications",
+        "factory_verify_blocked",
+    ):
+        status.get(field, {}).pop(key, None)
+    if key in status.get("resume", []):
+        status["resume"].remove(key)
+    if status.get("retry") == key:
+        status.pop("retry")
+
+
+def awaits_human(result):
+    return bool(result.get("needs_clarification") or result.get("infeasible"))
+
+
+def finish_clarification(status, key, summary):
+    result = summary["result"]
+    status.get("stall_retries", {}).pop(key, None)
+    if entry := status.get("ledger_open_prs", {}).get(key):
+        entry["needs_clarification"] = True
+    status["completed"].remove(key)
+    if revision := summary.get("factory_clarification_revision"):
+        status.setdefault("factory_clarifications", {})[key] = revision
+    if infeasible := result.get("infeasible"):
+        print(f"INFEASIBLE {key}: {infeasible['blocker']}", flush=True)
+    else:
+        print(f"CLARIFY {key}: {result['needs_clarification']['question']}", flush=True)
+
+
 def reconcile_completed(config, root, status):
     """Drop completed entries whose issue is open without a success.
 
     A failed (or missing) run must never complete an issue: the bulk-close
     wave and BLOCKED/LIMITED dispatches both left open issues in
-    ``completed``, hiding them from discovery ("IDLE" with ready work
+    ``completed``, hiding them from discovery ("IDLE" with work
     open). Exit-0 runs stay completed, and closed issues stay completed.
     Returns the dropped keys.
     """
-    gh = config.get("gh_command", ["gh"])
     dropped = []
     for key in list(status.get("completed", [])):
+        if key in active_claims(status):
+            continue
         try:
             repo, number = key.rsplit("#", 1)
             number = str(int(number))
         except ValueError:
             continue
-        try:
-            fresh = json.loads(
-                subprocess.check_output(
-                    gh + ["api", f"repos/{repo}/issues/{number}"],
-                    text=True,
-                    timeout=30,
-                )
-            )
-        except Exception:
-            continue
-        if fresh.get("state") != "open":
-            continue
         name = repo.replace("/", "_") + "-" + number
         try:
-            ok = read_json(root / name / "summary.json").get("exit_code") == 0
+            fresh = issue_view(config, key)
+        except (SafetyStop, ValueError) as error:
+            print(f"SKIP {key} refresh failed: {error}", flush=True)
+            continue
+        if fresh["state"] == "CLOSED":
+            if (root / name / "job.json").exists() or key in status.get(
+                "closed_cleanup_pending", {}
+            ):
+                drop_closed_issue(config, root, status, key)
+            continue
+        try:
+            summary = read_json(root / name / "summary.json")
         except (OSError, ValueError):
-            ok = False
+            summary = {}
+        ok = summary.get("exit_code") == 0
+        if ok and awaits_human(summary.get("result", {})):
+            finish_clarification(status, key, summary)
+            continue
         if not ok:
             status["completed"] = [i for i in status["completed"] if i != key]
             status.get("skipped", {}).pop(key, None)
@@ -1146,39 +2325,383 @@ def reconcile_completed(config, root, status):
     return dropped
 
 
-def retry_issue(config_path, key):
-    only_issue_keys([key])
+def factory_clarification(directory, summary):
+    result = summary.get("result") or {}
+    report = result.get("infeasible") or result.get("needs_clarification") or {}
+    reason = report.get("blocker") or report.get("question") or ""
+    if (
+        not reason
+        or summary.get("halt_queue") is not False
+        or not summary.get("reconciliation", {}).get("reconciled")
+    ):
+        return False
+    if result.get("needs_clarification") and re.search(
+        r"\b(?:may|can) I\s+(?:expand\b.*\bscope\b|"
+        r"(?:edit|modify|update|change)\b.*\b(?:in addition to|outside)\b)",
+        reason,
+        re.I | re.S,
+    ):
+        return True
+    log = directory / f"audit-{summary['attempt_id']}.jsonl"
+    if not log.is_file():
+        return False
+    with log.open() as handle:
+        for line in handle:
+            row = json.loads(line)
+            if row["type"] != "tool":
+                continue
+            output = str(row.get("result", ""))
+            command = (row.get("args") or {}).get("command")
+            if (
+                row.get("status") == "not_found"
+                and row.get("path")
+                and row["path"] in reason
+                and re.search(
+                    r"\b(absent|missing|generat\w*|does not exist)\b", reason, re.I
+                )
+            ):
+                return True
+            if (
+                row.get("status") == "rejected"
+                and re.search(
+                    r"\b(scope|explicitly named|target paths?|target files?)\b",
+                    reason,
+                    re.I,
+                )
+                and output.startswith(
+                    (
+                        "REJECTED: write outside brief scope:",
+                        "REJECTED: unit or mock test must be named explicitly",
+                        "REJECTED: protected or untracked path not named in issue:",
+                    )
+                )
+            ):
+                return True
+            if row.get("name") == "run_check" and (
+                row.get("status") == "rejected"
+                and re.search(
+                    r"\b(command|verify|verification|allowlist)\b", reason, re.I
+                )
+                or row.get("status") in {"check_failed", "error"}
+                and (
+                    "FileNotFoundError" in output
+                    or "No such file or directory" in output
+                    or "ModuleNotFoundError:" in output
+                    or "npx canceled due to missing packages" in output
+                )
+                and (
+                    (command and command in reason)
+                    or re.search(
+                        r"\b(file|absent|missing|generat\w*|command|check|dependenc\w*|setup|environment)\b",
+                        reason,
+                        re.I,
+                    )
+                )
+                or row.get("status") in {"blocked", "replayed"}
+                and re.search(
+                    r"\b(re-run\w*|refus\w*|cach\w*|repeat\w*)\b", reason, re.I
+                )
+            ):
+                return True
+    return False
+
+
+def factory_label_provenance(config, repo, number, summary):
+    if not (base := config.get("session_base_url")):
+        return False
+    lines = clarification_lines(summary["result"])
+    prefix = "\n".join([*lines, "", f"[Session]({base.rstrip('/')}/api/agents/runs/"])
+    marker = re.compile(re.escape(prefix) + r"[\w-]+\)")
+    comments = [
+        row
+        for row in issue_comment_rows(config, repo, number)
+        if marker.fullmatch(row["body"])
+    ]
+    if not comments:
+        return False
+    gh = config.get("gh_command", ["gh"])
+    try:
+        pages = json.loads(
+            checked_command(
+                gh
+                + [
+                    "api",
+                    "--paginate",
+                    "--slurp",
+                    f"repos/{repo}/issues/{number}/events",
+                ],
+                f"verify needs-info provenance for {repo}#{number}",
+            )
+        )
+    except SafetyStop as error:
+        print(f"{error}; checking the saved factory clarification comment", flush=True)
+        pages = []
+    events = [
+        event
+        for page in pages
+        for event in page
+        if event["event"] == "labeled"
+        and event.get("label", {}).get("name") == "needs-info"
+    ]
+    if not events:
+        actor = json.loads(
+            checked_command(gh + ["api", "user"], "identify factory account")
+        )
+        return any(row["user"]["id"] == actor["id"] for row in comments)
+    label = max(events, key=lambda event: (event["created_at"], event["id"]))
+    labeled_at = datetime.datetime.fromisoformat(label["created_at"])
+    return any(
+        row["user"]["id"] == label["actor"]["id"]
+        and datetime.timedelta()
+        <= labeled_at - datetime.datetime.fromisoformat(row["created_at"])
+        <= datetime.timedelta(seconds=120)
+        for row in comments
+    )
+
+
+def reconcile_factory_clarifications(config, root, status, status_path, only, revision):
+    saved = status.setdefault("factory_clarifications", {})
+    for directory in root.iterdir():
+        if (
+            not (directory / "job.json").is_file()
+            or not (directory / "summary.json").is_file()
+        ):
+            continue
+        try:
+            job = read_json(directory / "job.json")
+            issue = job["issue"]
+            repo, number = issue["repo"], issue["number"]
+            summary = read_json(directory / "summary.json")
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            print(
+                f"SKIP factory clarification recovery for {directory.name}: {error}",
+                flush=True,
+            )
+            continue
+        key = f"{repo}#{number}"
+        at = job.get("pipeline_revision")
+        if (
+            not at
+            or at == revision
+            or key in active_claims(status)
+            or (only is not None and key not in only)
+            or configured_hold(config, repo, number)
+        ):
+            continue
+        if summary.get("attempt_id") != job.get("attempt_id") or not (
+            saved.get(key) == at
+            or summary.get("factory_clarification_revision") == at
+            or factory_clarification(directory, summary)
+        ):
+            continue
+        saved[key] = at
+        with issue_safety(status, status_path, key, park=False):
+            fresh = issue_view(config, key, "state,labels")
+            labels = {label["name"] for label in fresh["labels"]}
+            if fresh["state"] != "OPEN" or not eligible_ledger_issue(
+                config, repo, number, labels - {"needs-info"}
+            ):
+                continue
+            if "needs-info" in labels:
+                if not factory_label_provenance(config, repo, number, summary):
+                    print(f"KEEP {key}: needs-info provenance not verified", flush=True)
+                    continue
+                gh = config.get("gh_command", ["gh"])
+                checked_command(
+                    gh
+                    + [
+                        "issue",
+                        "edit",
+                        str(number),
+                        "--repo",
+                        repo,
+                        "--remove-label",
+                        "needs-info",
+                    ],
+                    f"clear factory needs-info for {key}",
+                )
+            saved.pop(key, None)
+            status.get("skipped", {}).pop(key, None)
+            status.get("stall_retries", {}).pop(key, None)
+            if key not in status.setdefault("resume", []):
+                status["resume"].append(key)
+            write_json(status_path, status)
+            print(f"RESUME {key}: factory clarification from {at[:8]}", flush=True)
+
+
+def clarified_park(config, root, key, park):
+    if not park or (isinstance(park, dict) and park.get("stop_class") != "blocked"):
+        return False
     repo, number = key.rsplit("#", 1)
-    issue = {"repo": repo, "number": int(number)}
+    directory = root / (repo.replace("/", "_") + "-" + number)
+    job_path, summary_path = directory / "job.json", directory / "summary.json"
+    if not job_path.is_file() or not summary_path.is_file():
+        return False
+    job, summary = read_json(job_path), read_json(summary_path)
+    saved = job["issue"]
+    if (
+        (saved["repo"], saved["number"]) != (repo, int(number))
+        or summary.get("attempt_id") != job.get("attempt_id")
+        or summary.get("halt_queue") is not False
+        or summary.get("reconciliation", {}).get("reconciled") is not True
+        or type(summary.get("exit_code")) is not int
+        or summary["exit_code"] == 0
+        or (summary.get("result") or {}).get("status")
+        not in {"BLOCKED", "BLOCKED_DETERMINISTIC", "HELD_ISSUE"}
+        or is_spend_cap(summary["result"])
+    ):
+        return False
+    fresh = issue_view(config, key, "state,labels,title,body,comments")
+    labels = {label["name"] for label in fresh["labels"]}
+    if fresh["state"] != "OPEN" or not eligible_ledger_issue(
+        config, repo, int(number), labels
+    ):
+        return False
+    if any(fresh.get(field) != saved.get(field) for field in ("title", "body")):
+        return True
+    if not fresh.get("comments"):
+        return False
+    seen = set(saved.get("comments") or [])
+    return any(
+        row["author_association"] in {"OWNER", "MEMBER", "COLLABORATOR"}
+        and row["body"] not in seen
+        and re.match(r"^\s*(?:#{1,6}\s+)?clarification\b", row["body"], re.I)
+        for row in issue_comment_rows(config, repo, number)
+    )
+
+
+def invalid_saved_coder_completion(root, key, park):
+    directory = root / key.replace("/", "_").replace("#", "-")
+    path = directory / "summary.json"
+    if not path.is_file():
+        return False
+    summary = read_json(path)
+    result = summary.get("result") or {}
+    stages = summary.get("stages") or []
+    reply = result.get("detail") or ""
+    issue_number = re.escape(key.rsplit("#", 1)[1])
+    return (
+        summary.get("halt_queue") is False
+        and summary.get("reconciliation", {}).get("reconciled") is True
+        and result.get("status") == "BLOCKED"
+        and reply == park["reason"]
+        and bool(stages)
+        and stages[-1]["stage"] == "code"
+        and stages[-1].get("outcome") is True
+        and not re.search(rf"(?:^|\n)\s*BLOCKED\s+#{issue_number}\s*$", reply)
+    )
+
+
+def reconcile_parked(config, root, status, status_path, discovered, only, revision):
+    parked = dict.fromkeys(
+        [
+            *status.get("skipped", {}),
+            *status.get("resume", []),
+            *status.get("deferred", {}),
+            *status.get("factory_verify_blocked", {}),
+            *status.get("closed_cleanup_pending", {}),
+            status.get("retry"),
+        ]
+    )
+    for key in parked:
+        if not key or (only is not None and key not in only):
+            continue
+        if key in active_claims(status):
+            continue
+        if key in discovered:
+            repo = key.rsplit("#", 1)[0]
+            park = status.get("skipped", {}).get(key)
+            updated_revision = (
+                isinstance(park, dict)
+                and park.get("revision")
+                and park["revision"] != revision
+                and (
+                    park.get("stop_class") in {"factory_failure", "model_failure"}
+                    or factory_worktree_failure(park["reason"])
+                    or (
+                        park.get("stop_class") == "blocked"
+                        and invalid_saved_coder_completion(root, key, park)
+                    )
+                    or any(
+                        f"agent submit-pr: Missing required configuration: {name}."
+                        in park["reason"]
+                        for name in config.get("repo_submit_config", {}).get(repo, {})
+                    )
+                )
+            )
+            with issue_safety(status, status_path, key, park=False):
+                if not updated_revision:
+                    try:
+                        if not clarified_park(config, root, key, park):
+                            continue
+                    except (OSError, ValueError, KeyError, TypeError) as error:
+                        raise SafetyStop(
+                            f"cannot verify clarification for {key}: {error}"
+                        ) from error
+                status["skipped"].pop(key)
+                if updated_revision:
+                    status.get("stall_retries", {}).pop(key, None)
+                if key not in status.setdefault("resume", []):
+                    status["resume"].append(key)
+                write_json(status_path, status)
+                print(
+                    f"RESUME {key}: "
+                    + (
+                        f"factory/model blocker parked at {park['revision'][:8]}"
+                        if updated_revision
+                        else "issue clarification changed the saved input"
+                    ),
+                    flush=True,
+                )
+            continue
+        try:
+            fresh = issue_view(config, key)
+        except (SafetyStop, ValueError) as error:
+            print(f"SKIP {key} refresh failed: {error}", flush=True)
+            continue
+        if fresh["state"] == "CLOSED":
+            drop_closed_issue(config, root, status, key)
+            write_json(status_path, status)
+
+
+def retry_issues(config_path, keys):
+    for key in keys:
+        only_issue_keys([key])
     config = read_json(config_path)
     cap = checked_cap(config["cap_usd"])
-    if not any(
-        (i["repo"], i["number"]) == (repo, issue["number"])
-        for i in discover_ready(config)
-    ):
-        raise SafetyStop(f"retry requires an eligible open ready issue: {key}")
     root = Path(config["state_dir"]).resolve()
-    name = repo.replace("/", "_") + "-" + str(issue["number"])
-    directory = root / name
     with (root / "queue.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         status_path = root / "status.json"
         status = read_json(status_path)
-        if status.get("current") or status.get("retry"):
+        if active_claims(status) or status.get("retry"):
             raise SafetyStop("resolve the current or pending retry before retrying")
-        job = read_json(directory / "job.json")
-        saved = job["issue"]
-        if (saved["repo"], saved["number"]) != (repo, issue["number"]):
-            raise SafetyStop("retry issue differs from saved job")
-        summary = read_json(directory / "summary.json")
-        require_retryable(config, summary, job)
         runtime = Path(config["runtime_state_dir"])
         if not runtime.is_absolute():
             raise ValueError("runtime_state_dir must be absolute")
-        recovery = reconcile_job(
-            config, Path(__file__).read_text(), directory, runtime / name
-        )
-        queue_retry(status_path, status, key, recovery, cap)
+        source = Path(__file__).read_text()
+        for key in dict.fromkeys(keys):
+            repo, number = key.rsplit("#", 1)
+            fresh = issue_view(config, key, "state,labels")
+            if fresh["state"] == "CLOSED":
+                drop_closed_issue(config, root, status, key)
+                write_json(status_path, status)
+                continue
+            labels = {label["name"] for label in fresh["labels"]}
+            if fresh["state"] != "OPEN" or not eligible_ledger_issue(
+                config, repo, int(number), labels
+            ):
+                raise SafetyStop(f"retry requires an eligible open ledger issue: {key}")
+            name = repo.replace("/", "_") + "-" + number
+            directory = root / name
+            job = read_json(directory / "job.json")
+            saved = job["issue"]
+            if (saved["repo"], saved["number"]) != (repo, int(number)):
+                raise SafetyStop("retry issue differs from saved job")
+            summary = read_json(directory / "summary.json")
+            require_retryable(config, summary, job)
+            recovery = reconcile_job(config, source, directory, runtime / name)
+            queue_retry(status_path, status, key, recovery, cap, resume=len(keys) > 1)
     return 0
 
 
@@ -1191,6 +2714,468 @@ def checked_command(argv, operation):
         detail = (result.stderr or result.stdout).strip()
         raise SafetyStop(f"{operation} exited {result.returncode}: {detail}")
     return result.stdout
+
+
+def needs_info_label_exists(gh, repo):
+    operation = f"fetch needs-info label for {repo}"
+    try:
+        result = subprocess.run(
+            gh + ["api", "--include", f"repos/{repo}/labels/needs-info"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ClarificationLabelError(f"{operation}: {error}") from error
+    headers, _, body = result.stdout.partition("\n\n")
+    status = re.match(r"HTTP/\S+ (\d{3})(?:\s|$)", headers)
+    if status and status[1] == "404":
+        return False
+    if result.returncode or not status or status[1] != "200":
+        detail = result.stderr.strip() or headers.partition("\n")[0] or "empty output"
+        raise ClarificationLabelError(f"{operation}: {detail}")
+    try:
+        label = json.loads(body)
+    except ValueError as error:
+        raise ClarificationLabelError(
+            f"{operation}: invalid label JSON: {error}"
+        ) from error
+    if not isinstance(label, dict) or label.get("name") != "needs-info":
+        raise ClarificationLabelError(f"{operation}: unexpected label response")
+    return True
+
+
+CHECK_CONTEXT_FIELDS = """
+... on CheckRun {
+name status conclusion detailsUrl startedAt
+checkSuite {
+app { databaseId }
+branch { name }
+createdAt
+workflowRun { workflow { name } }
+}
+}
+... on StatusContext { context state targetUrl createdAt }
+"""
+
+DEFAULT_BRANCH_CHECKS = (
+    """
+query($owner:String!, $repo:String!) {
+  repository(owner:$owner, name:$repo) {
+    defaultBranchRef {
+      name
+      target {
+        ... on Commit {
+          history(first:30) {
+            nodes {
+              oid
+              statusCheckRollup {
+                contexts(first:50) {
+                  pageInfo { hasNextPage }
+                  nodes {
+                    %s
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+    % CHECK_CONTEXT_FIELDS
+)
+
+PR_HEAD_CHECKS = (
+    """
+query($owner:String!, $repo:String!, $head:GitObjectID!, $cursor:String) {
+  repository(owner:$owner, name:$repo) {
+    object(oid:$head) {
+      ... on Commit {
+        oid
+        statusCheckRollup {
+          contexts(first:50, after:$cursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes { %s }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+    % CHECK_CONTEXT_FIELDS
+)
+
+
+def collect_check_observations(observations, head, checks, branch=None):
+    for check in checks:
+        if "context" in check:
+            observations[(check["context"], None)].append(
+                {
+                    "status": check["state"],
+                    "url": check["targetUrl"],
+                    "observed_at": check["createdAt"],
+                    "commit": head,
+                }
+            )
+            continue
+        suite = check["checkSuite"]
+        if branch is not None and (suite.get("branch") or {}).get("name") != branch:
+            continue
+        workflow = ((suite.get("workflowRun") or {}).get("workflow") or {}).get("name")
+        app = (suite.get("app") or {}).get("databaseId")
+        names = [check["name"]]
+        if workflow:
+            names.append(f"{workflow} / {check['name']}")
+        observation = {
+            "status": check["status"],
+            "conclusion": check["conclusion"],
+            "url": check["detailsUrl"],
+            "observed_at": check["startedAt"] or suite["createdAt"],
+            "commit": head,
+        }
+        for context in names:
+            observations[(context, app)].append(observation)
+            if app is not None:
+                observations[(context, None)].append(observation)
+
+
+def ci_fetch_error(error):
+    from backend.shared.queue_audit import QueueAudit
+
+    return QueueAudit.redact(ANSI_ESCAPE.sub("", str(error)))[:350]
+
+
+def default_branch_ci(gh, repo, *, history=True):
+    from urllib.parse import quote
+
+    def query(args, operation):
+        return json.loads(checked_command(gh + ["api", *args], operation))
+
+    try:
+        branch = query([f"repos/{repo}"], "fetch default branch")["default_branch"]
+        if not isinstance(branch, str) or not branch:
+            raise ValueError("GitHub returned no default branch")
+    except (SafetyStop, ValueError, KeyError, TypeError) as error:
+        return {"fetch_error": ci_fetch_error(error)}
+
+    evidence = {"branch": branch}
+    try:
+        rules = query(
+            [f"repos/{repo}/rules/branches/{quote(branch, safe='')}"],
+            "fetch effective default-branch rules",
+        )
+        if not isinstance(rules, list):
+            raise ValueError("GitHub returned no effective rules list")
+        required = [
+            {
+                "context": check["context"],
+                "ruleset_id": rule["ruleset_id"],
+                "integration_id": check.get("integration_id"),
+            }
+            for rule in rules
+            if rule["type"] == "required_status_checks"
+            for check in rule["parameters"]["required_status_checks"]
+        ]
+    except (SafetyStop, ValueError, KeyError, TypeError) as error:
+        return {**evidence, "fetch_error": ci_fetch_error(error)}
+
+    evidence["required_contexts"] = required
+    if not required or not history:
+        return evidence
+    owner, name = repo.split("/", 1)
+    try:
+        ref = query(
+            [
+                "graphql",
+                "-f",
+                f"owner={owner}",
+                "-f",
+                f"repo={name}",
+                "-f",
+                f"query={DEFAULT_BRANCH_CHECKS}",
+            ],
+            "fetch default-branch check history",
+        )["data"]["repository"]["defaultBranchRef"]
+        if ref["name"] != branch:
+            raise ValueError("GitHub default branch changed during evidence fetch")
+        commits = ref["target"]["history"]["nodes"]
+        observations = collections.defaultdict(list)
+        truncated = False
+        for commit in commits:
+            rollup = commit["statusCheckRollup"]
+            if not rollup:
+                continue
+            contexts = rollup["contexts"]
+            truncated |= contexts["pageInfo"]["hasNextPage"]
+            collect_check_observations(
+                observations, commit["oid"], contexts["nodes"], branch
+            )
+        evidence["commits_examined"] = len(commits)
+        if truncated:
+            evidence["coverage_note"] = (
+                "Some commits have more than 50 check results; history evidence is incomplete."
+            )
+        for row in required:
+            history = observations[(row["context"], row["integration_id"])]
+            if history:
+                row["latest_observed"] = max(
+                    history, key=lambda item: item["observed_at"]
+                )
+            else:
+                row["history_note"] = (
+                    "No matching result found in the fetched default-branch history."
+                )
+    except (SafetyStop, ValueError, KeyError, TypeError) as error:
+        evidence["history_fetch_error"] = ci_fetch_error(error)
+    return evidence
+
+
+def required_checks_passed(evidence):
+    return all(
+        check.get("status") == "SUCCESS"
+        or (check.get("status") == "COMPLETED" and check.get("conclusion") == "SUCCESS")
+        for check in (
+            row.get("latest_observed") or {} for row in evidence["required_contexts"]
+        )
+    )
+
+
+def saved_pr_ci(config, repo, url, branch_ci, *, view=None, include_all=False):
+    evidence = {"url": url}
+    try:
+        view = view or pr_head(config, repo, url)
+        if view["state"] != "OPEN":
+            raise ValueError(f"Saved PR is {view['state']}, not open")
+        head = evidence["head"] = view["headRefOid"]
+        if "fetch_error" in branch_ci:
+            raise ValueError(
+                "Required contexts unavailable; see default-branch fetch error"
+            )
+        required = branch_ci["required_contexts"]
+        observations = collections.defaultdict(list)
+        if required or include_all:
+            owner, name = repo.split("/", 1)
+            args = config.get("gh_command", ["gh"]) + [
+                "api",
+                "graphql",
+                "-f",
+                f"owner={owner}",
+                "-f",
+                f"repo={name}",
+                "-f",
+                f"head={head}",
+                "-f",
+                f"query={PR_HEAD_CHECKS}",
+            ]
+            cursors = set()
+            cursor = []
+            while True:
+                commit = json.loads(
+                    checked_command(args + cursor, "fetch saved PR head checks")
+                )["data"]["repository"]["object"]
+                if commit["oid"] != head:
+                    raise ValueError("GitHub returned checks for a different PR commit")
+                rollup = commit["statusCheckRollup"]
+                if not rollup:
+                    break
+                contexts = rollup["contexts"]
+                collect_check_observations(observations, head, contexts["nodes"])
+                page = contexts["pageInfo"]
+                if not page["hasNextPage"]:
+                    break
+                next_cursor = page["endCursor"]
+                if not next_cursor or next_cursor in cursors:
+                    raise ValueError(
+                        "GitHub returned an invalid next check-results page"
+                    )
+                cursors.add(next_cursor)
+                cursor = ["-f", f"cursor={next_cursor}"]
+        results = []
+        for row in required:
+            result = {
+                key: row[key] for key in ("context", "ruleset_id", "integration_id")
+            }
+            matches = observations[(row["context"], row["integration_id"])]
+            if matches:
+                result["latest_observed"] = max(
+                    matches, key=lambda item: item["observed_at"]
+                )
+            else:
+                result["result_note"] = "No matching result on this PR head."
+            results.append(result)
+        evidence["required_contexts"] = results
+        if include_all:
+            evidence["check_results"] = [
+                {
+                    "context": context,
+                    **max(matches, key=lambda item: item["observed_at"]),
+                }
+                for (context, integration_id), matches in sorted(
+                    observations.items(), key=lambda row: row[0][0]
+                )
+                if integration_id is None
+            ]
+    except (SafetyStop, ValueError, KeyError, TypeError) as error:
+        evidence["fetch_error"] = ci_fetch_error(error)
+    return evidence
+
+
+MERGE_CHECK_SUITES = """
+query($owner:String!,$repo:String!,$head:GitObjectID!,$cursor:String) {
+  repository(owner:$owner,name:$repo) {
+    object(oid:$head) {
+      ... on Commit {
+        oid
+        checkSuites(first:30,after:$cursor) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            id createdAt branch { name } app { databaseId }
+            workflowRun { workflow { name } }
+            checkRuns(first:100,filterBy:{checkType:ALL}) {
+              pageInfo { hasNextPage endCursor }
+              nodes { databaseId name status conclusion detailsUrl }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+MERGE_SUITE_CHECKS = """
+query($suite:ID!,$cursor:String) {
+  node(id:$suite) {
+    ... on CheckSuite {
+      checkRuns(first:100,after:$cursor,filterBy:{checkType:ALL}) {
+        pageInfo { hasNextPage endCursor }
+        nodes { databaseId name status conclusion detailsUrl }
+      }
+    }
+  }
+}
+"""
+
+
+def graphql_pages(gh, query, fields, connection, *, cursor=None):
+    args = gh + ["api", "graphql", "-f", f"query={query}"]
+    for key, value in fields.items():
+        args.extend(["-f", f"{key}={value}"])
+    seen = set()
+    while True:
+        if cursor in seen:
+            raise ValueError("repeated GitHub pagination cursor")
+        seen.add(cursor)
+        page = connection(
+            json.loads(
+                checked_command(
+                    args + (["-f", f"cursor={cursor}"] if cursor else []),
+                    "fetch first default-branch checks",
+                )
+            )["data"]
+        )
+        yield from page["nodes"]
+        if not page["pageInfo"]["hasNextPage"]:
+            return
+        cursor = page["pageInfo"]["endCursor"]
+        if not cursor:
+            raise ValueError("GitHub omitted the next check-results cursor")
+
+
+def first_merge_checks(gh, repo, record):
+    owner, name = repo.split("/", 1)
+    head = record["merge_commit"]
+    required = record["required_contexts"]
+    if not required:
+        raise ValueError("no required contexts recorded for post-merge CI")
+    observed = collections.defaultdict(list)
+
+    def suites(data):
+        commit = data["repository"]["object"]
+        if commit["oid"] != head:
+            raise ValueError("GitHub returned check suites for a different commit")
+        return commit["checkSuites"]
+
+    for suite in graphql_pages(
+        gh, MERGE_CHECK_SUITES, {"owner": owner, "repo": name, "head": head}, suites
+    ):
+        if (suite.get("branch") or {}).get("name") != record["branch"]:
+            continue
+        workflow = ((suite.get("workflowRun") or {}).get("workflow") or {}).get("name")
+        app = (suite.get("app") or {}).get("databaseId")
+        runs = suite["checkRuns"]
+        checks = runs["nodes"]
+        if runs["pageInfo"]["hasNextPage"]:
+            cursor = runs["pageInfo"]["endCursor"]
+            if not cursor:
+                raise ValueError("GitHub omitted the next suite-check cursor")
+            checks.extend(
+                graphql_pages(
+                    gh,
+                    MERGE_SUITE_CHECKS,
+                    {"suite": suite["id"]},
+                    lambda data: data["node"]["checkRuns"],
+                    cursor=cursor,
+                )
+            )
+        for check in checks:
+            row = {
+                "status": check["status"],
+                "conclusion": check["conclusion"],
+                "url": check["detailsUrl"],
+            }
+            order = (suite["createdAt"], check["databaseId"])
+            names = [check["name"]]
+            if workflow:
+                names.append(f"{workflow} / {check['name']}")
+            for context in names:
+                for integration in {app, None}:
+                    observed[(context, integration)].append((order, row))
+
+    if any(row["integration_id"] is None for row in required):
+        statuses = json.loads(
+            checked_command(
+                gh
+                + [
+                    "api",
+                    "--paginate",
+                    "--slurp",
+                    f"repos/{repo}/commits/{head}/statuses?per_page=100",
+                ],
+                "fetch legacy statuses on the merge commit",
+            )
+        )
+        for page in statuses:
+            for status in page:
+                state = status["state"].upper()
+                if state == "PENDING":
+                    continue
+                observed[(status["context"], None)].append(
+                    (
+                        (status["created_at"], status["id"]),
+                        {
+                            "status": "COMPLETED",
+                            "conclusion": state,
+                            "url": status["target_url"],
+                        },
+                    )
+                )
+
+    return [
+        {
+            "context": row["context"],
+            **min(
+                observed[(row["context"], row["integration_id"])],
+                key=lambda observation: observation[0],
+                default=(None, {"status": "PENDING", "conclusion": None, "url": None}),
+            )[1],
+        }
+        for row in required
+    ]
 
 
 def pr_head(config, repo, url):
@@ -1209,7 +3194,7 @@ def pr_head(config, repo, url):
                     repo,
                     "--json",
                     "url,state,headRefOid,isCrossRepository,statusCheckRollup,"
-                    "headRefName,isDraft,mergeStateStatus,mergeCommit,body",
+                    "headRefName,isDraft,mergeStateStatus,mergeCommit,body,baseRefOid,baseRefName,labels",
                 ],
                 text=True,
                 timeout=30,
@@ -1224,8 +3209,14 @@ def pr_head(config, repo, url):
         or pr.get("isCrossRepository") is not False
         or not isinstance(pr.get("headRefOid"), str)
         or not re.fullmatch(r"[a-f0-9]{40}", pr["headRefOid"])
+        or not re.fullmatch(r"[a-f0-9]{40}", str(pr.get("baseRefOid")))
         or not isinstance(pr.get("statusCheckRollup"), list)
         or not all(isinstance(check, dict) for check in pr["statusCheckRollup"])
+        or not isinstance(pr.get("labels"), list)
+        or not all(
+            isinstance(label, dict) and isinstance(label.get("name"), str)
+            for label in pr["labels"]
+        )
         or not isinstance(pr.get("headRefName"), str)
         or type(pr.get("isDraft")) is not bool
         or not isinstance(pr.get("mergeStateStatus"), str)
@@ -1234,10 +3225,11 @@ def pr_head(config, repo, url):
     return pr
 
 
-def head_ci(pr):
-    checks = pr["statusCheckRollup"]
-    if any(
-        (
+def failed_ci_checks(pr):
+    return [
+        check
+        for check in pr["statusCheckRollup"]
+        if (
             check.get("status") == "COMPLETED"
             and check.get("conclusion")
             in (
@@ -1249,14 +3241,61 @@ def head_ci(pr):
             )
         )
         or check.get("state") in ("FAILURE", "ERROR")
-        for check in checks
-    ):
+    ]
+
+
+def failed_ci_feedback(gh, repo, pr):
+    from backend.shared.queue_audit import QueueAudit
+
+    checks = []
+    for check in failed_ci_checks(pr)[:5]:
+        name = str(check.get("name") or check.get("context") or "Unnamed check")
+        report = {
+            "name": name[:160],
+            "result": check.get("conclusion") or check.get("state"),
+        }
+        link = check.get("detailsUrl")
+        match = re.fullmatch(
+            rf"https://github\.com/{re.escape(repo)}/actions/runs/\d+/job/(\d+)",
+            str(link),
+        )
+        if match:
+            report["job_url"] = link
+            try:
+                logs = checked_command(
+                    gh
+                    + [
+                        "api",
+                        "--allow-escape-sequences",
+                        f"repos/{repo}/actions/jobs/{match[1]}/logs",
+                    ],
+                    f"fetch GitHub Actions job {match[1]} log",
+                )
+            except SafetyStop as error:
+                report["log_fetch_error"] = QueueAudit.redact(
+                    ANSI_ESCAPE.sub("", str(error))
+                )[:500]
+            else:
+                failures = re.findall(
+                    r"\bFAILED ([\w./-]+::[\w:.-]+)(?: - (\w+(?:Error|Exception)))?",
+                    ANSI_ESCAPE.sub("", logs),
+                )
+                report["failed_tests"] = [
+                    ": ".join(filter(None, pair))[:240]
+                    for pair in list(dict.fromkeys(failures))[:5]
+                ]
+        checks.append(report)
+    return checks
+
+
+def head_ci(pr):
+    if failed_ci_checks(pr):
         return "failed"
     results = [
         check.get("conclusion")
         if check.get("status") == "COMPLETED"
         else check.get("state")
-        for check in checks
+        for check in pr["statusCheckRollup"]
     ]
     if "SUCCESS" in results and all(
         result in ("SUCCESS", "SKIPPED", "NEUTRAL") for result in results
@@ -1273,8 +3312,30 @@ def remove_merged_worktree(checkout, worktree, pr):
         git + ["for-each-ref", "--format=%(objectname)", f"refs/heads/{branch}"],
         f"inspect local branch {branch}",
     ).splitlines()
-    if refs and refs != [pr["headRefOid"]]:
-        raise SafetyStop(f"refusing to delete {branch}: tip differs from merged PR")
+    if len(refs) > 1:
+        raise SafetyStop(f"refusing to delete {branch}: ambiguous local branch tip")
+    tip = refs[0] if refs else None
+    head = pr["headRefOid"]
+    if tip and tip != head:
+        operation = f"check ancestry of {branch} against merged PR head"
+        try:
+            ancestry = subprocess.run(
+                git + ["merge-base", "--is-ancestor", tip, head],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise SafetyStop(f"{operation}: {error}") from error
+        if ancestry.returncode == 1:
+            raise SafetyStop(
+                f"refusing to delete {branch}: local tip is not an ancestor of merged PR head"
+            )
+        if ancestry.returncode:
+            raise SafetyStop(
+                f"{operation} exited {ancestry.returncode}: {ancestry.stderr.strip()}"
+            )
     listing = checked_command(
         git + ["worktree", "list", "--porcelain", "-z"],
         f"inspect registration for {worktree}",
@@ -1291,7 +3352,7 @@ def remove_merged_worktree(checkout, worktree, pr):
             ),
             (),
         )
-        if matching not in fields or f"HEAD {pr['headRefOid']}" not in fields:
+        if not tip or matching not in fields or f"HEAD {tip}" not in fields:
             raise SafetyStop(
                 f"refusing to remove {worktree}: not the merged issue worktree"
             )
@@ -1335,10 +3396,18 @@ def require_retryable(config, summary, job, *, automatic=False):
         raise SafetyStop(
             "retry requires a failed or interrupted run without a saved halt"
         )
+    result = summary.get("result") or {}
+    if (
+        summary["exit_code"] == 0
+        and result.get("status") == "NO_CHANGES_NEEDED"
+        and awaits_human(result)
+        and summary.get("reconciliation", {}).get("reconciled") is True
+    ):
+        return
     if automatic:
-        result = summary.get("result") or {}
         if not summary["exit_code"] or not (
-            result.get("status") in ("INTERRUPTED", "DEFERRED_PROVIDER", "RUNNER_ERROR")
+            result.get("status")
+            in ("INTERRUPTED", "DEFERRED_PROVIDER", "RESUME_PROVIDER", "RUNNER_ERROR")
             or result.get("detail")
             == "BudgetStop: queue stop requested before dispatch"
             or summary.get("acknowledged_halt_reasons")
@@ -1354,19 +3423,126 @@ def require_retryable(config, summary, job, *, automatic=False):
         require_failed_pr_head(config, job, url)
 
 
-def record_issue_hold(status, key, summary):
-    result = summary.get("result", {})
-    if result.get("status") != "HELD_ISSUE":
+def saved_review_pending(directory, summary, job):
+    result = summary.get("result") or {}
+    if result.get("resume_review") is True:
+        return True
+    if result.get("status") == "INTERRUPTED":
+        return job.get("resume_review") is True
+    if not (
+        result.get("status") == "BLOCKED"
+        and summary.get("attempt_id") == job["attempt_id"]
+    ):
         return False
-    reason = result["hold_reason"]
+    log = directory / f"audit-{job['attempt_id']}.jsonl"
+    if not log.exists():
+        return False
+    with log.open() as handle:
+        last = None
+        for line in handle:
+            last = json.loads(line)
+    return (
+        last is not None and last["type"] == "model" and last.get("phase") == "review"
+    )
+
+
+def coder_models(log):
+    models = set()
+    with log.open() as handle:
+        for line in handle:
+            row = json.loads(line)
+            if (
+                row["type"] == "model"
+                and row["model"] == "route:strong"
+                and row.get("phase") != "review"
+            ):
+                models.update(
+                    (attempt["provider"], attempt["model"])
+                    for attempt in row["attempts"]
+                    if attempt["http_status"] == 200 and attempt["reason"] == "success"
+                )
+    return models
+
+
+def prior_coder_models(directory):
+    return set().union(*(coder_models(log) for log in directory.glob("audit-*.jsonl")))
+
+
+def stalled_models(directory, attempt_id):
+    return sorted(coder_models(directory / f"audit-{attempt_id}.jsonl"))
+
+
+def stall_reason(summary):
+    result = summary.get("result", {})
+    if result.get("status") not in {"HELD_ISSUE", "BLOCKED", "BLOCKED_DETERMINISTIC"}:
+        return None
+    reason = result.get("hold_reason") or result.get("detail") or ""
+    if reason.startswith(
+        (
+            "10 consecutive turns without an edit, write, delete or run_check",
+            "second exact repeated tool call:",
+            "pipeline error: coder model-call budget exhausted",
+            "RuntimeError: coder model-call budget exhausted",
+            "Invalid coder completion: ",
+        )
+    ):
+        return reason
+    return None
+
+
+def record_park(status, key, job, summary, reason):
+    result = summary.get("result") or {}
+    stop_class = "blocked"
+    if summary.get("halt_queue") is False and summary.get("reconciliation", {}).get(
+        "reconciled"
+    ):
+        if (
+            stall_reason(summary)
+            or result.get("status") == "RUNNER_ERROR"
+            or factory_worktree_failure(reason)
+            or reason.startswith(("FileNotFoundError:", "ModuleNotFoundError:"))
+        ):
+            stop_class = "factory_failure"
+        elif reason.startswith(("OpenAIAPIError:", "pipeline error: OpenAIAPIError:")):
+            stop_class = "model_failure"
+    status.setdefault("skipped", {})[key] = {
+        "reason": reason,
+        "stop_class": stop_class,
+        "revision": job.get("pipeline_revision"),
+    }
+
+
+def park_reason(park):
+    return park["reason"] if isinstance(park, dict) else park
+
+
+def record_issue_hold(status, key, job, summary):
+    result = summary.get("result", {})
+    stall = stall_reason(summary)
+    if result.get("status") != "HELD_ISSUE" and not stall:
+        return False
+    reason = stall or result["hold_reason"]
     if (
         not summary["exit_code"]
         or not summary["reconciliation"]["reconciled"]
         or not reason
     ):
         raise SafetyStop(f"invalid issue hold: {key}")
-    status.setdefault("skipped", {})[key] = reason
     status.get("deferred", {}).pop(key, None)
+    skipped = status.setdefault("skipped", {})
+    if stall:
+        retries = status.setdefault("stall_retries", {})
+        first = retries.get(key)
+        if not first or first["attempt_id"] == summary["attempt_id"]:
+            if not first:
+                retries[key] = {"attempt_id": summary["attempt_id"], "reason": reason}
+            skipped.pop(key, None)
+            if key not in status.setdefault("resume", []):
+                status["resume"].append(key)
+            if not first:
+                print(f"ESCALATE {key}: {reason}", flush=True)
+            return True
+    record_park(status, key, job, summary, reason)
     return True
 
 
@@ -1387,7 +3563,7 @@ def record_provider_deferral(status, key, summary):
     return True
 
 
-def queue_retry(status_path, status, key, recovery, cap):
+def queue_retry(status_path, status, key, recovery, cap, *, resume=False):
     spent = recovery.get("cost_usd")
     if type(spent) not in (int, float) or not math.isfinite(spent) or spent < 0:
         raise SafetyStop("retry requires known nonnegative prior spend")
@@ -1397,7 +3573,12 @@ def queue_retry(status_path, status, key, recovery, cap):
         )
     status["completed"] = [item for item in status["completed"] if item != key]
     status.get("skipped", {}).pop(key, None)
-    status.update(retry=key, done=False)
+    if resume:
+        if key not in status.setdefault("resume", []):
+            status["resume"].append(key)
+    else:
+        status["retry"] = key
+    status["done"] = False
     write_json(status_path, status)
     print(f"REQUEUED {key} prior_spend_usd={spent:.8f}")
 
@@ -1434,7 +3615,10 @@ def supervise(config_path, *, clear_halt=False, only_issue=None, retry=False):
 @contextmanager
 def supervisor_lock(root, status_path):
     with (root / "queue.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("supervisor already running") from None
         try:
             yield
         except Exception as error:
@@ -1453,19 +3637,52 @@ def halt_queue(root, status_path, status, reason):
 PR_RECONCILE_INTERVAL_SECONDS = 30
 
 
-def wait_for_worker(process, source, reconcile):
-    while True:
-        try:
-            process.communicate(source, timeout=PR_RECONCILE_INTERVAL_SECONDS)
-            return
-        except subprocess.TimeoutExpired:
-            source = None
-        reconcile()
+def review_retry_at(deadline):
+    minimum = time.time() + PR_RECONCILE_INTERVAL_SECONDS
+    if type(deadline) in (int, float) and math.isfinite(deadline):
+        return max(minimum, deadline)
+    return minimum
+
+
+@contextmanager
+def draining_workers():
+    workers = set()
+    try:
+        yield workers
+    finally:
+        for process in workers:
+            process.wait()
+
+
+def completed_workers(batch, reconcile):
+    pending = list(batch)
+    reconcile_at = time.monotonic() + PR_RECONCILE_INTERVAL_SECONDS
+    while pending:
+        for worker in pending[:]:
+            if worker[-1].poll() is not None:
+                pending.remove(worker)
+                yield worker
+        if not pending:
+            break
+        if time.monotonic() >= reconcile_at:
+            reconcile()
+            reconcile_at = time.monotonic() + PR_RECONCILE_INTERVAL_SECONDS
+        time.sleep(min(1, max(0, reconcile_at - time.monotonic())))
+
+
+def factory_revision(checkout):
+    return checked_command(
+        ["git", "-C", str(checkout), "rev-parse", "HEAD"],
+        "identify deployed pipeline revision",
+    ).strip()
 
 
 def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
     config = read_json(config_path)
     cap = checked_cap(config["cap_usd"])
+    max_workers = config.get("max_issue_workers", 1)
+    if type(max_workers) is not int or not 1 <= max_workers <= 3:
+        raise ValueError("max_issue_workers must be 1, 2, or 3")
     root = Path(config["state_dir"]).resolve()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     runtime_root = Path(config["runtime_state_dir"])
@@ -1474,19 +3691,20 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
     pipeline_checkout = Path(config["pipeline_checkout"])
     if not pipeline_checkout.is_absolute():
         raise ValueError("pipeline_checkout must be absolute")
+    revision = factory_revision(pipeline_checkout)
     source = Path(__file__).read_text()
     status_path = root / "status.json"
-    with supervisor_lock(root, status_path):
+    with supervisor_lock(root, status_path), draining_workers() as workers:
         # queue_status reads this to tell a live supervisor from a --retry
         # holding the same lock while the service is stopped.
         (root / "supervisor.pid").write_text(str(os.getpid()))
         status = read_json(status_path) if status_path.exists() else {"completed": []}
-        if only is not None and status.get("current") and status["current"] not in only:
-            status.update(
-                halted=True,
-                reason=f"only_issues set but {status['current']} is claimed; inspect it first",
+        claims = tuple(active_claims(status))
+        if only is not None and (outside := set(claims) - only):
+            print(
+                f"only_issues excludes claimed issues: {', '.join(sorted(outside))}",
+                file=sys.stderr,
             )
-            write_json(status_path, status)
             return 2
         reconcile_completed(config, root, status)
         write_json(status_path, status)
@@ -1495,15 +3713,22 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
         retry_key = next(iter(only)) if retry else None
         if retry_key and status.get("retry"):
             raise SafetyStop("resolve the pending retry before retrying")
-        if retry_key and not any(
-            retry_key == f"{issue['repo']}#{issue['number']}"
-            for issue in discover_ready(config)
-        ):
-            raise SafetyStop(
-                f"retry requires an eligible open ready issue: {retry_key}"
-            )
-        claimed = status.get("current")
-        if current := claimed or retry_key:
+        if retry_key:
+            repo, number = retry_key.rsplit("#", 1)
+            fresh = issue_view(config, retry_key, "state,labels")
+            if fresh["state"] == "CLOSED" and retry_key not in claims:
+                drop_closed_issue(config, root, status, retry_key)
+                write_json(status_path, status)
+                return 0
+            labels = {label["name"] for label in fresh["labels"]}
+            if fresh["state"] != "OPEN" or not eligible_ledger_issue(
+                config, repo, int(number), labels
+            ):
+                raise SafetyStop(
+                    f"retry requires an eligible open ledger issue: {retry_key}"
+                )
+        for current in claims or ((retry_key,) if retry_key else ()):
+            claimed = current in claims
             try:
                 only_issue_keys([current])
                 repo, number = current.rsplit("#", 1)
@@ -1512,8 +3737,6 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 directory = root / name
                 job = read_json(directory / "job.json")
                 saved = job["issue"]
-                if (saved["repo"], saved["number"]) != (repo, issue["number"]):
-                    raise SafetyStop("current issue differs from saved job")
                 try:
                     recovery = reconcile_job(
                         config, source, directory, runtime_root / name
@@ -1536,16 +3759,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     )
                 ):
                     summary = record_interruption(directory, job, recovery)
-                if summary.get("halt_queue") is True:
-                    if not clear_halt:
-                        halt_queue(
-                            root,
-                            status_path,
-                            status,
-                            summary.get("halt_reasons")
-                            or "saved worker halt requires operator clearance",
-                        )
-                        return 2
+                if summary.get("halt_queue") and clear_halt and retry:
                     summary.update(
                         halt_queue=False,
                         acknowledged_halt_reasons=summary.get("halt_reasons", []),
@@ -1553,23 +3767,43 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         halt_acknowledged_at=time.time(),
                     )
                     write_json(summary_path, summary)
-                if (
-                    summary.get("attempt_id") == job.get("attempt_id")
-                    and summary.get("exit_code") == 0
-                    and current not in status["completed"]
-                ):
-                    ledger.track_pr(current, summary)
-                    status["completed"].append(current)
-                if retry:
-                    require_retryable(config, summary, job)
-                status.update(current=None, last_recovery=recovery)
-                if (
-                    record_issue_hold(status, current, summary)
-                    or record_provider_deferral(status, current, summary)
-                    or summary.get("result", {}).get("status") == "INTERRUPTED"
-                ):
-                    status["last"] = summary
-                write_json(status_path, status)
+                update_claim(status, current)
+                status["last_recovery"] = recovery
+                with issue_safety(status, status_path, current):
+                    if (saved["repo"], saved["number"]) != (repo, issue["number"]):
+                        raise SafetyStop("current issue differs from saved job")
+                    if drop_if_closed(config, root, status, current):
+                        write_json(status_path, status)
+                        continue
+                    if summary.get("halt_queue"):
+                        raise SafetyStop(
+                            "; ".join(summary.get("halt_reasons") or [])
+                            or "saved worker stopped"
+                        )
+                    if (
+                        summary.get("attempt_id") == job.get("attempt_id")
+                        and summary.get("exit_code") == 0
+                        and current not in status["completed"]
+                    ):
+                        if ledger.complete_issue(config, root, current, summary):
+                            status["completed"].append(current)
+                    if not (directory / "job.json").exists():
+                        write_json(status_path, status)
+                        continue
+                    if retry:
+                        require_retryable(config, summary, job)
+                    if (
+                        record_issue_hold(status, current, job, summary)
+                        or record_provider_deferral(status, current, summary)
+                        or summary.get("result", {}).get("status") == "INTERRUPTED"
+                    ):
+                        status["last"] = summary
+                    write_json(status_path, status)
+                    if current in status["completed"] and awaits_human(
+                        summary["result"]
+                    ):
+                        finish_clarification(status, current, summary)
+                        write_json(status_path, status)
             except Exception as error:
                 halt_queue(
                     root, status_path, status, f"startup reconciliation: {error}"
@@ -1598,6 +3832,11 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
 
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGINT, stop)
+        run_verify_canaries(config, root, status, status_path, revision, source)
+        if not stopping and not (root / "STOP").exists():
+            reconcile_factory_clarifications(
+                config, root, status, status_path, only, revision
+            )
         is_standing = (
             bool(
                 config.get("standing", False)
@@ -1616,8 +3855,16 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 status.update(stopped=True, current=None)
                 write_json(status_path, status)
                 return 0
+            if factory_revision(pipeline_checkout) != revision:
+                print(
+                    "FACTORY REVISION changed; restarting at a drained boundary",
+                    flush=True,
+                )
+                return RELOAD_FACTORY_REVISION
             try:
                 waiting = ledger.reconcile_prs(config, only)
+                if stopping or (root / "STOP").exists():
+                    continue
                 if only is not None and waiting:
                     if merge_deadline is None:
                         merge_deadline = time.monotonic() + 300
@@ -1626,9 +3873,11 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                             flush=True,
                         )
                     if time.monotonic() >= merge_deadline:
-                        raise SafetyStop(
-                            "timed out waiting for authoritative current-head CI and a clean merge state"
+                        print(
+                            "Timed out waiting for authoritative current-head CI and a clean merge state",
+                            file=sys.stderr,
                         )
+                        return 2
                     time.sleep(
                         max(1, min(idle_delay, merge_deadline - time.monotonic()))
                     )
@@ -1637,7 +3886,35 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 status.update(halted=True, reason=str(error))
                 write_json(status_path, status)
                 raise
-            issues = discover_ready(config, status["completed"])
+            ci_repairs = {
+                key: repair
+                for key, entry in status.get("ledger_open_prs", {}).items()
+                if (repair := entry.get("ci_repair"))
+                and repair["head"] == entry.get("failed_head")
+                and not entry.get("needs_clarification")
+            }
+            pending_ci = {
+                key
+                for key, repair in ci_repairs.items()
+                if not repair.get("dispatched")
+            }
+            awaiting_clarification = {
+                key
+                for key, entry in status.get("ledger_open_prs", {}).items()
+                if entry.get("needs_clarification")
+            }
+            issues = discover_ledger_issues(
+                config, (set(status["completed"]) - pending_ci) | awaiting_clarification
+            )
+            reconcile_parked(
+                config,
+                root,
+                status,
+                status_path,
+                {f"{issue['repo']}#{issue['number']}" for issue in issues},
+                only,
+                revision,
+            )
             issues.sort(
                 key=lambda issue: (
                     f"{issue['repo']}#{issue['number']}" != status.get("retry")
@@ -1649,7 +3926,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 found = {f"{i['repo']}#{i['number']}" for i in issues}
                 for key in sorted(only - found):
                     print(
-                        f"ONLY {key} not eligible in ready discovery: nothing to run",
+                        f"ONLY {key} not eligible in ledger discovery: nothing to run",
                         flush=True,
                     )
             deferred = status.setdefault("deferred", {})
@@ -1657,199 +3934,293 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
             pending = []
             for issue in issues:
                 key = f"{issue['repo']}#{issue['number']}"
-                if key in status["completed"] or deferred.get(key, 0) > eligible_at:
+                entry = status.get("ledger_open_prs", {}).get(key, {})
+                if (
+                    entry.get("review_retry_at", 0) > eligible_at
+                    and key not in pending_ci
+                    and key != status.get("retry")
+                ):
+                    continue
+                if (
+                    key in status["completed"] and key not in pending_ci
+                ) or deferred.get(key, 0) > eligible_at:
                     continue
                 if (
                     key not in status.get("skipped", {})
                     or key == status.get("retry")
                     or key in status.get("resume", [])
                     or key in deferred
+                    or key in pending_ci
                 ):
                     pending.append(issue)
             if not pending and only is not None:
                 key = next(iter(only))
                 if key in status.get("skipped", {}):
-                    print(f"HOLD {key}: {status['skipped'][key]}", flush=True)
-            dispatched = False
+                    print(
+                        f"HOLD {key}: {park_reason(status['skipped'][key])}", flush=True
+                    )
+            batch = []
+            batch_repos = set()
+            remaining_pending = False
             for issue in pending:
                 if stopping or (root / "STOP").exists():
-                    status.update(stopped=True, current=None)
-                    write_json(status_path, status)
-                    return 0
+                    break
+                if len(batch) >= max_workers or issue["repo"] in batch_repos:
+                    remaining_pending = True
+                    continue
                 key = f"{issue['repo']}#{issue['number']}"
-                resume = key in status.get("resume", []) or key in deferred
-                if status.get("retry") == key and key in status.get("skipped", {}):
-                    # --retry unparks a saved failure, not an operator hold.
-                    status["skipped"].pop(key, None)
-                    write_json(status_path, status)
-                if issue["repo"] not in config["repo_paths"]:
-                    raise ValueError("no configured checkout for " + issue["repo"])
-                try:
-                    fresh = json.loads(
-                        subprocess.check_output(
-                            config.get("gh_command", ["gh"])
-                            + [
-                                "api",
-                                f"repos/{issue['repo']}/issues/{issue['number']}",
-                            ],
-                            text=True,
-                        )
-                    )
-                    state = fresh["state"]
-                    labels = {
-                        label.get("name") if isinstance(label, dict) else label
-                        for label in fresh.get("labels") or []
-                    }
-                except (
-                    subprocess.CalledProcessError,
-                    OSError,
-                    ValueError,
-                    KeyError,
-                ) as e:
-                    print(f"SKIP {key} refresh failed: {e}", flush=True)
-                    continue
-                if state != "open":
-                    status["completed"].append(key)
-                    if status.get("retry") == key:
-                        status.pop("retry")
-                    write_json(status_path, status)
-                    continue
-                if "ready" not in labels:
-                    print(f"SKIP {key} not ready", flush=True)
-                    continue
-                if "hold" in labels:
-                    print(f"SKIP {key} operator hold label", flush=True)
-                    continue
-                comments = []
-                if fresh.get("comments"):
+                with issue_safety(status, status_path, key):
+                    resume = key in status.get("resume", []) or key in deferred
+                    if status.get("retry") == key and key in status.get("skipped", {}):
+                        # --retry unparks a saved failure, not an operator hold.
+                        status["skipped"].pop(key, None)
+                        write_json(status_path, status)
+                    if issue["repo"] not in config["repo_paths"]:
+                        raise ValueError("no configured checkout for " + issue["repo"])
                     try:
-                        pages = json.loads(
-                            subprocess.check_output(
-                                config.get("gh_command", ["gh"])
-                                + [
-                                    "api",
-                                    "--paginate",
-                                    "--slurp",
-                                    f"repos/{issue['repo']}/issues/{issue['number']}/comments",
-                                ],
-                                text=True,
-                                timeout=30,
-                            )
+                        fresh = issue_view(
+                            config, key, "state,labels,title,body,comments"
                         )
-                        comments = [
-                            comment["body"] for page in pages for comment in page
-                        ]
+                        state = fresh["state"]
+                        labels = {
+                            label.get("name") if isinstance(label, dict) else label
+                            for label in fresh.get("labels") or []
+                        }
                     except (
-                        subprocess.SubprocessError,
-                        OSError,
+                        SafetyStop,
                         ValueError,
                         KeyError,
                     ) as e:
+                        print(f"SKIP {key} refresh failed: {e}", flush=True)
+                        continue
+                    if state == "CLOSED":
+                        drop_closed_issue(config, root, status, key)
+                        write_json(status_path, status)
+                        continue
+                    if state != "OPEN":
+                        raise SafetyStop(
+                            f"unknown GitHub issue state for {key}: {state}"
+                        )
+                    if "ledger-intake" not in labels:
+                        print(f"SKIP {key} not a ledger-intake issue", flush=True)
+                        continue
+                    if "needs-info" in labels:
+                        print(f"SKIP {key} awaiting clarification", flush=True)
+                        continue
+                    if "hold" in labels or configured_hold(
+                        config, issue["repo"], issue["number"]
+                    ):
+                        print(f"SKIP {key} operator hold", flush=True)
+                        continue
+                    if factory_verify_block(status, key, revision):
+                        write_json(status_path, status)
+                        continue
+                    resume = key in status.get("resume", []) or key in deferred
+                    try:
+                        comments = issue_comments(config, key, fresh)
+                    except (SafetyStop, OSError, ValueError, KeyError) as e:
                         print(f"SKIP {key} comments refresh failed: {e}", flush=True)
                         continue
-                name = issue["repo"].replace("/", "_") + "-" + str(issue["number"])
-                directory = root / name
-                if directory.exists():
-                    previous_job = read_json(directory / "job.json")
-                    saved = previous_job["issue"]
-                    if (saved["repo"], saved["number"]) != (
-                        issue["repo"],
-                        issue["number"],
-                    ):
-                        raise SafetyStop("issue differs from saved job")
-                    if status.get("retry") != key:
+                    pr_review = (
+                        status.get("ledger_open_prs", {}).get(key, {}).get("review", {})
+                    )
+                    review_feedback = pr_review.get("verdict", {}).get("unmet")
+                    ci_repair = ci_repairs.get(key)
+                    ci_feedback = None
+                    retry_ci = status.get("retry") == key and ci_repair is not None
+                    name = issue["repo"].replace("/", "_") + "-" + str(issue["number"])
+                    directory = root / name
+                    resume_review = False
+                    if (directory / "job.json").exists():
+                        previous_job = read_json(directory / "job.json")
                         summary_path = directory / "summary.json"
                         summary = (
                             read_json(summary_path) if summary_path.exists() else {}
                         )
-                        try:
-                            require_retryable(
-                                config, summary, previous_job, automatic=not resume
-                            )
-                        except SafetyStop as error:
-                            if resume:
-                                raise
-                            result = summary.get("result") or {}
-                            reason = (
-                                result.get("hold_reason")
-                                or result.get("detail")
-                                or "; ".join(summary.get("halt_reasons") or [])
-                                or str(error)
-                            )
-                            status.setdefault("skipped", {})[key] = reason
-                            write_json(status_path, status)
-                            print(f"HOLD {key}: {reason}", flush=True)
-                            continue
-                        if not resume and record_provider_deferral(
-                            status, key, summary
+                        if ci_repair and (
+                            key in pending_ci
+                            or retry_ci
+                            or (previous_job.get("ci_feedback") or {}).get("head")
+                            == ci_repair["head"]
                         ):
-                            if deferred[key] > time.time():
-                                write_json(status_path, status)
-                                print(
-                                    f"DEFERRED {key} retry_at={deferred[key]}",
-                                    flush=True,
-                                )
+                            url = status["ledger_open_prs"][key]["pr"]
+                            view = pr_head(config, issue["repo"], url)
+                            if (
+                                view["state"] != "OPEN"
+                                or view["headRefOid"] != ci_repair["head"]
+                                or head_ci(view) != "failed"
+                            ):
                                 continue
-                        reconcile_job(config, source, directory, runtime_root / name)
-                        resume = True
-                        print(
-                            f"RESUME {key}: saved attempt {previous_job['attempt_id']}",
-                            flush=True,
+                            if retry_ci:
+                                ci_repair["checks"] = failed_ci_feedback(
+                                    ledger.gh, issue["repo"], view
+                                )
+                            ci_feedback = {
+                                "pr": url,
+                                "head": ci_repair["head"],
+                                "checks": ci_repair["checks"],
+                            }
+                        resume_review = (
+                            not ci_feedback
+                            and (
+                                not review_feedback
+                                or review_feedback
+                                == previous_job.get("review_feedback")
+                            )
+                            and saved_review_pending(directory, summary, previous_job)
                         )
-                if stopping or (root / "STOP").exists():
-                    status.update(stopped=True, current=None)
-                    write_json(status_path, status)
-                    return 0
-                directory.mkdir(mode=0o700, exist_ok=True)
-                runtime_directory = runtime_root / name
-                tier, tier_reason = "strong", "coding route"
-                job = {
-                    "attempt_id": uuid.uuid4().hex,
-                    "issue": {
-                        "repo": issue["repo"],
-                        "number": issue["number"],
-                        "title": fresh["title"],
-                        "body": fresh.get("body") or "",
-                        "comments": comments,
-                    },
-                    "cap_usd": cap,
-                    "checkout": config["repo_paths"][issue["repo"]],
-                    "pipeline_checkout": config["pipeline_checkout"],
-                    "integration_commands": config.get(
-                        "repo_integration_commands", {}
-                    ).get(issue["repo"], []),
-                    "environment": config.get("environment", {}),
-                    "model_tier": tier,
-                    "tier_reason": tier_reason,
-                }
-                write_json(directory / "job.json", job)
-                status.update(current=key, started_at=time.time())
-                if status.get("retry") == key:
-                    status.pop("retry")
-                if key in status.get("resume", []):
-                    status["resume"].remove(key)
-                if resume:
-                    status.get("skipped", {}).pop(key, None)
-                write_json(status_path, status)
-                ledger.claim(key)
-                dispatched = True
-                print(f"START {key} tier={tier} reason={tier_reason}", flush=True)
-                with (directory / "run.log").open("a") as log:
-                    process = subprocess.Popen(
-                        worker_command(config, "--worker", runtime_directory),
-                        stdin=subprocess.PIPE,
-                        stdout=log,
-                        stderr=subprocess.STDOUT,
-                        text=True,
+                        saved = previous_job["issue"]
+                        if (saved["repo"], saved["number"]) != (
+                            issue["repo"],
+                            issue["number"],
+                        ):
+                            raise SafetyStop("issue differs from saved job")
+                        if status.get("retry") != key:
+                            try:
+                                if not (
+                                    resume
+                                    and review_feedback
+                                    and not ci_feedback
+                                    and summary.get("exit_code") == 0
+                                ):
+                                    require_retryable(
+                                        config,
+                                        summary,
+                                        previous_job,
+                                        automatic=not (resume or key in pending_ci),
+                                    )
+                            except SafetyStop as error:
+                                if resume:
+                                    raise
+                                result = summary.get("result") or {}
+                                reason = (
+                                    result.get("hold_reason")
+                                    or result.get("detail")
+                                    or "; ".join(summary.get("halt_reasons") or [])
+                                    or str(error)
+                                )
+                                record_park(status, key, previous_job, summary, reason)
+                                write_json(status_path, status)
+                                print(f"HOLD {key}: {reason}", flush=True)
+                                continue
+                            if not resume and record_provider_deferral(
+                                status, key, summary
+                            ):
+                                if deferred[key] > time.time():
+                                    write_json(status_path, status)
+                                    print(
+                                        f"DEFERRED {key} retry_at={deferred[key]}",
+                                        flush=True,
+                                    )
+                                    continue
+                            reconcile_job(
+                                config, source, directory, runtime_root / name
+                            )
+                            resume = True
+                            print(f"RESUME {key}: saved job reconciled", flush=True)
+                    if stopping or (root / "STOP").exists():
+                        break
+                    directory.mkdir(mode=0o700, exist_ok=True)
+                    runtime_directory = runtime_root / name
+                    tier = "strong"
+                    tier_reason = (
+                        "current-head CI repair" if ci_feedback else "coding route"
                     )
-                    wait_for_worker(
-                        process,
-                        source,
-                        lambda: (
-                            not (root / "STOP").exists()
-                            and ledger.reconcile_prs(config, only)
+                    stall = status.get("stall_retries", {}).get(key, {})
+                    previous = status.get("attempts", {}).get(key, [])
+                    retry_stall = bool(
+                        stall
+                        and not stall.get("retry_attempt_id")
+                        and (
+                            not previous
+                            or previous[-1]["attempt_id"] == stall["attempt_id"]
+                        )
+                    )
+                    branch_ci = default_branch_ci(ledger.gh, issue["repo"])
+                    saved_pr = status.get("ledger_open_prs", {}).get(key)
+                    pr_ci = (
+                        saved_pr_ci(config, issue["repo"], saved_pr["pr"], branch_ci)
+                        if saved_pr
+                        else None
+                    )
+                    if stopping or (root / "STOP").exists():
+                        break
+                    job = {
+                        "attempt_id": uuid.uuid4().hex,
+                        "issue": {
+                            "repo": issue["repo"],
+                            "number": issue["number"],
+                            "title": fresh["title"],
+                            "body": fresh.get("body") or "",
+                            "comments": comments,
+                        },
+                        "cap_usd": cap,
+                        "checkout": config["repo_paths"][issue["repo"]],
+                        "pipeline_checkout": config["pipeline_checkout"],
+                        "pipeline_revision": revision,
+                        "integration_commands": config.get(
+                            "repo_integration_commands", {}
+                        ).get(issue["repo"], []),
+                        "setup_commands": config.get("repo_setup_commands", {}).get(
+                            issue["repo"], []
                         ),
-                    )
+                        "submit_config": config.get("repo_submit_config", {}).get(
+                            issue["repo"], {}
+                        ),
+                        "environment": repo_environment(config, issue["repo"]),
+                        "model_tier": tier,
+                        "tier_reason": tier_reason,
+                        "stall_reason": stall.get("reason") if retry_stall else None,
+                        "review_feedback": review_feedback,
+                        "ci_feedback": ci_feedback,
+                        "default_branch_ci": branch_ci,
+                        "saved_pr_ci": pr_ci,
+                        "resume_review": resume_review,
+                        "reviewed_head": pr_review.get("head")
+                        if review_feedback
+                        else None,
+                        "stalled_models": stalled_models(directory, stall["attempt_id"])
+                        if retry_stall
+                        else [],
+                    }
+                    write_json(directory / "job.json", job)
+                    if ci_feedback and (key in pending_ci or retry_ci):
+                        ci_repair["dispatched"] = job["attempt_id"]
+                        if key in status["completed"]:
+                            status["completed"].remove(key)
+                    if retry_stall:
+                        stall["retry_attempt_id"] = job["attempt_id"]
+                    update_claim(status, key, time.time())
+                    if status.get("retry") == key:
+                        status.pop("retry")
+                    if key in status.get("resume", []):
+                        status["resume"].remove(key)
+                    if resume:
+                        status.get("skipped", {}).pop(key, None)
+                    write_json(status_path, status)
+                    ledger.claim(key)
+                    print(f"START {key} tier={tier} reason={tier_reason}", flush=True)
+                    with (directory / "run.log").open("a") as log:
+                        process = subprocess.Popen(
+                            worker_command(config, "--worker", runtime_directory),
+                            stdin=subprocess.PIPE,
+                            stdout=log,
+                            stderr=subprocess.STDOUT,
+                            text=True,
+                        )
+                        workers.add(process)
+                        with process.stdin:
+                            process.stdin.write(source)
+                    batch_repos.add(issue["repo"])
+                    batch.append((key, directory, runtime_directory, job, process))
+            pause_after_batch = False
+            for key, directory, runtime_directory, job, process in completed_workers(
+                batch,
+                lambda: (
+                    not (root / "STOP").exists() and ledger.reconcile_prs(config, only)
+                ),
+            ):
+                workers.remove(process)
                 audit_failures(config)
                 if process.returncode == -signal.SIGTERM:
                     (root / "STOP").touch(mode=0o600)
@@ -1857,10 +4228,15 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         config, source, directory, runtime_directory
                     )
                     summary = record_interruption(directory, job, recovery)
-                    status.update(current=None, last=summary, stopped=True)
+                    update_claim(status, key)
+                    status.update(last=summary, stopped=True)
                     write_json(status_path, status)
+                    with issue_safety(status, status_path, key):
+                        if drop_if_closed(config, root, status, key):
+                            write_json(status_path, status)
+                            continue
                     ledger.result(key, summary)
-                    return 0
+                    continue
                 summary_path = directory / "summary.json"
                 if not summary_path.exists():
                     halt_queue(
@@ -1884,7 +4260,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     )
                     ledger.result(key, None)
                     return 2
-                if summary["halt_queue"] or not summary["reconciliation"]["reconciled"]:
+                if not summary["reconciliation"]["reconciled"]:
                     halt_queue(
                         root,
                         status_path,
@@ -1896,45 +4272,82 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         key, summary if is_spend_cap(summary["result"]) else None
                     )
                     return 2
-                ledger.track_pr(key, summary)
-                status.update(last=summary, current=None)
-                if summary["exit_code"] == 0:
-                    status["completed"].append(key)
-                status.setdefault("attempts", {}).setdefault(key, []).append(
-                    {
-                        "attempt_id": job["attempt_id"],
-                        "tier": tier,
-                        "reason": tier_reason,
-                        "status": summary["result"].get("status"),
-                        "exit_code": summary["exit_code"],
-                    }
-                )
-                was_held = record_issue_hold(status, key, summary)
-                was_deferred = record_provider_deferral(status, key, summary)
-                if not was_deferred:
-                    deferred.pop(key, None)
-                write_json(status_path, status)
-                if was_held:
-                    print(f"HOLD {key}: {status['skipped'][key]}", flush=True)
-                elif was_deferred:
-                    retry_at = datetime.datetime.fromtimestamp(
-                        deferred[key], datetime.UTC
-                    ).isoformat()
-                    print(f"DEFERRED {key} retry_at={retry_at}", flush=True)
-                else:
-                    print(
-                        "FINISH "
-                        + key
-                        + " "
-                        + summary["result"].get("status", "UNKNOWN"),
-                        flush=True,
+                update_claim(status, key)
+                with issue_safety(status, status_path, key):
+                    if drop_if_closed(config, root, status, key):
+                        write_json(status_path, status)
+                        continue
+                    if summary["halt_queue"]:
+                        raise SafetyStop(
+                            "; ".join(summary.get("halt_reasons") or [])
+                            or "worker stopped"
+                        )
+                    completion_failed = summary[
+                        "exit_code"
+                    ] == 0 and not ledger.complete_issue(config, root, key, summary)
+                    status["last"] = summary
+                    if summary["exit_code"] == 0 and not completion_failed:
+                        status["completed"].append(key)
+                    status.setdefault("attempts", {}).setdefault(key, []).append(
+                        {
+                            "attempt_id": job["attempt_id"],
+                            "tier": job["model_tier"],
+                            "reason": job["tier_reason"],
+                            "status": summary["result"].get("status"),
+                            "exit_code": summary["exit_code"],
+                        }
                     )
-                summary["run_id"] = ledger.run_id
-                write_json(summary_path, summary)
-                ledger.result(key, summary)
-                if only is None and not (was_deferred or was_held):
-                    time.sleep(config.get("inter_issue_delay_seconds", 60))
+                    was_held = record_issue_hold(status, key, job, summary)
+                    was_deferred = record_provider_deferral(status, key, summary)
+                    if not was_deferred:
+                        deferred.pop(key, None)
+                    write_json(status_path, status)
+                    if completion_failed:
+                        continue
+                    if summary["exit_code"] == 0 and awaits_human(summary["result"]):
+                        finish_clarification(status, key, summary)
+                        write_json(status_path, status)
+                    if was_held and key in status.get("skipped", {}):
+                        print(
+                            f"HOLD {key}: {park_reason(status['skipped'][key])}",
+                            flush=True,
+                        )
+                    elif was_deferred:
+                        retry_at = datetime.datetime.fromtimestamp(
+                            deferred[key], datetime.UTC
+                        ).isoformat()
+                        print(f"DEFERRED {key} retry_at={retry_at}", flush=True)
+                    elif summary["result"].get("status") == "RESUME_PROVIDER":
+                        print(
+                            f"RESUME_PENDING {key}: healthy candidate remains",
+                            flush=True,
+                        )
+                    elif summary["result"].get("status") == "INTERRUPTED":
+                        print(f"STOPPED {key}: pending on restart", flush=True)
+                    elif not was_held:
+                        print(
+                            "FINISH "
+                            + key
+                            + " "
+                            + summary["result"].get("status", "UNKNOWN"),
+                            flush=True,
+                        )
+                    summary["run_id"] = ledger.run_id
+                    write_json(summary_path, summary)
+                    ledger.result(key, summary)
+                    if (
+                        only is None
+                        and not (was_deferred or was_held)
+                        and summary["result"].get("status") != "RESUME_PROVIDER"
+                    ):
+                        pause_after_batch = True
+            if stopping or (root / "STOP").exists():
+                continue
+            if pause_after_batch:
+                time.sleep(config.get("inter_issue_delay_seconds", 60))
             if not is_standing:
+                if remaining_pending:
+                    continue
                 if only is not None and any(
                     key in status.get("ledger_open_prs", {}) for key in only
                 ):
@@ -1942,7 +4355,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 status.update(done=True, current=None)
                 write_json(status_path, status)
                 return 0
-            if not dispatched:
+            if not batch:
                 print(
                     f"IDLE: nothing dispatched; sleeping {idle_delay}s...", flush=True
                 )
@@ -1971,8 +4384,8 @@ LEDGER_STAMP_STALE_SECONDS = 20 * 60
 
 def ledger_stamp_warning(config, now=None):
     """Return a " | LEDGER-STAMP ..." suffix when the stamp daemon's heartbeat is missing or old
-    (config key `ledger_stamp_heartbeat`), else "". Without fresh stamps the gate
-    skips every ready issue as "not ready" (#1705)."""
+    (config key `ledger_stamp_heartbeat`), else "". Without fresh stamps the
+    ledger gate may reject otherwise eligible issues (#1705)."""
     path = config.get("ledger_stamp_heartbeat")
     if not path:
         return ""
@@ -1988,7 +4401,18 @@ def ledger_stamp_warning(config, now=None):
 
 def queue_status(config, now=None):
     """Name the runner state and the operator's next action, plus a stamp-daemon warning."""
-    return _queue_state(config, now) + ledger_stamp_warning(config, now)
+    path = Path(config["state_dir"]) / "status.json"
+    status = read_json(path) if path.exists() else {}
+    canary = status.get("verify_canary", {})
+    output = _queue_state(config, now) + ledger_stamp_warning(config, now)
+    if canary.get("running"):
+        output += " | VERIFY CANARY running"
+    for repo, result in canary.get("repos", {}).items():
+        if result["broken"]:
+            output += f"\nVERIFY CANARY BROKEN {repo}: {', '.join(result['broken'])}"
+    if blocked := status.get("factory_verify_blocked"):
+        output += f"\nFACTORY BLOCKED: {', '.join(sorted(blocked))}"
+    return output
 
 
 def _queue_state(config, now=None):
@@ -2018,18 +4442,17 @@ def _queue_state(config, now=None):
                 return "BUSY queue.lock held by a non-supervisor process (e.g. --retry). Next action: wait for it to finish"
         else:
             return "DOWN runner heartbeat missing. Next action: Restart Service"
-    current = status.get("current")
-    if not current:
+    active = active_claims(status)
+    if not active:
         return "IDLE nothing claimed. Next action: Ready"
-    repo, number = current.rsplit("#", 1)
-    log = root / (repo.replace("/", "_") + "-" + number) / "run.log"
-    # A fresh claim has no run.log yet (the claim is recorded before the
-    # worker starts); fall back to the recorded claim time, not the epoch.
-    activity = log.stat().st_mtime if log.exists() else status.get("started_at", 0)
-    quiet = (now or time.time()) - activity
-    if quiet > config.get("stall_seconds", STALL_SECONDS):
-        return f"STALLED {current} no activity for {int(quiet)}s. Next action: Investigate/Restart"
-    return f"RUNNING {current} active"
+    for key, started_at in active.items():
+        repo, number = key.rsplit("#", 1)
+        log = root / (repo.replace("/", "_") + "-" + number) / "run.log"
+        activity = max(started_at, log.stat().st_mtime) if log.exists() else started_at
+        quiet = (now or time.time()) - activity
+        if quiet > config.get("stall_seconds", STALL_SECONDS):
+            return f"STALLED {key} no activity for {int(quiet)}s. Next action: Investigate/Restart"
+    return f"RUNNING {', '.join(active)} active"
 
 
 def print_queue_proof(config, issue_key=None, reader=None):
@@ -2161,8 +4584,11 @@ def main():
     )
     group.add_argument("--worker", type=Path)
     group.add_argument("--reconcile", type=Path)
+    group.add_argument("--review", type=Path)
+    group.add_argument("--canary", type=Path)
     parser.add_argument(
         "--retry",
+        action="append",
         metavar="REPO#ISSUE",
         help="resume a failed run or a submitted PR with failed head CI; queue must be idle",
     )
@@ -2194,6 +4620,10 @@ def main():
         help="acknowledge saved halts after successful reconciliation and resume",
     )
     args = parser.parse_args()
+    if args.canary:
+        return canary_worker(args.canary)
+    if args.review:
+        return review_worker(args.review)
     if args.stop:
         if (
             args.worker
@@ -2247,10 +4677,12 @@ def main():
         if args.worker or args.reconcile or args.only_issue:
             parser.error("--retry requires supervisor configuration")
         if args.clear_halt:
+            if len(args.retry) != 1:
+                parser.error("--clear-halt requires a single --retry issue")
             return supervise(
-                args.config, clear_halt=True, only_issue=args.retry, retry=True
+                args.config, clear_halt=True, only_issue=args.retry[0], retry=True
             )
-        return retry_issue(args.config, args.retry)
+        return retry_issues(args.config, args.retry)
     directory = args.worker or args.reconcile
     if directory:
         if args.clear_halt or args.only_issue:
@@ -2264,4 +4696,10 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    result = main()
+    if result is RELOAD_FACTORY_REVISION:
+        os.execv(
+            sys.executable,
+            [arg for arg in sys.orig_argv if arg != "--clear-halt"],
+        )
+    sys.exit(result)
