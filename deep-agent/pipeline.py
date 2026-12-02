@@ -759,14 +759,13 @@ class Pipeline:
 
     def _run(self):
         from coder import (
-            CODER_FILE_TOOL_DESCRIPTIONS,
             WriteTracker,
             build_check_tool,
             build_edit_tool,
             build_filesystem_backend,
             build_grep_tool,
             build_model,
-            build_snapshot_read_tool,
+            build_snapshot_filesystem,
             build_system,
             build_write_tool,
             files_named,
@@ -774,7 +773,6 @@ class Pipeline:
             terminal_contract,
             worktree_file_middleware,
         )
-        from deepagents.middleware.filesystem import FilesystemMiddleware
         from langchain.agents import create_agent
         from langchain.agents.middleware import before_model, wrap_model_call
         from langchain_core.messages import HumanMessage
@@ -855,9 +853,6 @@ class Pipeline:
             + build_system(self.worktree, s5tools.verification_guidance(repo)),
             tools=[
                 build_grep_tool(self.worktree),
-                build_snapshot_read_tool(
-                    self.worktree, backend, self.base_branch, self._merge_base
-                ),
                 build_edit_tool(backend),
                 build_write_tool(backend),
                 check,
@@ -866,10 +861,8 @@ class Pipeline:
                 decision_nudge,
                 decision_tools,
                 *trace_middleware(recorder),
-                FilesystemMiddleware(
-                    backend=backend,
-                    tools=["ls", "delete"],
-                    custom_tool_descriptions=CODER_FILE_TOOL_DESCRIPTIONS,
+                build_snapshot_filesystem(
+                    self.worktree, backend, self.base_branch, self._merge_base
                 ),
                 worktree_file_middleware(
                     self.worktree, tracker, repo=repo, checkout=self.repo

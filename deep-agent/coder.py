@@ -243,17 +243,26 @@ CODER_FILE_TOOL_DESCRIPTIONS = {
 }
 
 
-def build_snapshot_read_tool(worktree, backend, default_branch, merge_base):
+def build_snapshot_filesystem(worktree, backend, default_branch, merge_base):
     from deepagents.middleware.filesystem import FilesystemMiddleware
+
+    class SnapshotFilesystem(FilesystemMiddleware):
+        def _create_read_file_tool(self):
+            return snapshot_read_tool(
+                super()._create_read_file_tool(), worktree, default_branch, merge_base
+            )
+
+    return SnapshotFilesystem(
+        backend=backend,
+        tools=["ls", "read_file", "delete"],
+        custom_tool_descriptions=CODER_FILE_TOOL_DESCRIPTIONS,
+    )
+
+
+def snapshot_read_tool(live_read, worktree, default_branch, merge_base):
     from langchain.tools import ToolRuntime
     from langchain_core.messages import ToolMessage
     from langchain_core.tools import tool
-
-    live_read = FilesystemMiddleware(
-        backend=backend,
-        tools=["read_file"],
-        custom_tool_descriptions=CODER_FILE_TOOL_DESCRIPTIONS,
-    ).tools[0]
 
     @tool(
         description=live_read.description + " Use ref='merge_base' or "
