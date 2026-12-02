@@ -157,13 +157,21 @@ def review(key, body, comments, patch, models, audit):
                 "Check explicit scope exclusions independently of the done-when list. "
                 "A change in a target file is still out of scope if it changes behavior "
                 "the issue says to preserve or introduces unrelated behavior or a silent fallback. "
+                "List each explicit preserve or must-not-change requirement separately. "
+                "For each one, compare the removed and added patch lines to check whether "
+                "existing outputs, output fields, and validation or error behavior changed "
+                "or disappeared. Cite the relevant file and line from the patch, including "
+                "the removed line when behavior was deleted. Report any regression in unmet. "
                 "Do not treat mocked success as evidence that a feature works. "
                 "Reject changes that add or broaden type-check baseline exemptions "
                 "to hide errors instead of fixing their causes. Baseline removals "
                 "must correspond to type errors actually fixed by the patch. "
-                'Return only JSON: {"unmet": []} for pass, or '
-                '{"unmet":[{"item":"specific unmet requirement","file":"path","line":1}]} '
-                "for fail. Cite a line in the affected file for each item.",
+                'Return only JSON with "unmet" (empty for pass, otherwise entries with '
+                '"item", "file", and "line") and "preservation_checks" (one entry with '
+                '"requirement", "finding", and "evidence" per preservation requirement; '
+                "use an empty list if none). Cite patch file and line references in "
+                "evidence, or state when no relevant hunk changed. Cite a line in the "
+                "affected file for each unmet item.",
             ),
             (
                 "user",
