@@ -145,7 +145,7 @@ def review(key, body, comments, patch, models, audit):
     audit.reviewing = True
     try:
         model, _ = model_router.build_chat_model(
-            spec=model_router.resolve_llm(prefer="twt"), stage="coder"
+            spec=model_router.resolve_llm(prefer="twt"), stage="done_review"
         )
         messages = [
             (

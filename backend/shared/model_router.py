@@ -605,7 +605,7 @@ PROFILE_PROVIDERS = {
 }
 
 
-PIPELINE_STAGES = frozenset(("coder", "spec", "plan", "audit"))
+PIPELINE_STAGES = frozenset(("coder", "spec", "plan", "audit", "done_review"))
 
 
 def _reasoning_fields(message):
@@ -641,6 +641,11 @@ def build_chat_model(spec=None, think=False, num_ctx=None, stage=None, max_token
         spec.pop("provider_models", None)
         spec.pop("provider_reasoning_effort", None)
     kwargs = chat_kwargs(spec)
+    catalog_budget = (
+        spec.get("provider") == "twt" and stage == "done_review" and max_tokens is None
+    )
+    if catalog_budget:
+        kwargs.pop("max_tokens")
     if max_tokens is not None:
         budget_key = "num_predict" if spec.get("provider") == "ollama" else "max_tokens"
         kwargs[budget_key] = min(max_tokens, PIPELINE_MAX_TOKENS)
@@ -674,15 +679,16 @@ def build_chat_model(spec=None, think=False, num_ctx=None, stage=None, max_token
 
     if spec.get("provider") == "twt" and "http_client" not in kwargs:
         kwargs.update(twt_transport.openai_clients())
-    if stage == "coder":
+    preserve_reasoning = stage in ("coder", "done_review")
+    if preserve_reasoning:
         kwargs["disable_streaming"] = True
 
     class PipelineOpenAI(_BoundedHistory, ChatOpenAI):
-        _trim_history: ClassVar[bool] = stage != "coder"
+        _trim_history: ClassVar[bool] = not preserve_reasoning
 
         def _create_chat_result(self, response, generation_info=None):
             result = super()._create_chat_result(response, generation_info)
-            if stage == "coder":
+            if preserve_reasoning:
                 choices = (
                     response["choices"]
                     if isinstance(response, dict)
@@ -701,7 +707,7 @@ def build_chat_model(spec=None, think=False, num_ctx=None, stage=None, max_token
 
         def _get_request_payload(self, input_, **kwargs):
             payload = super()._get_request_payload(input_, **kwargs)
-            if stage == "coder" and "messages" in payload:
+            if preserve_reasoning and "messages" in payload:
                 for message, wire in zip(
                     self._convert_input(input_).to_messages(),
                     payload["messages"],
@@ -709,6 +715,11 @@ def build_chat_model(spec=None, think=False, num_ctx=None, stage=None, max_token
                 ):
                     if wire["role"] == "assistant":
                         wire.update(_reasoning_fields(message.additional_kwargs))
+            if (
+                catalog_budget
+                and not {"max_tokens", "max_completion_tokens"} & payload.keys()
+            ):
+                return payload
             limit = payload.pop("max_completion_tokens", PIPELINE_MAX_TOKENS)
             payload["max_tokens"] = min(limit, PIPELINE_MAX_TOKENS)
             return payload
