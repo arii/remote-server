@@ -63,6 +63,7 @@ REPO_CHECK_PREFIXES = {
     "arii/remote-server": (FRONTEND_VITEST_PREFIX,),
 }
 INTEGRATION_COMMANDS = ContextVar("integration_commands", default=(None, ()))
+SETUP_COMMANDS = ContextVar("setup_commands", default=())
 PNPM_FROZEN_INSTALL = ("pnpm", "install", "--frozen-lockfile")
 REMOTE_SERVER_SMOKE = (
     "bash",
@@ -503,6 +504,14 @@ def exec_argv(argv):
     return head + [argv[1]] + extra + argv[2:]
 
 
+def check_invocation(checkout, argv, repo):
+    if repo == "arii/remote-server" and tuple(argv) == ("npx", "tsc", "--noEmit"):
+        return ["npx", "--no-install", "tsc", "--noEmit"], os.path.join(
+            checkout, "frontend"
+        )
+    return exec_argv(argv), checkout
+
+
 def run_repo_command(checkout, command, repo=None):
     """Run an allowlisted verification command in checkout. Never
     raises: returns "exit=<n>\\n<tail>", "REJECTED: ...", "TIMEOUT
@@ -514,9 +523,10 @@ def run_repo_command(checkout, command, repo=None):
         return f"REJECTED: bad command line: {exc}"
     try:
         with verification_env(checkout, repo) as env:
+            argv, cwd = check_invocation(checkout, argv, repo)
             proc = subprocess.run(
-                exec_argv(argv),
-                cwd=checkout,
+                argv,
+                cwd=cwd,
                 capture_output=True,
                 text=True,
                 timeout=CHECK_TIMEOUT,

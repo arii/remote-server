@@ -49,7 +49,7 @@ from collections import Counter
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
-from backend.shared import cli
+from backend.shared import cli, queue_audit
 
 cli.bootstrap()
 
@@ -58,8 +58,8 @@ from backend.shared.s5tools import (  # noqa: E402
     CHECK_TIMEOUT,
     UNITTEST_PREFIX,
     active_checkout_path,
+    check_invocation,
     configured_checks_text,
-    exec_argv,
     integration_commands,
     is_test_command,
     parse_configured_check,
@@ -725,7 +725,7 @@ def build_check_tool(worktree, written_files=None, repo=None, *, deadline=None):
     # empty-success, or unchanged-output (#1374) commands. Any
     # different command or a success with new output resets it, and
     # so does an actual edit observed through written_files.
-    spin = {"last": None, "streak": 0, "last_out": None, "edits": 0}
+    spin = {"last": None, "streak": 0, "last_out": None, "state": None}
     results = getattr(written_files, "failed_checks", {})
     timeouts = getattr(written_files, "check_timeouts", set())
 
@@ -743,7 +743,9 @@ def build_check_tool(worktree, written_files=None, repo=None, *, deadline=None):
             return f"REJECTED: bad command line: {exc}"
         tracker = written_files if isinstance(written_files, WriteTracker) else None
         generation = tracker.mutations if tracker is not None else None
-        key = (generation, tuple(argv))
+        audit = queue_audit.current.get()
+        state = audit.fingerprint() if audit and audit.worktree else generation
+        key = (state, tuple(argv))
         if key in results:
             return results[key]
         timeout = (
@@ -756,9 +758,10 @@ def build_check_tool(worktree, written_files=None, repo=None, *, deadline=None):
             if timeout <= 0:
                 raise subprocess.TimeoutExpired(argv, timeout)
             with verification_env(worktree, repo) as env:
+                executable, cwd = check_invocation(worktree, argv, repo)
                 proc = subprocess.run(
-                    exec_argv(argv),
-                    cwd=worktree,
+                    executable,
+                    cwd=cwd,
                     capture_output=True,
                     text=True,
                     timeout=timeout,
@@ -789,12 +792,8 @@ def build_check_tool(worktree, written_files=None, repo=None, *, deadline=None):
         if proc.returncode:
             results[key] = result
         empty_success = proc.returncode == 0 and not out.strip()
-        if written_files is None:
-            edits = 0
-        else:
-            edits = getattr(written_files, "mutations", len(written_files))
-        if edits != spin["edits"]:
-            spin["edits"] = edits
+        if state != spin["state"]:
+            spin["state"] = state
             spin["streak"] = 0
             spin["last_out"] = None
         cmd_key = shlex.join(argv)

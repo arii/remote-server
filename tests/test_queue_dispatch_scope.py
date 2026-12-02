@@ -1,49 +1,187 @@
 """Regression coverage for review dispatch and scoped coder writes."""
 
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from backend.shared.queue_audit import QueueAudit
+from backend.shared.queue_audit import IssueHold, QueueAudit
 from scripts import queue_runner
 
 
 class CoderScope(unittest.TestCase):
-    def test_discovery_authorizes_write_without_treating_prose_as_scope(self):
+    def repo(self, root):
+        subprocess.run(["git", "init", "-q", root], check=True)
+        for name in (
+            "CI/CD",
+            "src/main.ts",
+            ".github/workflows/ci.yml",
+            "pnpm-lock.yaml",
+            ".env",
+        ):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        git = ["git", "-C", root]
+        subprocess.run([*git, "add", "--all"], check=True)
+        subprocess.run(
+            [
+                *git,
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-qm",
+                "Base",
+            ],
+            check=True,
+        )
+
+    def test_tracked_writes_need_no_hint_unless_protected(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "src").mkdir()
-            (root / "CI").mkdir()
-            (root / "CI/CD").touch()
-            (root / "src/main.ts").touch()
+            self.repo(root)
             with patch("backend.shared.queue_audit.subprocess.run"):
                 audit = QueueAudit(root, "scope", "unused")
             audit.bind(root, "Keep CI/CD intact. See `missing.ts`.")
-            self.assertFalse(audit.in_scope("CI/CD"))
-            self.assertFalse(audit.in_scope("src/new.ts"))
-            audit.after_tool("read_file", {"file_path": "src/main.ts"}, "x", "success")
-            self.assertTrue(audit.in_scope("src/new.ts"))
-            self.assertFalse(audit.in_scope("CI/CD"))
+            self.assertFalse(audit.targets)
+            self.assertTrue(audit.can_write("src/main.ts"))
+            self.assertFalse(audit.can_write("src/new.ts"))
+            self.assertFalse(audit.can_write(".env"))
+            self.assertFalse(audit.can_write(".github/workflows/ci.yml"))
+            self.assertFalse(audit.can_write("pnpm-lock.yaml"))
 
-    def test_explicit_and_existing_backticked_paths_limit_discovery(self):
+    def test_explicit_and_existing_backticked_paths_authorize_protected_edits(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "src").mkdir()
-            (root / "src/main.ts").touch()
-            (root / "README.md").touch()
+            self.repo(root)
             with patch("backend.shared.queue_audit.subprocess.run"):
                 audit = QueueAudit(root, "scope", "unused")
             audit.bind(
                 root,
-                "## Target Files\n- src/new.ts\n## Done when\nUpdate `README.md`, not `missing.ts`.",
+                "## Target Files\n- src/new.ts\n## Done when\nUpdate `pnpm-lock.yaml`, not `missing.ts`.",
             )
-            self.assertEqual(audit.targets, {"src/new.ts", "README.md"})
-            audit.after_tool("read_file", {"file_path": "src/main.ts"}, "x", "success")
-            self.assertFalse(audit.in_scope("src/main.ts"))
+            self.assertEqual(audit.targets, {"src/new.ts", "pnpm-lock.yaml"})
+            self.assertTrue(audit.can_write("src/main.ts"))
+            self.assertTrue(audit.can_write("src/new.ts"))
+            self.assertTrue(audit.can_write("pnpm-lock.yaml"))
+
+    def test_repeat_stops_only_when_content_is_unchanged(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "checkout"
+            root.mkdir()
+            self.repo(root)
+            with patch("backend.shared.queue_audit.subprocess.run"):
+                audit = QueueAudit(root.parent, "scope", "unused")
+            audit.bind(root, "")
+            args = {"command": "pnpm run build"}
+            signature, result = audit.before_tool("run_check", args)
+            self.assertIsNone(result)
+            audit.after_tool(
+                "run_check", args, "exit=0", "success", signature=signature
+            )
+            self.assertEqual(audit.before_tool("run_check", args)[1][0], "replayed")
+            (root / "new.txt").write_text("one")
+            changed, result = audit.before_tool("run_check", args)
+            self.assertNotEqual(signature, changed)
+            self.assertIsNone(result)
+            audit.after_tool("run_check", args, "exit=0", "success", signature=changed)
+            self.assertEqual(audit.before_tool("run_check", args)[1][0], "replayed")
+            (root / "src/main.ts").write_text("two")
+            changed, result = audit.before_tool("run_check", args)
+            self.assertIsNone(result)
+            audit.after_tool("run_check", args, "exit=0", "success", signature=changed)
+            audit.before_tool("run_check", args)
+            with self.assertRaises(IssueHold):
+                audit.before_tool("run_check", args)
 
 
 class ClarificationDispatch(unittest.TestCase):
+    def test_factory_label_recovery_leaves_human_label_alone(self):
+        key = "owner/repo#1"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            job = root / "owner_repo-1"
+            job.mkdir()
+            issue = {"repo": "owner/repo", "number": 1}
+            queue_runner.write_json(
+                job / "job.json",
+                {"issue": issue, "attempt_id": "a", "pipeline_revision": "old"},
+            )
+            reason = "The verification command was rejected."
+            queue_runner.write_json(
+                job / "summary.json",
+                {
+                    "attempt_id": "a",
+                    "result": {
+                        "infeasible": {
+                            "blocker": reason,
+                            "evidence": "Tool rejected the command.",
+                        }
+                    },
+                },
+            )
+            state = {"factory_clarifications": {key: "old"}}
+            args = (
+                {"session_base_url": "https://factory.example"},
+                root,
+                state,
+                root / "status.json",
+                None,
+                "new",
+            )
+            label = {
+                "event": "labeled",
+                "label": {"name": "needs-info"},
+                "actor": {"id": 1},
+                "created_at": "2026-12-02T05:00:00Z",
+                "id": 1,
+            }
+            comment = {
+                "user": {"id": 2},
+                "body": "Blocked on a prerequisite outside the coder's reach:\n\n"
+                + reason
+                + "\n\nEvidence: Tool rejected the command.\n\n"
+                "[Session](https://factory.example/api/agents/runs/run-1)",
+                "created_at": label["created_at"],
+            }
+            events = [label]
+            with (
+                patch.object(
+                    queue_runner,
+                    "issue_view",
+                    return_value={
+                        "state": "OPEN",
+                        "labels": [
+                            {"name": name} for name in ("ledger-intake", "needs-info")
+                        ],
+                    },
+                ),
+                patch.object(
+                    queue_runner, "issue_comment_rows", return_value=[comment]
+                ),
+                patch.object(
+                    queue_runner,
+                    "checked_command",
+                    side_effect=lambda argv, _: (
+                        queue_runner.json.dumps({"id": 1})
+                        if argv[-1] == "user"
+                        else queue_runner.json.dumps([events])
+                        if argv[1] == "api"
+                        else ""
+                    ),
+                ) as gh,
+            ):
+                queue_runner.reconcile_factory_clarifications(*args)
+                self.assertNotIn("resume", state)
+                events.clear()
+                comment["user"]["id"] = 1
+                queue_runner.reconcile_factory_clarifications(*args)
+                self.assertEqual(state["resume"], [key])
+                self.assertIn("--remove-label", gh.call_args.args[0])
+
     def test_requeues_saved_block_only_after_clarification(self):
         key = "owner/repo#1"
         saved = {"repo": "owner/repo", "number": 1, "title": "Fix", "body": "Old"}

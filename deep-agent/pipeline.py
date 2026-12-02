@@ -205,6 +205,8 @@ class Pipeline:
         self.infeasible = None
         self.needs_clarification = None
         self.conflicted_diff = ""
+        self.verify_results = []
+        self.review_state = None
 
     def _default_branch(self):
         git = ["git", "-C", self.repo]
@@ -492,10 +494,14 @@ class Pipeline:
             [*git, "ls-files", "--others", "--exclude-standard", "--", "package.json"]
         )
         commands = []
-        if manifest_changed:
+        audit = queue_audit.current.get()
+        if manifest_changed and (not audit or audit.can_write("pnpm-lock.yaml")):
             commands.append(("lockfile_sync", ("pnpm", "install", "--lockfile-only")))
         commands.append(("dependency_install", s5tools.PNPM_FROZEN_INSTALL))
-        with s5tools.verification_env(self.worktree) as env:
+        self._run_setup_commands(repo, commands)
+
+    def _run_setup_commands(self, repo, commands):
+        with s5tools.verification_env(self.worktree, repo) as env:
             for name, command in commands:
                 result = subprocess.run(
                     command,
@@ -585,6 +591,7 @@ class Pipeline:
 
     def stage_verify(self, check, repo):
         self._prepare_dependencies(repo)
+        self.verify_results = []
         diff_check = shlex.join(
             ("git", "diff", "--check", f"origin/{self.base_branch}")
         )
@@ -595,12 +602,21 @@ class Pipeline:
         failures = (
             [] if output.partition("\n")[0] == "exit=0" else [f"{diff_check}\n{output}"]
         )
+        self.verify_results.append(
+            {"command": diff_check, "result": output.partition("\n")[0]}
+        )
         for argv in dict.fromkeys(s5tools.integration_commands(repo)):
             if argv == s5tools.PNPM_FROZEN_INSTALL:
                 continue
             command = shlex.join(argv)
             args = {"command": command}
+            state = audit.fingerprint() if audit else None
             output = check.invoke(args)
+            if audit and audit.fingerprint() != state:
+                failures.append(f"{command}\nVerification changed the worktree.")
+            self.verify_results.append(
+                {"command": command, "result": output.partition("\n")[0]}
+            )
             if audit := queue_audit.current.get():
                 audit.after_tool("run_check", args, output, "success")
             if output.partition("\n")[0] != "exit=0":
@@ -611,6 +627,8 @@ class Pipeline:
         audit = queue_audit.current.get()
         if audit:
             self._enforce_commit_scope(audit)
+            if self.review_state != audit.fingerprint():
+                return False, "Worktree changed since its pre-submit review."
         if self.ci_feedback and not done_review.diff(
             self.worktree, self.ci_feedback["head"]
         ):
@@ -672,6 +690,7 @@ class Pipeline:
             return False, CI_REPAIR_NO_DIFF
         base = self._merge_base()
         patch = done_review.diff(self.worktree, base)
+        state = audit.fingerprint()
         if not patch:
             return (
                 False,
@@ -684,7 +703,10 @@ class Pipeline:
         if not ok:
             return ok, detail
         self._enforce_commit_scope(audit)
-        if done_review.diff(self.worktree, base) != patch:
+        if (
+            audit.fingerprint() != state
+            or done_review.diff(self.worktree, base) != patch
+        ):
             return (
                 False,
                 "Verification changed the audited patch. Review those changes before DONE.",
@@ -698,8 +720,11 @@ class Pipeline:
             audit.coder_models | self.prior_coder_models,
             audit,
             saved_pr_ci=self.saved_pr_ci,
+            local_verify={"worktree_fingerprint": state, "checks": self.verify_results},
         )
         print(done_review.log_line(key, verdict), flush=True)
+        if not verdict["unmet"]:
+            self.review_state = state
         return not verdict["unmet"], json.dumps(verdict)
 
     def _resolution(self, claim, audit):
@@ -838,23 +863,11 @@ class Pipeline:
                     [*git, "merge-base", "--is-ancestor", self.reviewed_head, "HEAD"],
                     check=True,
                 )
-                added = subprocess.check_output(
-                    [
-                        *git,
-                        "diff",
-                        "--no-renames",
-                        "--diff-filter=A",
-                        "--name-only",
-                        "-z",
-                        self._merge_base(),
-                        self.reviewed_head,
-                    ]
-                )
-                audit.cleanup_paths.update(
-                    os.fsdecode(path) for path in added.split(b"\0") if path
-                )
         repo = s5tools.repo_for_checkout(self.repo)
         self._prepare_dependencies(repo)
+        self._run_setup_commands(
+            repo, [("worktree_setup", argv) for argv in s5tools.SETUP_COMMANDS.get()]
+        )
         tracker = WriteTracker()
         backend = build_filesystem_backend(self.worktree)
         check = build_check_tool(self.worktree, tracker, repo)
@@ -892,7 +905,7 @@ class Pipeline:
             model=model,
             system_prompt=(
                 "Choose one DONE ending; always finish with DONE #<issue> on its own line:\n"
-                "If no target paths are specified, use ls and read_file to discover the affected files and directories before writing. Missing target paths alone do not require clarification.\n"
+                "Target files are starting hints, not write limits. Make only changes required by the issue. Workflows, secret files, lockfiles and new paths must be named explicitly.\n"
                 "- DONE: implement the change and run the checks.\n"
                 '- Already satisfied on the default branch, with no pending changes: put `already_resolved {"summary":"why it is satisfied","calls":[{"name":"read_file","args":{"file_path":"...","ref":"default_branch"}}]}` immediately before DONE, citing exact repository reads you ran.\n'
                 '- If the request is unclear or missing information: put `needs_clarification {"question":"one concrete question?"}` immediately before DONE. Leave unpublished changes in the saved worktree; they will not be submitted.\n'

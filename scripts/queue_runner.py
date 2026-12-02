@@ -57,6 +57,26 @@ class ClarificationLabelError(SafetyStop):
     pass
 
 
+def clarification_lines(result):
+    if report := result.get("infeasible"):
+        return [
+            "Blocked on a prerequisite outside the coder's reach:",
+            "",
+            report["blocker"],
+            "",
+            f"Evidence: {report['evidence']}",
+        ]
+    report = result["needs_clarification"]
+    evidence = "; ".join(report["evidence"]) or "no repository reads recorded."
+    return [
+        "Clarification needed before work can continue:",
+        "",
+        report["question"],
+        "",
+        f"Evidence from this attempt: {evidence}",
+    ]
+
+
 class BudgetStop(RuntimeError):
     llm_not_dispatched = True
 
@@ -985,26 +1005,8 @@ class QueueLedger:
         if not session:
             raise SafetyStop(f"no canonical run for no-change completion of {key}")
         session_url = f"{self.session_base_url.rstrip('/')}/api/agents/runs/{session}"
-        if infeasible:
-            lines = [
-                "Blocked on a prerequisite outside the coder's reach:",
-                "",
-                infeasible["blocker"],
-                "",
-                f"Evidence: {infeasible['evidence']}",
-            ]
-        elif clarification:
-            lines = [
-                "Clarification needed before work can continue:",
-                "",
-                clarification["question"],
-                "",
-                "Evidence from this attempt: "
-                + (
-                    "; ".join(clarification["evidence"])
-                    or "no repository reads recorded."
-                ),
-            ]
+        if clarification or infeasible:
+            lines = clarification_lines(result)
         else:
             lines = [
                 "Already satisfied on the default branch; no changes required.",
@@ -1319,6 +1321,9 @@ def worker(job_dir):
                 s5tools.load_integration_commands(job.get("integration_commands", [])),
             )
         )
+        s5tools.SETUP_COMMANDS.set(
+            s5tools.load_integration_commands(job.get("setup_commands", []))
+        )
         audit = queue_audit.QueueAudit(
             directory,
             job["attempt_id"],
@@ -1471,6 +1476,8 @@ def worker(job_dir):
         "halt_reasons": fatal,
         "elapsed_s": round(time.time() - started, 3),
     }
+    if job.get("pipeline_revision") and factory_clarification(directory, summary):
+        summary["factory_clarification_revision"] = job["pipeline_revision"]
     save("summary.json", summary)
     sync_to_canonical_ledger(directory, summary)
     print(json.dumps(summary, default=str), flush=True)
@@ -2032,7 +2039,7 @@ def drop_issue_job(config, root, status, key):
     name = repo.replace("/", "_") + "-" + number
     for state_dir in {root, Path(config["runtime_state_dir"])}:
         (state_dir / name / "job.json").unlink(missing_ok=True)
-    for field in ("skipped", "deferred", "stall_retries"):
+    for field in ("skipped", "deferred", "stall_retries", "factory_clarifications"):
         status.get(field, {}).pop(key, None)
     if key in status.get("resume", []):
         status["resume"].remove(key)
@@ -2050,6 +2057,8 @@ def finish_clarification(status, key, summary):
     if entry := status.get("ledger_open_prs", {}).get(key):
         entry["needs_clarification"] = True
     status["completed"].remove(key)
+    if revision := summary.get("factory_clarification_revision"):
+        status.setdefault("factory_clarifications", {})[key] = revision
     if infeasible := result.get("infeasible"):
         print(f"INFEASIBLE {key}: {infeasible['blocker']}", flush=True)
     else:
@@ -2104,6 +2113,202 @@ def reconcile_completed(config, root, status):
             flush=True,
         )
     return dropped
+
+
+def factory_clarification(directory, summary):
+    result = summary.get("result") or {}
+    report = result.get("infeasible") or result.get("needs_clarification") or {}
+    reason = report.get("blocker") or report.get("question") or ""
+    if (
+        not reason
+        or summary.get("halt_queue") is not False
+        or not summary.get("reconciliation", {}).get("reconciled")
+    ):
+        return False
+    if result.get("needs_clarification") and re.search(
+        r"\b(?:may|can) I\s+(?:expand\b.*\bscope\b|"
+        r"(?:edit|modify|update|change)\b.*\b(?:in addition to|outside)\b)",
+        reason,
+        re.I | re.S,
+    ):
+        return True
+    log = directory / f"audit-{summary['attempt_id']}.jsonl"
+    if not log.is_file():
+        return False
+    with log.open() as handle:
+        for line in handle:
+            row = json.loads(line)
+            if row["type"] != "tool":
+                continue
+            output = str(row.get("result", ""))
+            if (
+                row.get("status") == "not_found"
+                and row.get("path")
+                and row["path"] in reason
+                and re.search(
+                    r"\b(absent|missing|generat\w*|does not exist)\b", reason, re.I
+                )
+            ):
+                return True
+            if (
+                row.get("status") == "rejected"
+                and re.search(
+                    r"\b(scope|explicitly named|target paths?|target files?)\b",
+                    reason,
+                    re.I,
+                )
+                and output.startswith(
+                    (
+                        "REJECTED: write outside brief scope:",
+                        "REJECTED: unit or mock test must be named explicitly",
+                        "REJECTED: protected or untracked path not named in issue:",
+                    )
+                )
+            ):
+                return True
+            if row.get("name") == "run_check" and (
+                row.get("status") == "rejected"
+                and re.search(
+                    r"\b(command|verify|verification|allowlist)\b", reason, re.I
+                )
+                or row.get("status") in {"check_failed", "error"}
+                and (
+                    "FileNotFoundError" in output
+                    or "No such file or directory" in output
+                )
+                and re.search(
+                    r"\b(file|absent|missing|generat\w*|command)\b", reason, re.I
+                )
+                or row.get("status") in {"blocked", "replayed"}
+                and re.search(
+                    r"\b(re-run\w*|refus\w*|cach\w*|repeat\w*)\b", reason, re.I
+                )
+            ):
+                return True
+    return False
+
+
+def factory_label_provenance(config, repo, number, summary):
+    if not (base := config.get("session_base_url")):
+        return False
+    lines = clarification_lines(summary["result"])
+    prefix = "\n".join([*lines, "", f"[Session]({base.rstrip('/')}/api/agents/runs/"])
+    marker = re.compile(re.escape(prefix) + r"[\w-]+\)")
+    comments = [
+        row
+        for row in issue_comment_rows(config, repo, number)
+        if marker.fullmatch(row["body"])
+    ]
+    if not comments:
+        return False
+    gh = config.get("gh_command", ["gh"])
+    try:
+        pages = json.loads(
+            checked_command(
+                gh
+                + [
+                    "api",
+                    "--paginate",
+                    "--slurp",
+                    f"repos/{repo}/issues/{number}/events",
+                ],
+                f"verify needs-info provenance for {repo}#{number}",
+            )
+        )
+    except SafetyStop as error:
+        print(f"{error}; checking the saved factory clarification comment", flush=True)
+        pages = []
+    events = [
+        event
+        for page in pages
+        for event in page
+        if event["event"] == "labeled"
+        and event.get("label", {}).get("name") == "needs-info"
+    ]
+    if not events:
+        actor = json.loads(
+            checked_command(gh + ["api", "user"], "identify factory account")
+        )
+        return any(row["user"]["id"] == actor["id"] for row in comments)
+    label = max(events, key=lambda event: (event["created_at"], event["id"]))
+    labeled_at = datetime.datetime.fromisoformat(label["created_at"])
+    return any(
+        row["user"]["id"] == label["actor"]["id"]
+        and datetime.timedelta()
+        <= labeled_at - datetime.datetime.fromisoformat(row["created_at"])
+        <= datetime.timedelta(seconds=120)
+        for row in comments
+    )
+
+
+def reconcile_factory_clarifications(config, root, status, status_path, only, revision):
+    saved = status.setdefault("factory_clarifications", {})
+    for directory in root.iterdir():
+        if (
+            not (directory / "job.json").is_file()
+            or not (directory / "summary.json").is_file()
+        ):
+            continue
+        try:
+            job = read_json(directory / "job.json")
+            issue = job["issue"]
+            repo, number = issue["repo"], issue["number"]
+            summary = read_json(directory / "summary.json")
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            print(
+                f"SKIP factory clarification recovery for {directory.name}: {error}",
+                flush=True,
+            )
+            continue
+        key = f"{repo}#{number}"
+        at = job.get("pipeline_revision")
+        if (
+            not at
+            or at == revision
+            or key in active_claims(status)
+            or (only is not None and key not in only)
+            or configured_hold(config, repo, number)
+        ):
+            continue
+        if summary.get("attempt_id") != job.get("attempt_id") or not (
+            saved.get(key) == at
+            or summary.get("factory_clarification_revision") == at
+            or factory_clarification(directory, summary)
+        ):
+            continue
+        saved[key] = at
+        with issue_safety(status, status_path, key, park=False):
+            fresh = issue_view(config, key, "state,labels")
+            labels = {label["name"] for label in fresh["labels"]}
+            if fresh["state"] != "OPEN" or not eligible_ledger_issue(
+                config, repo, number, labels - {"needs-info"}
+            ):
+                continue
+            if "needs-info" in labels:
+                if not factory_label_provenance(config, repo, number, summary):
+                    print(f"KEEP {key}: needs-info provenance not verified", flush=True)
+                    continue
+                gh = config.get("gh_command", ["gh"])
+                checked_command(
+                    gh
+                    + [
+                        "issue",
+                        "edit",
+                        str(number),
+                        "--repo",
+                        repo,
+                        "--remove-label",
+                        "needs-info",
+                    ],
+                    f"clear factory needs-info for {key}",
+                )
+            saved.pop(key, None)
+            status.get("skipped", {}).pop(key, None)
+            status.get("stall_retries", {}).pop(key, None)
+            if key not in status.setdefault("resume", []):
+                status["resume"].append(key)
+            write_json(status_path, status)
+            print(f"RESUME {key}: factory clarification from {at[:8]}", flush=True)
 
 
 def clarified_park(config, root, key, park):
@@ -2180,6 +2385,8 @@ def reconcile_parked(config, root, status, status_path, discovered, only, revisi
                             f"cannot verify clarification for {key}: {error}"
                         ) from error
                 status["skipped"].pop(key)
+                if updated_revision:
+                    status.get("stall_retries", {}).pop(key, None)
                 if key not in status.setdefault("resume", []):
                     status["resume"].append(key)
                 write_json(status_path, status)
@@ -3034,7 +3241,11 @@ def record_park(status, key, job, summary, reason):
     if summary.get("halt_queue") is False and summary.get("reconciliation", {}).get(
         "reconciled"
     ):
-        if stall_reason(summary) or result.get("status") == "RUNNER_ERROR":
+        if (
+            stall_reason(summary)
+            or result.get("status") == "RUNNER_ERROR"
+            or reason.startswith(("FileNotFoundError:", "ModuleNotFoundError:"))
+        ):
             stop_class = "factory_failure"
         elif reason.startswith(("OpenAIAPIError:", "pipeline error: OpenAIAPIError:")):
             stop_class = "model_failure"
@@ -3353,6 +3564,9 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     return 2
             (root / "STOP").unlink(missing_ok=True)
             write_json(status_path, status)
+        reconcile_factory_clarifications(
+            config, root, status, status_path, only, revision
+        )
         stopping = []
 
         def stop(_number, _frame):
@@ -3675,6 +3889,9 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         "integration_commands": config.get(
                             "repo_integration_commands", {}
                         ).get(issue["repo"], []),
+                        "setup_commands": config.get("repo_setup_commands", {}).get(
+                            issue["repo"], []
+                        ),
                         "environment": config.get("environment", {}),
                         "model_tier": tier,
                         "tier_reason": tier_reason,

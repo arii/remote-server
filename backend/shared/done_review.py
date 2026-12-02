@@ -416,6 +416,7 @@ def review(
     saved_pr_ci=None,
     verify=None,
     verify_checkout=None,
+    local_verify=None,
 ):
     from openai import APIStatusError
 
@@ -445,7 +446,8 @@ def review(
                 "criteria explicitly require successful default-branch CI after this "
                 "change lands; otherwise set it to false. For a pre-submission patch, "
                 "use local verification and the proposed workflow until GitHub runs CI "
-                "on that exact PR head. "
+                "on that exact PR head. local_verify lists configured check outcomes "
+                "collected on the worktree that produced this pre-submission patch. "
                 "For a current-head review, use the exact-head Verify command "
                 "result when supplied as local verification evidence for that SHA. "
                 "When verify contains a criterion instead of a command, do not execute it. "
@@ -505,6 +507,7 @@ def review(
                         if saved_pr_ci
                         else None,
                         "verify": verify,
+                        "local_verify": local_verify,
                         "diff": patch[:INLINE_DIFF_CHARS],
                         "next_offset": INLINE_DIFF_CHARS
                         if len(patch) > INLINE_DIFF_CHARS

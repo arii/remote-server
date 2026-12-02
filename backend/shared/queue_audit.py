@@ -1,11 +1,13 @@
 """Closed-loop audit of one queue attempt, before the next dispatch."""
 
 from contextvars import ContextVar
+from hashlib import file_digest, sha256
 import json
 import math
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import threading
 import time
@@ -121,10 +123,9 @@ class QueueAudit:
         self.halt_reason = None
         self.no_progress_turns = 0
         self.worktree = None
+        self.worktree_state = None
         self.targets = set()
-        self.discovered_files = set()
-        self.cleanup_paths = set()
-        self.directories = set()
+        self.tracked = set()
         subprocess.run(self.reader, check=True, capture_output=True, timeout=10)
 
     def emit(self, kind, **fields):
@@ -233,13 +234,37 @@ class QueueAudit:
             and (path := self.path(target)) not in (None, ".")
             and (target in explicit or (self.worktree / path).exists())
         }
-        self.directories = set()
-        for target in map(Path, self.targets):
-            absolute = self.worktree / target
-            if absolute.is_dir():
-                self.directories.add(target)
-            elif absolute.is_file() and target.parent != Path("."):
-                self.directories.add(target.parent)
+        self.tracked = {
+            os.fsdecode(path)
+            for path in self.git("ls-files", "-z").split(b"\0")
+            if path
+        }
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", "-C", self.worktree, "-c", "core.fsmonitor=false", *args],
+            timeout=30,
+        )
+
+    def fingerprint(self):
+        state = sha256(self.git("rev-parse", "HEAD"))
+        state.update(
+            self.git("diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--")
+        )
+        for name in self.git("ls-files", "--others", "--exclude-standard", "-z").split(
+            b"\0"
+        ):
+            if not name:
+                continue
+            path = self.worktree / os.fsdecode(name)
+            metadata = path.lstat()
+            state.update(name + b"\0" + str(metadata.st_mode).encode() + b"\0")
+            if stat.S_ISLNK(metadata.st_mode):
+                state.update(sha256(os.fsencode(os.readlink(path))).digest())
+            elif stat.S_ISREG(metadata.st_mode):
+                with path.open("rb") as handle:
+                    state.update(file_digest(handle, "sha256").digest())
+        return state.hexdigest()
 
     def path(self, value):
         if not isinstance(value, str) or self.worktree is None:
@@ -254,24 +279,23 @@ class QueueAudit:
             else None
         )
 
-    def in_scope(self, path):
-        if path is None:
+    def can_write(self, path):
+        if path in (None, "."):
             return False
         candidate = Path(path)
         if ".git" in candidate.parts:
             return False
-        return (
-            path in self.targets
-            or path in self.discovered_files
-            or any(candidate.is_relative_to(root) for root in self.directories)
-            or path == "pnpm-lock.yaml"
-            and any(Path(target).name == "package.json" for target in self.targets)
+        protected = (
+            candidate.is_relative_to(".github/workflows")
+            or any(
+                part.lower() in {"secrets", "credentials"} for part in candidate.parts
+            )
+            or candidate.name.lower().startswith((".env", "secret.", "credentials."))
+            or candidate.suffix.lower() in {".pem", ".key", ".p12", ".pfx", ".lock"}
             or candidate.name
-            in {"AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "CONTRIBUTING"}
-            or (candidate.parent == Path(".agents") and candidate.suffix == ".md")
-            or path.startswith(".github/ISSUE_TEMPLATE/")
-            or path.lower() == ".github/pull_request_template.md"
+            in {"pnpm-lock.yaml", "package-lock.json", "npm-shrinkwrap.json", "go.sum"}
         )
+        return path in self.targets or not protected and path in self.tracked
 
     def model(self, scope, previous, *, completed):
         expected = scope.ids - previous
@@ -369,11 +393,16 @@ class QueueAudit:
             limit = normalized.get("limit")
             if limit is None or (type(limit) is int and limit > 200):
                 normalized["limit"] = 200
-        signature = name, json.dumps(normalized, sort_keys=True)
         if self.halt_reason:
             raise RuntimeError(self.halt_reason)
         if self.hold_reason:
             raise IssueHold(self.hold_reason)
+        state = self.fingerprint() if self.worktree else None
+        if state != self.worktree_state:
+            self.worktree_state = state
+            self.tool_results.clear()
+            self.repeat_replayed = False
+        signature = state, name, json.dumps(normalized, sort_keys=True)
         if signature in self.tool_results:
             repeated = f"exact repeated tool call: {name} {path or ''}".rstrip()
             if self.repeat_replayed:
@@ -408,28 +437,20 @@ class QueueAudit:
                     f"Earlier result:\n{earlier}"
                 ),
             )
-        reason = None
-        if (
-            name in MUTATIONS
-            and not self.in_scope(path)
-            and not (name == "delete" and path in self.cleanup_paths)
+        lexical = (
+            Path(os.path.abspath(self.worktree / raw_path.lstrip("/")))
+            if self.worktree and isinstance(raw_path, str)
+            else None
+        )
+        if lexical is not None and Path(raw_path).is_relative_to(self.worktree):
+            lexical = Path(os.path.abspath(raw_path))
+        if name in MUTATIONS and (
+            not self.can_write(path)
+            or lexical is None
+            or not lexical.is_relative_to(self.worktree)
+            or not self.can_write(lexical.relative_to(self.worktree).as_posix())
         ):
-            targets = ", ".join(sorted(self.targets)) or "(none listed)"
-            directories = ", ".join(f"{root}/" for root in sorted(self.directories))
-            reason = (
-                f"write outside brief scope: {name} {path or raw_path}. "
-                f"Allowed issue paths: {targets}."
-            )
-            if directories:
-                reason += f" Allowed issue directories: {directories}."
-        elif (
-            name in MUTATIONS - {"delete"}
-            and path not in self.targets
-            and is_unit_test_path(path)
-        ):
-            reason = f"unit or mock test must be named explicitly in the issue: {path}"
-        if reason:
-            value = f"REJECTED: {reason}"
+            value = f"REJECTED: protected or untracked path not named in issue: {path or raw_path}"
             self.after_tool(name, args, value, "rejected", signature=signature)
             return signature, ("rejected", value)
         return signature, None
@@ -462,22 +483,6 @@ class QueueAudit:
             or name == "run_check"
             and value.startswith("exec failed:")
         )
-        if (
-            not self.targets
-            and status == "success"
-            and not (failed or missing)
-            and path not in (None, ".")
-            and ".git" not in Path(path).parts
-        ):
-            candidate = self.worktree / path
-            if name == "ls" and candidate.is_dir():
-                self.directories.add(Path(path))
-            elif (
-                name == "read_file" and args.get("ref") is None and candidate.is_file()
-            ):
-                self.discovered_files.add(path)
-                if Path(path).parent != Path("."):
-                    self.directories.add(Path(path).parent)
         self.emit(
             "tool",
             name=name,
@@ -499,6 +504,3 @@ class QueueAudit:
             mutation_applied or (name == "run_check" and signature is not None)
         ):
             self.no_progress_turns = 0
-        if mutation_applied:
-            self.tool_results.clear()
-            self.repeat_replayed = False

@@ -36,6 +36,9 @@
     "arii/remote-server#1377": "Explicit hold: non-remote-server pipeline generalization/design",
     "arii/sf-promises#126": "Needs live database access unavailable in this sandbox (10 failed attempts); re-enable when an integration DB is reachable"
   },
+  "repo_setup_commands": {
+    "arii/boomtick": ["python3 -m dev_tools.schema_gen"]
+  },
   "repo_integration_commands": {
     "arii/remote-server": [
       "pnpm install --frozen-lockfile",
@@ -46,27 +49,49 @@
       "python3 -m backend.validate_config",
       "curl --disable --fail --silent --show-error --max-time 10 --noproxy '*' --unix-socket /run/twt/gateway.sock http://twt/v1/models",
       "pnpm --filter frontend lint",
+      "npx tsc --noEmit",
       "pnpm --filter frontend build",
-      "pnpm --filter buttons-pair lint"
+      "pnpm --filter buttons-pair lint",
+      "pnpm --filter localform-ai-extension run build"
     ],
     "arii/boomtick": [
       "pnpm install --frozen-lockfile",
+      "pnpm --filter @arii/boomtick-mcp run lint",
+      "pnpm --filter @arii/boomtick-mcp run type-check",
+      "pnpm --filter @arii/boomtick-workflows run lint",
+      "pnpm run type-check:ts",
+      "pnpm run lint:python",
+      "pnpm run type-check:python",
+      "pnpm run lint:format",
       "pnpm --filter @arii/boomtick-mcp run test src/mcp/http.test.ts src/lib/session_manager.roundtrip.test.ts",
       "pnpm --filter @arii/boomtick-workflows run test src/gateway.test.ts",
-      "python3 -m pytest cli/tests"
+      "pnpm run test:python"
     ],
     "arii/portfolio": [
       "pnpm install --frozen-lockfile",
+      "pnpm run lint",
       "pnpm run type-check",
       "pnpm run build",
       "pnpm run test:smoke"
     ],
     "arii/tech-dancer": [
       "pnpm install --frozen-lockfile",
+      "pnpm run lint",
+      "pnpm run type-check",
+      "pnpm run lint:python",
+      "pnpm run type-check:python",
+      "pnpm run lint:ox",
       "pnpm run build",
       "pnpm run test:e2e"
     ],
-    "arii/hrm": ["pnpm install --frozen-lockfile", "pnpm run test:integration"]
+    "arii/hrm": [
+      "pnpm install --frozen-lockfile",
+      "./scripts/ci/run-linter.sh",
+      "pnpm run type-check --pretty false",
+      "./scripts/ci/run-build.sh",
+      "pnpm run test:integration"
+    ],
+    "arii/sf-promises": ["pytest tests/ -v --timeout=120 -rs"]
   },
   "runtime_command": [],
   "worker_python": "/opt/venvs/td/bin/python",
