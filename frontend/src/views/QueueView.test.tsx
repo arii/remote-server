@@ -66,7 +66,7 @@ describe('queue row (issue #853)', () => {
     expect(withGates).toContain('repair worker is busy');
   });
 
-  it('hides dispatch on gate-blocked rows but keeps unchecked rows dispatchable', () => {
+  it('disables dispatch on gate-blocked and unchecked rows', () => {
     const blocked = renderToStaticMarkup(
       <QueueRow
         item={mkItem()}
@@ -78,12 +78,13 @@ describe('queue row (issue #853)', () => {
       />,
     );
     expect(blocked).toContain('data-testid="queue-blocked-remote-server-853"');
-    expect(blocked).not.toContain('data-testid="queue-dispatch"');
+    expect(blocked).toContain('data-testid="queue-dispatch" disabled=""');
+    expect(blocked).toContain('needs human review');
     expect(blocked).toContain('>Blocked<');
     const unchecked = renderToStaticMarkup(
       <QueueRow item={mkItem()} gates={null} ready={null} onDispatch={noop} onCancel={noop} onGates={noop} />,
     );
-    expect(unchecked).toContain('data-testid="queue-dispatch"');
+    expect(unchecked).toContain('data-testid="queue-dispatch" disabled=""');
   });
 });
 
@@ -93,7 +94,7 @@ describe('queue repo group (issue #853)', () => {
       <QueueRepoGroup
         group={{ repo: 'tech-dancer', items: [mkItem({ repo: 'tech-dancer', issue: 4848 })] }}
         gatesByKey={{}}
-        readyByKey={{}}
+        readyByKey={{ 'tech-dancer#4848': true }}
         onDispatch={noop}
         onDispatchNext={noop}
         onCancel={noop}

@@ -38,11 +38,9 @@ export function queueListActive(items: DispatchItem[]): boolean {
 }
 
 // A row the gates check marked not-ready must not be offered for
-// dispatch anywhere in the console: the row tap, the per-repo tap
-// and Dispatch-all all skip it. Unknown (never checked) rows stay
-// eligible; the server still re-checks live on every start.
+// dispatch anywhere in the console until its gate explicitly reports ready.
 export function gateBlocked(ready: boolean | null | undefined): boolean {
-  return ready === false;
+  return ready !== true;
 }
 
 // Next dispatchable item in a group: the first queued, unblocked row.
@@ -58,10 +56,7 @@ export function nextDispatchable(
   );
 }
 
-// Cross-group sweep for Dispatch-all: every queued, unblocked row
-// across every group, in group/item order. Gates stay server-side
-// (each start re-checks live; 409s report per item), so the sweep
-// needs no gate snapshot to be correct.
+// Cross-group sweep for Dispatch-all: every queued row confirmed ready.
 export function allQueuedAcrossGroups(
   groups: DispatchRepoGroup[],
   readyByKey: Record<string, boolean> = {},

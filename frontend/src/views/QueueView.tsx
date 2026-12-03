@@ -65,7 +65,7 @@ export function QueueHeader({
               ? count > 0
                 ? 'Nothing ready to dispatch'
                 : 'Nothing queued'
-              : 'Dispatch every queued item; blocked ones report per item'
+              : 'Dispatch queued items whose gates report ready'
           }
           onClick={onDispatchAll}
         >
@@ -150,6 +150,9 @@ export function QueueRow({
           Blocked
         </span>
       )}
+      {item.state === 'queued' && ready === null && (
+        <span className="row-meta">Readiness not checked.</span>
+      )}
       <p className="row-meta">{queueRowMeta(item)}</p>
       {gates && gates.length > 0 && (
         <ul className="row-meta" data-testid={`queue-gates-${item.repo}-${item.issue}`}>
@@ -159,10 +162,11 @@ export function QueueRow({
         </ul>
       )}
       <div className="actions">
-        {actions.dispatch && !blocked && (
+        {actions.dispatch && (
           <button
             type="button"
             data-testid="queue-dispatch"
+            disabled={blocked}
             onClick={() => onDispatch(item)}
           >
             {item.state === 'queued' ? 'Dispatch' : 'Re-dispatch'}

@@ -30,6 +30,8 @@ import re
 import threading
 import time
 
+from backend.gh import repo_gh, run_gh, run_gh_json
+
 # States for one (repo, issue) queue item.
 QUEUED = "queued"
 RUNNING = "running"
@@ -365,7 +367,6 @@ def read_repo_gates(repo: str, gh_runner=None) -> dict:
     False keeps dispatch blocked with the reason visible.
     """
     from backend.core.validation import validate_repo_name
-    from backend.gh import repo_gh, run_gh_json
 
     try:
         name = validate_repo_name(repo)
@@ -458,7 +459,7 @@ def readiness(
         reasons.append("no checkout for this repo (clone it first)")
     except (ValueError, RuntimeError) as exc:
         gates["checkout"] = {"branch": "", "clean": False}
-        reasons.append(str(exc)[:200])
+        reasons.append(str(exc))
 
     with _lock:
         _ensure_loaded_locked()
@@ -490,6 +491,7 @@ def readiness(
     repo_idle = bool(gates.get("repo_idle"))
     protection_ok = bool(gates.get("protection", {}).get("ok"))
 
+    preview = {}
     try:
         preview = verify_preview(issue, repo)
         gates["verify"] = {
@@ -505,7 +507,7 @@ def readiness(
         if not preview.get("allowlisted"):
             if preview.get("command"):
                 reasons.append(
-                    f"verify command not allowlisted: {preview.get('error', '')}"[:200]
+                    f"verify command not allowlisted: {preview.get('error', '')}"
                 )
             else:
                 can_scaffold = (
@@ -535,8 +537,6 @@ def readiness(
                     body = preview.get("body")
                     if not body:
                         try:
-                            from backend.gh import repo_gh, run_gh_json
-
                             gh = repo_gh(repo)
                             row = run_gh_json(
                                 gh,
@@ -572,7 +572,7 @@ def readiness(
                         reasons.append(
                             f"issue is not scaffolded for repair: {reason_detail}; "
                             f"add 'Target Files' + 'Verification Command' "
-                            f"sections (Deterministic Task template)"[:300]
+                            f"sections (Deterministic Task template)"
                         )
                     else:
                         formatted = format_scaffold_sections(
@@ -581,8 +581,6 @@ def readiness(
                         )
                         new_body = (body.rstrip() + "\n\n" + formatted).strip()
                         try:
-                            from backend.gh import repo_gh, run_gh
-
                             gh = repo_gh(repo)
                             run_gh(
                                 gh,
@@ -614,60 +612,43 @@ def readiness(
                             else:
                                 if preview.get("command"):
                                     reasons.append(
-                                        f"verify command not allowlisted: {preview.get('error', '')}"[
-                                            :200
-                                        ]
+                                        f"verify command not allowlisted: {preview.get('error', '')}"
                                     )
                                 else:
                                     reasons.append(
                                         f"issue is not scaffolded for repair: "
                                         f"{preview.get('error') or 'no verify command'}; "
                                         f"add 'Target Files' + 'Verification Command' "
-                                        f"sections (Deterministic Task template)"[:300]
+                                        f"sections (Deterministic Task template)"
                                     )
                         except Exception as exc:
-                            reasons.append(
-                                f"failed to update issue scaffold: {exc}"[:200]
-                            )
+                            reasons.append(f"failed to update issue scaffold: {exc}")
                 else:
                     reasons.append(
                         f"issue is not scaffolded for repair: "
                         f"{preview.get('error') or 'no verify command'}; "
                         f"add 'Target Files' + 'Verification Command' "
-                        f"sections (Deterministic Task template)"[:300]
+                        f"sections (Deterministic Task template)"
                     )
     except Exception as exc:
         gates["verify"] = {"command": "", "allowlisted": False}
-        reasons.append(f"could not read verify command: {exc}"[:200])
+        reasons.append(f"could not read verify command: {exc}")
 
+    label_ready = None
     # Auto-promote trusted Agent Ledger intake issues to ready (#1789)
     try:
-        current_body = preview.get("body") if isinstance(preview, dict) else ""
-        if not current_body:
-            try:
-                from backend.gh import repo_gh, run_gh_json
-
-                gh = repo_gh(repo)
-                row = run_gh_json(
-                    gh,
-                    [
-                        "issue",
-                        "view",
-                        str(issue),
-                        "--repo",
-                        gh,
-                        "--json",
-                        "body",
-                    ],
-                    timeout=60,
-                    runner=gh_runner,
-                )
-                current_body = row.get("body", "") if isinstance(row, dict) else ""
-            except Exception:
-                current_body = ""
+        gh = repo_gh(repo)
+        row = run_gh_json(
+            gh,
+            ["issue", "view", str(issue), "--repo", gh, "--json", "body,labels"],
+            timeout=60,
+            runner=gh_runner,
+        )
+        current_body = row.get("body") or ""
+        label_ready = any(label["name"] == "ready" for label in row["labels"])
 
         trusted_source = extract_intake_source(current_body)
-        if trusted_source:
+        if trusted_source and not label_ready:
             from backend.parse_task_spec import (
                 TaskSpecError,
                 parse_task_spec,
@@ -687,9 +668,6 @@ def readiness(
 
             if spec_error is None:
                 try:
-                    from backend.gh import repo_gh, run_gh
-
-                    gh = repo_gh(repo)
                     run_gh(
                         gh,
                         [
@@ -703,6 +681,7 @@ def readiness(
                         ],
                         runner=gh_runner,
                     )
+                    label_ready = True
                     with _lock:
                         item = _items.get(_key(repo, issue))
                         if item is not None:
@@ -710,7 +689,7 @@ def readiness(
                             item["detail"] = ""
                             _persist_locked()
                 except Exception as exc:
-                    reasons.append(f"failed to add ready label: {exc}"[:200])
+                    reasons.append(f"failed to add ready label: {exc}")
             else:
                 failure_detail = f"trusted intake validation failed: {spec_error}"
                 with _lock:
@@ -719,9 +698,6 @@ def readiness(
                         item["detail"] = failure_detail
                         _persist_locked()
                 try:
-                    from backend.gh import repo_gh, run_gh
-
-                    gh = repo_gh(repo)
                     run_gh(
                         gh,
                         [
@@ -737,8 +713,12 @@ def readiness(
                     )
                 except Exception:
                     pass
-    except Exception:
-        pass
+    except Exception as exc:
+        reasons.append(f"could not read GitHub issue readiness: {exc}")
+
+    gates["github_ready"] = label_ready
+    if label_ready is False:
+        reasons.append("GitHub issue does not have the ready label")
 
     return {"ready": len(reasons) == 0, "reasons": reasons, "gates": gates}
 
