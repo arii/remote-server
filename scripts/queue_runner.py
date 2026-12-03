@@ -48,11 +48,7 @@ class LedgerError(SafetyStop):
     """A ledger inconsistency that should park the issue."""
 
 
-class ReceiptSafetyStop(SafetyStop):
-    """Receipt accounting must be reconciled before the queue continues."""
-
-
-class IssueReceiptStop(ReceiptSafetyStop, LedgerError):
+class IssueReceiptStop(LedgerError):
     pass
 
 
@@ -209,7 +205,12 @@ def refresh_spend(scope):
 
 
 def check_budget(scope, cap):
-    paid = refresh_spend(scope)
+    try:
+        paid = refresh_spend(scope)
+    except IssueReceiptStop:
+        raise
+    except (LedgerError, ValueError, KeyError, TypeError) as error:
+        raise IssueReceiptStop(str(error)) from error
     if paid >= cap:
         raise BudgetStop(f"recorded spend cap reached: ${paid:.8f} / ${cap:.2f}")
     return paid
@@ -253,12 +254,10 @@ def install_budget_guard(
             audit.require_valid()
         try:
             return check_budget(twt_receipts.current.get(), cap)
-        except (LedgerError, ValueError, KeyError, TypeError) as error:
+        except IssueReceiptStop as error:
             if receipt_stops is not None:
                 receipt_stops.append(str(error))
-            if isinstance(error, IssueReceiptStop):
-                raise
-            raise IssueReceiptStop(str(error)) from error
+            raise
         except BudgetStop:
             if stops is not None:
                 stops.append("cap")
@@ -485,8 +484,6 @@ def issue_safety(status, status_path, key, *, park=True):
         yield
     except IssueReceiptStop as error:
         defer_receipts(status, status_path, key, str(error), resume=park)
-    except ReceiptSafetyStop:
-        raise
     except SafetyStop as error:
         reason = ci_fetch_error(error)
         failures = status.setdefault("issue_failures", {})
@@ -1803,7 +1800,7 @@ def recover(job_dir):
             if scope.error:
                 raise IssueReceiptStop(scope.error)
         result = coverage(state)
-    except (IssueReceiptStop, ValueError, KeyError, TypeError) as error:
+    except (IssueReceiptStop, OSError, ValueError, KeyError, TypeError) as error:
         result = {"reconciled": False, "issue_receipt_stop": True, "error": str(error)}
     except Exception as error:
         result = {"reconciled": False, "error": f"{type(error).__name__}: {error}"}
@@ -2207,9 +2204,9 @@ def review_worker(directory):
             stopped = True
     try:
         if not coverage(state)["reconciled"]:
-            raise SafetyStop("PR review receipts did not reconcile")
-    except IssueReceiptStop as error:
-        unavailable = error
+            raise IssueReceiptStop("PR review receipts did not reconcile")
+    except (IssueReceiptStop, OSError, ValueError, KeyError, TypeError) as error:
+        unavailable = IssueReceiptStop(str(error))
     if isinstance(unavailable, IssueReceiptStop):
         write_json(
             directory / "review-result.json", {"issue_receipt_stop": str(unavailable)}
@@ -2350,21 +2347,27 @@ def reconcile_job(config, source, directory, runtime_directory):
             text=True,
         )
         process.communicate(source)
-    result = read_json(recovery) if recovery.exists() else {}
-    if process.returncode == 2 and result.get("issue_receipt_stop") is True:
-        raise IssueReceiptStop(result["error"])
-    if process.returncode != 0 or result.get("reconciled") is not True:
-        raise ReceiptSafetyStop("startup receipt reconciliation failed")
-    summary_path = directory / "summary.json"
-    if summary_path.exists():
-        summary = read_json(summary_path)
-        if summary.get("attempt_id") == read_json(directory / "job.json").get(
-            "attempt_id"
-        ):
-            discard_saved_audit_failure(directory, summary)
-            summary["reconciliation"] = result
-            sync_to_canonical_ledger(directory, summary)
-            write_json(summary_path, summary)
+    try:
+        result = read_json(recovery) if recovery.exists() else {}
+        if process.returncode != 0 or result.get("reconciled") is not True:
+            raise IssueReceiptStop(
+                result.get("error")
+                or f"receipt reconciliation exited {process.returncode} without verified evidence"
+            )
+        summary_path = directory / "summary.json"
+        if summary_path.exists():
+            summary = read_json(summary_path)
+            if summary.get("attempt_id") == read_json(directory / "job.json").get(
+                "attempt_id"
+            ):
+                discard_saved_audit_failure(directory, summary)
+                summary["reconciliation"] = result
+                sync_to_canonical_ledger(directory, summary)
+                write_json(summary_path, summary)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise IssueReceiptStop(
+            f"invalid saved receipt reconciliation: {error}"
+        ) from error
     return result
 
 
@@ -2556,7 +2559,7 @@ def drop_closed_issue(config, root, status, key):
     try:
         drop_issue_job(config, root, status, key)
         cleanup_closed_issue(config, key)
-    except (SafetyStop, OSError, ValueError) as error:
+    except (SafetyStop, OSError, ValueError, KeyError, TypeError) as error:
         reason = ci_fetch_error(error)
         if pending.get(key) != reason:
             pending[key] = reason
@@ -4519,6 +4522,13 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     and job.get("harness")
                     and recovery.get("direct_response_ids")
                     and not summary.get("result", {}).get("submit_url")
+                    and summary.get("halt_reasons")
+                    in (
+                        [
+                            "SafetyStop: receipt ownership does not match the issue ledger exactly"
+                        ],
+                        ["'twt_trace_ids'"],
+                    )
                     and recovery["cost_usd"] < issue_cap(config, current)
                 )
                 if (

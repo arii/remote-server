@@ -25,6 +25,32 @@ from scripts import queue_runner
 
 
 class ReceiptTimeoutRecovery(unittest.TestCase):
+    def test_failed_reconciliation_process_blocks_only_its_issue(self):
+        key, unrelated = "owner/repo#1", "owner/other#2"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory = root / "owner_repo-1"
+            directory.mkdir()
+            status = {"active": {key: 1, unrelated: 2}}
+            recovery = {"reconciled": False, "error": "OSError: receipt is unreadable"}
+            with (
+                patch.object(queue_runner, "worker_command", return_value=["worker"]),
+                patch.object(queue_runner.subprocess, "Popen") as popen,
+            ):
+                process = popen.return_value
+                process.returncode = 2
+                process.communicate.side_effect = lambda _: queue_runner.write_json(
+                    directory / "recovery.json", recovery
+                )
+                with queue_runner.supervisor_lock(root, root / "status.json"):
+                    with queue_runner.issue_safety(status, root / "status.json", key):
+                        queue_runner.reconcile_job({}, "", directory, directory)
+            self.assertFalse((root / "STOP").exists())
+            self.assertEqual(queue_runner.active_claims(status), {unrelated: 2})
+            self.assertEqual(
+                status["receipt_retries"][key]["reason"], recovery["error"]
+            )
+
     def test_missing_trace_discards_result_without_stopping_other_issues(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
