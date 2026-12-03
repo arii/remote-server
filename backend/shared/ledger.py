@@ -22,7 +22,7 @@ from backend.shared import pricing
 
 # EVAL_LEDGER lets parallel eval gates isolate their ledgers; the eval
 # scorer reads the same knob, so writer and scorer stay consistent.
-def state_dir():
+def _shared_state_dir():
     """Writable state dir for the run ledger + traces.
 
     DEEP_AGENT_STATE_DIR points it at persisted storage (the buttons
@@ -32,8 +32,30 @@ def state_dir():
     return os.environ.get("DEEP_AGENT_STATE_DIR") or cli.deep_agent_dir()
 
 
+def state_dir():
+    return os.environ.get("DEEP_AGENT_JOB_STATE_DIR") or _shared_state_dir()
+
+
 def current_path():
-    return os.environ.get("EVAL_LEDGER") or os.path.join(state_dir(), "ledger.jsonl")
+    if queue_owner():
+        return os.environ["CANONICAL_LEDGER_PATH"]
+    return os.environ.get("EVAL_LEDGER") or os.path.join(
+        _shared_state_dir(), "ledger.jsonl"
+    )
+
+
+def queue_owner():
+    return os.environ.get("DEEP_AGENT_QUEUE_OWNER")
+
+
+def owns_row(row):
+    owner = queue_owner()
+    return not owner or row.get("queue_owner") == owner
+
+
+def owned_row(row, owner=None):
+    owner = owner or queue_owner()
+    return {**row, "queue_owner": owner} if owner else row
 
 
 @contextmanager
@@ -419,7 +441,7 @@ def record(
         }
         path = current_path()
         with locked(path):
-            append_rows_locked(path, [entry])
+            append_rows_locked(path, [owned_row(entry)])
         return entry
     except Exception as exc:  # noqa: BLE001 - ledger must never break a run
         print(f"ledger record failed: {exc}", file=sys.stderr)

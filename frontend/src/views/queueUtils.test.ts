@@ -45,14 +45,14 @@ describe('queueListActive (issue #853)', () => {
 });
 
 describe('nextDispatchable (issue #853)', () => {
-  it('picks the first queued row, null when nothing is queued', () => {
+  it('picks the first ready queued row, null when nothing is queued', () => {
     expect(
-      nextDispatchable({ repo: 'r', items: [mkItem({ state: 'running' }), mkItem({ issue: 7 })] }),
+      nextDispatchable({ repo: 'r', items: [mkItem({ state: 'running' }), mkItem({ issue: 7 })] }, { 'remote-server#7': true }),
     ).toMatchObject({ issue: 7 });
     expect(nextDispatchable({ repo: 'r', items: [mkItem({ state: 'done' })] })).toBeNull();
   });
 
-  it('skips gate-blocked rows but keeps unchecked ones eligible', () => {
+  it('skips both gate-blocked and unchecked rows', () => {
     const group = {
       repo: 'r',
       items: [
@@ -61,18 +61,18 @@ describe('nextDispatchable (issue #853)', () => {
         mkItem({ repo: 'r', issue: 3 }),
       ],
     };
-    expect(nextDispatchable(group, { 'r#1': false })).toMatchObject({ issue: 2 });
+    expect(nextDispatchable(group, { 'r#1': false, 'r#2': true })).toMatchObject({ issue: 2 });
     expect(nextDispatchable(group, { 'r#1': false, 'r#2': false, 'r#3': false })).toBeNull();
-    expect(nextDispatchable(group)).toMatchObject({ issue: 1 });
+    expect(nextDispatchable(group)).toBeNull();
   });
 });
 
 describe('gateBlocked', () => {
-  it('treats only an explicit false as blocked', () => {
+  it('allows only explicit readiness', () => {
     expect(gateBlocked(false)).toBe(true);
     expect(gateBlocked(true)).toBe(false);
-    expect(gateBlocked(null)).toBe(false);
-    expect(gateBlocked(undefined)).toBe(false);
+    expect(gateBlocked(null)).toBe(true);
+    expect(gateBlocked(undefined)).toBe(true);
   });
 });
 
@@ -110,7 +110,9 @@ describe('cross-group dispatch sweep (issue #882)', () => {
       mkItem({ repo: 'portfolio', issue: 2, state: 'failed' }),
       mkItem({ repo: 'remote-server', issue: 7 }),
     ]);
-    expect(allQueuedAcrossGroups(groups).map((i) => `${i.repo}#${i.issue}`)).toEqual([
+    expect(allQueuedAcrossGroups(groups, {
+      'portfolio#9': true, 'remote-server#7': true, 'tech-dancer#3': true,
+    }).map((i) => `${i.repo}#${i.issue}`)).toEqual([
       'portfolio#9',
       'remote-server#7',
       'tech-dancer#3',
@@ -126,7 +128,7 @@ describe('cross-group dispatch sweep (issue #882)', () => {
   it('excludes gate-blocked rows from the dispatch-all sweep', () => {
     const groups = groupQueueByRepo([mkItem({ issue: 1 }), mkItem({ issue: 2 })]);
     expect(
-      allQueuedAcrossGroups(groups, { 'remote-server#1': false }).map((i) => i.issue),
+      allQueuedAcrossGroups(groups, { 'remote-server#1': false, 'remote-server#2': true }).map((i) => i.issue),
     ).toEqual([2]);
   });
 

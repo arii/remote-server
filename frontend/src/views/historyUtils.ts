@@ -126,8 +126,8 @@ export function epochOf(at: number | string | undefined): number {
 }
 
 function jobStatus(j: JobRecord): string {
-  if (j.done === true && typeof j.exit_code === 'number' && j.exit_code !== 0) {
-    return `failed (exit ${j.exit_code})`;
+  if (j.done === true && typeof j.exit_code === 'number') {
+    return j.exit_code === 0 ? 'done' : `failed (exit ${j.exit_code})`;
   }
   if (j.status) return j.status;
   if (j.state) return j.state;

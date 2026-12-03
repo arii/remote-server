@@ -6,7 +6,6 @@ import json
 import math
 import os
 import sys
-import tempfile
 import threading
 import time
 import urllib.request
@@ -217,6 +216,7 @@ def _settled_rows():
                         continue
                     if (
                         _owns_receipts(row)
+                        and ledger.owns_row(row)
                         and row.get("extra", {}).get("twt_receipt_reconciled") is True
                         and _known_cost(row)
                         and row.get("cost_basis") != "upper_bound"
@@ -298,30 +298,36 @@ def _merge_receipts_locked(
             trace_ids = set(row.get("usage", {}).get("twt_trace_ids", []))
             if not trace_ids.intersection(ids):
                 continue
-            if not trace_ids.issubset(ids) or represented.intersection(trace_ids):
+            if (
+                not ledger.owns_row(row)
+                or not trace_ids.issubset(ids)
+                or represented.intersection(trace_ids)
+            ):
                 raise ValueError("TwT receipt IDs overlap ledger rows or runs")
             represented.update(trace_ids)
         for trace_id in sorted(set(ids) - represented):
             rows.append(
-                {
-                    "kind": "deep-agent-run",
-                    "ts": time.time(),
-                    "script": "twt_receipts.py",
-                    "model": "default",
-                    "provider": "ollama" if trace_id in local_ids else "twt",
-                    "thread_id": run_id,
-                    "duration_s": round(time.time() - started, 1),
-                    "tool_calls": [],
-                    "tool_results": [],
-                    "usage": {"twt_trace_ids": [trace_id]},
-                    "cost_usd": None,
-                    "metered": trace_id not in local_ids,
-                    "final_preview": "",
-                    "extra": {
-                        "llm_call": True,
-                        "error": "response not delivered before pipeline shutdown",
-                    },
-                }
+                ledger.owned_row(
+                    {
+                        "kind": "deep-agent-run",
+                        "ts": time.time(),
+                        "script": "twt_receipts.py",
+                        "model": "default",
+                        "provider": "ollama" if trace_id in local_ids else "twt",
+                        "thread_id": run_id,
+                        "duration_s": round(time.time() - started, 1),
+                        "tool_calls": [],
+                        "tool_results": [],
+                        "usage": {"twt_trace_ids": [trace_id]},
+                        "cost_usd": None,
+                        "metered": trace_id not in local_ids,
+                        "final_preview": "",
+                        "extra": {
+                            "llm_call": True,
+                            "error": "response not delivered before pipeline shutdown",
+                        },
+                    }
+                )
             )
         missing = set()
         for row in rows:
@@ -396,32 +402,15 @@ def _merge_receipts_locked(
                 row["usage"]["reported_cost_usd"] = cost
                 row["usage"]["twt_receipt_costs"] = dict(zip(trace_ids, charges))
             row["cost_usd"] = cost
-        temporary = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=path.parent,
-                prefix="." + path.name + ".",
-                delete=False,
-            ) as out:
-                temporary = out.name
-                for row in rows:
-                    if isinstance(row, dict):
-                        out.write(json.dumps(row) + "\n")
-                    else:
-                        out.write(row if row.endswith("\n") else row + "\n")
-                out.flush()
-                os.fsync(out.fileno())
-            os.replace(temporary, path)
-            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-        finally:
-            if temporary is not None:
-                Path(temporary).unlink(missing_ok=True)
+        ledger.replace_lines_locked(
+            path,
+            (
+                ledger.encode_row(row)
+                if isinstance(row, dict)
+                else (row if row.endswith("\n") else row + "\n").encode("utf-8")
+                for row in rows
+            ),
+        )
     return sorted(missing)
 
 
@@ -461,6 +450,11 @@ class ReceiptRun:
                             "base_url": self.base_url,
                             "started": self.started,
                             "ledger_path": ledger.current_path(),
+                            **(
+                                {"queue_owner": ledger.queue_owner()}
+                                if ledger.queue_owner()
+                                else {}
+                            ),
                             "local_only": local_only,
                             "uds": self.uds,
                             "cost_ceiling": cost_ceiling,
@@ -635,6 +629,8 @@ def run(run_id):
 
 def main():
     entries = [json.loads(line) for line in Path(sys.argv[1]).read_text().splitlines()]
+    if any(row.get("queue_owner") for row in entries):
+        raise SystemExit("Recover queue receipts through queue_runner --recover.")
     os.environ["EVAL_LEDGER"] = entries[0]["ledger_path"]
     scope = ReceiptRun(entries[0]["run_id"], entries[0]["base_url"])
     scope.path = Path(sys.argv[1])

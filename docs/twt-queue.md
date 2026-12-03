@@ -6,6 +6,9 @@ time. It requires the merged bounded-receipt contract in `twt_receipts.py` and a
 TwT gateway that emits `cost_basis: upper_bound`. The supervisor uses Python's
 standard library and `gh`; the worker needs the normal deep-agent dependencies,
 canonical `td`, GitHub authentication and TwT access in its own runtime.
+Submitting a PR requires the worker's current queue claim, successful
+verification, and reconciled receipts under the issue cap. A standalone
+pipeline invocation cannot bypass those requirements with environment variables.
 
 ## Configuration
 

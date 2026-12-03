@@ -5,8 +5,8 @@ and reach for an LLM only for judgment/explanation/summarization. When an
 LLM is needed, this module picks the cheapest feasible one:
 
   1. S5_LOCAL_ONLY=1 forces local Ollama, otherwise explicit prefer wins,
-  2. otherwise local Ollama via TwT (``ASK_MODEL``, default qwen3:8b) when reachable,
-  3. otherwise Tokens with Taste's free-first, Nebius-last waterfall.
+  2. otherwise the configured TwT gateway owns hosted model selection,
+  3. with no gateway configured, prefer a reachable local Ollama.
 
 Explicit OpenRouter/Nebius preferences remain available for diagnostics;
 the automatic route never connects directly to either provider.
@@ -16,31 +16,23 @@ deep-agent venv. Never touches secrets — no API keys in specs, kwargs, or
 logs; the caller passes its own key to ChatOpenAI from the environment.
 
 Env contract:
-  ASK_MODEL (default qwen3:8b), OLLAMA_URL (default http://ollama:11434),
+  ASK_MODEL (optional override), OLLAMA_URL (default http://ollama:11434),
   S5_LOCAL_ONLY=1 (Ollama only; reject cloud models and remote overrides),
   OLLAMA_NUM_CTX (optional Ollama context window; server default when unset),
   TWT_BASE_URL (default http://127.0.0.1:8000/v1); local calls use
   the TwT gateway's sibling /local native-Ollama endpoint,
-  NEBIUS_MODEL (default zai-org/GLM-5.3-Flash),
+  NEBIUS_MODEL (optional override),
   NEBIUS_BASE_URL (default https://api.tokenfactory.nebius.com/v1),
   NEBIUS_API_KEY (required for the nebius path),
   OPENROUTER_API_KEY (required for OpenRouter), OPENROUTER_MODEL
-  (default openrouter/free), OPENROUTER_ALLOW_PAID=1 (allow paid models),
+  (optional override), OPENROUTER_ALLOW_PAID=1 (allow paid models),
   NEBIUS_ONLY=1 (legacy force-remote flag; now selects TwT),
   OLLAMA_STRICT=1 (fail instead of falling back).
   NEBIUS_SPEND_CAP_USD (lifetime metered cap, default $5.00
   when unset; 0 blocks every metered call).
 
-Routing ladder (policy, 2026-11-02):
-  deterministic command -> Ollama qwen3:8b -> Ollama qwen3:14b ->
-  API-token LLM. The 14b tier is selected today by setting
-  ASK_MODEL=qwen3:14b (no separate code path); it becomes the
-  default significant-local tier once tok/s is measured on the
-  5850U after the terminal rebuild (#246).
-  Route to the API-token model only when the task needs
-  write-mode multi-step execution, context the 8b window cannot
-  hold, or judged output the 8b eval gate does not cover.
-  OLLAMA_STRICT=1 keeps the box usable offline (fail, never cloud).
+Without a model override, hosted provider preferences are resolved from the
+TwT catalog. Ollama uses the local adapter's configured model.
 """
 
 import json
@@ -62,9 +54,7 @@ from backend.shared.pricing import PROVIDERS
 logger = logging.getLogger(__name__)
 
 DEFAULT_OLLAMA_URL = "http://ollama:11434"
-DEFAULT_OPENROUTER_MODEL = "openrouter/free"
 DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-DEFAULT_NEBIUS_MODEL = "zai-org/GLM-5.3-Flash"
 DEFAULT_NEBIUS_BASE_URL = "https://api.tokenfactory.nebius.com/v1"
 DEFAULT_TWT_BASE_URL = "http://127.0.0.1:8000/v1"
 # The TwT gateway accepts provider_models only on the default route.
@@ -236,9 +226,10 @@ def ollama_reachable(base_url=None, timeout=5):
 
 
 def _ollama_spec():
+    model = _env("ASK_MODEL") or _env("S5_TWT_OLLAMA_MODEL") or _default_ollama_model()
     return {
         "provider": "ollama",
-        "model": _env("ASK_MODEL", _default_ollama_model()),
+        "model": model,
         "base_url": _env("TWT_BASE_URL", DEFAULT_TWT_BASE_URL)
         .rstrip("/")
         .removesuffix("/v1")
@@ -313,10 +304,40 @@ def _remote_spec(provider, model, base_url, *, check_spend=True):
     return spec
 
 
+def _catalog_model(provider, *, free_only=False):
+    import httpx
+
+    base = _env("TWT_BASE_URL", DEFAULT_TWT_BASE_URL).rstrip("/")
+    with httpx.Client(timeout=5, **twt_transport.client_kwargs()) as client:
+        response = client.get(f"{base}/models")
+        response.raise_for_status()
+        catalog = response.json()["data"]
+    candidates = [
+        row
+        for row in catalog
+        if row.get("provider") == provider
+        and row.get("chat") is True
+        and isinstance(row.get("model_id"), str)
+        and row["model_id"]
+        and (not free_only or row.get("free") is True)
+    ]
+    if not candidates:
+        raise RuntimeError(f"No eligible {provider} model in the TwT catalog")
+    return min(
+        candidates,
+        key=lambda row: (
+            row.get("input_price") is None or row.get("output_price") is None,
+            (row.get("input_price") or 0) + (row.get("output_price") or 0),
+            -(row.get("context_length") or 0),
+            row["model_id"],
+        ),
+    )["model_id"]
+
+
 def _nebius_spec():
     return _remote_spec(
         "nebius",
-        _env("NEBIUS_MODEL", DEFAULT_NEBIUS_MODEL),
+        _env("NEBIUS_MODEL") or _catalog_model("nebius"),
         _env("NEBIUS_BASE_URL", DEFAULT_NEBIUS_BASE_URL),
     )
 
@@ -338,8 +359,13 @@ def _validate_openrouter_model(model):
 
 
 def _openrouter_spec():
-    model = _env("OPENROUTER_MODEL", DEFAULT_OPENROUTER_MODEL).strip()
-    _validate_openrouter_model(model)
+    model = _env("OPENROUTER_MODEL").strip()
+    if model:
+        _validate_openrouter_model(model)
+    else:
+        model = _catalog_model(
+            "openrouter", free_only=_env("OPENROUTER_ALLOW_PAID") != "1"
+        )
     return _remote_spec("openrouter", model, DEFAULT_OPENROUTER_BASE_URL)
 
 

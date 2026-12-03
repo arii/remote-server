@@ -1,17 +1,24 @@
 """Verification gate regression tests."""
 
-import importlib.util
-import os
 import tempfile
 import unittest
 from pathlib import Path
 
-from backend.shared.cli import repo_root
+from backend.shared.cli import bootstrap
 
-_SCRIPT = os.path.join(repo_root(), "deep-agent", "coder.py")
-_spec = importlib.util.spec_from_file_location("coder_under_test", _SCRIPT)
-coder = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(coder)
+bootstrap()
+
+import coder_verification as coder  # noqa: E402
+from pipeline import BLOCKED, Pipeline  # noqa: E402
+
+
+class SubmissionGate(unittest.TestCase):
+    def test_standalone_submit_blocks_before_initializing(self):
+        result = Pipeline(
+            ".", "Submit the verified patch", issue_id=1, submit_pr=True
+        ).run()
+        self.assertEqual(result["status"], BLOCKED)
+        self.assertIn("active queue claim", result["detail"])
 
 
 def make_worktree(tmp, files):

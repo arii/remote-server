@@ -727,7 +727,7 @@ export default function App() {
       setBadgeCounts({
         now: nowBadgeCount(feed),
         review: reviewBadgeCount(loadPrs()),
-        history: historyErrorCount(history.jobs, history.entries),
+        history: historyErrorCount(history.jobs, history.entries, repo),
         jobs: jobsActiveCount(jobs),
         queue: queueActiveCount(loadDispatchQueue().items),
       });
@@ -752,7 +752,7 @@ export default function App() {
           ? (prsRes.value ? reviewBadgeCount(prsRes.value.prs) : null)
           : prev.review,
         history: jobsRes.status === 'fulfilled' && ledgerRes.status === 'fulfilled'
-          ? historyErrorCount(jobsRes.value.jobs, ledgerRes.value.entries)
+          ? historyErrorCount(jobsRes.value.jobs, ledgerRes.value.entries, repo)
           : prev.history,
         jobs: jobsRes.status === 'fulfilled' ? jobsActiveCount(jobsRes.value.jobs) : prev.jobs,
         queue: queueRes.status === 'fulfilled'
@@ -917,6 +917,7 @@ export default function App() {
         {triageOpen && triageSection !== null && (
           <TriageDrawer
             open
+            historyErrors={badgeCounts.history}
             section={triageSection}
             onSectionChange={setTriageSection}
             onClose={() => {

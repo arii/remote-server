@@ -334,7 +334,15 @@ export default function JobSchedulesSection({
                 >
                   Resume all
                 </button>
-                {!g.rows.some((s) => s.enabled === false) && <span className="row-meta">All schedules are running.</span>}
+                {!g.rows.some((s) => s.enabled === false) &&
+                  !g.rows.some((s) => s.last_result?.ok === false) && (
+                    <span className="row-meta">All schedules are running.</span>
+                  )}
+                {g.rows.some((s) => s.last_result?.ok === false) && (
+                  <span className="row-meta">
+                    {g.rows.filter((s) => s.last_result?.ok === false).length} failed.
+                  </span>
+                )}
               </p>
               <ul className="session-list jobs-schedule-scroll">
                 {g.rows.map((s) => (

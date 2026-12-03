@@ -45,6 +45,9 @@ deep-agent/*
 !deep-agent/retrieval.py
 !deep-agent/chat_agent.py
 !deep-agent/issue_generator.py
+!deep-agent/coder_prompts.py
+!deep-agent/coder_tools.py
+!deep-agent/coder_verification.py
 !deep-agent/observe.py
 !deep-agent/trace_view.py
 !deep-agent/OBSERVABILITY.md

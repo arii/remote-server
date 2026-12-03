@@ -2,7 +2,7 @@ import type { InboxFeed } from './apiClient';
 import { isActionableAttention } from './attentionFilters';
 import type { DispatchItem, JobRecord, LedgerEntry } from './apiTypes';
 import type { PrRow } from './reviewTypes';
-import { facetCounts, toHistoryRows } from './views/historyUtils';
+import { facetCounts, inRepoScope, toHistoryRows } from './views/historyUtils';
 
 // Live nav-badge counts (issue #936): every counter derives from the
 // same payload its tab renders, fetched at the App level so the nav
@@ -64,9 +64,13 @@ export function reviewBadgeCount(prs: readonly PrRow[] | null | undefined): numb
 export function historyErrorCount(
   jobs: readonly JobRecord[] | null | undefined,
   entries: readonly LedgerEntry[] | null | undefined,
+  repo = '',
 ): number | null {
   if (!jobs || !entries) return null;
-  return facetCounts(toHistoryRows([...jobs], [...entries])).errors;
+  return facetCounts(toHistoryRows(
+    jobs.filter((job) => inRepoScope(job.repo, repo)),
+    entries.filter((entry) => inRepoScope(entry.repo, repo)),
+  )).errors;
 }
 
 /** Jobs badge: runs still active (not done). */

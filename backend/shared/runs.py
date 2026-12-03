@@ -144,6 +144,13 @@ _FAILURE_CLASSES = (
 )
 
 
+def _recorded_exit_code(extra):
+    code = extra.get("exit_code")
+    if isinstance(code, str) and re.fullmatch(r"[+-]?\d{1,4}", code.strip()):
+        return int(code)
+    return code if type(code) is int else None
+
+
 def _failure_class(extra):
     """Use recorded flags/codes first, then bounded error keywords."""
     explicit = extra.get("failure_class")
@@ -155,9 +162,7 @@ def _failure_class(extra):
         "claim_conflict",
     ):
         return explicit
-    code = extra.get("exit_code")
-    if isinstance(code, str) and re.fullmatch(r"[+-]?\d{1,4}", code.strip()):
-        code = int(code)
+    code = _recorded_exit_code(extra)
     if extra.get("claim_conflict") is True or type(code) is int and code == 75:
         return "claim_conflict"
     if (
@@ -279,7 +284,12 @@ def _entry_summary(index, row):
         usage = {}
     cost_usd, metered = _row_cost(row)
     repo = extra.get("repo") if isinstance(extra, dict) else None
-    ok = "error" not in extra
+    exit_code = _recorded_exit_code(extra)
+    if exit_code is None:
+        exit_code = _recorded_exit_code(row)
+        if exit_code is not None:
+            extra = {**extra, "exit_code": exit_code}
+    ok = exit_code == 0 if exit_code is not None else "error" not in extra
     return {
         "id": f"run-{index}",
         "script": row.get("script") or "?",
@@ -737,16 +747,30 @@ def total_metered_spend(ledger_path=None):
     """
     spent = 0.0
     unknown = 0
-    try:
-        lines = _read_lines(ledger_path or ledger.current_path())
-    except Exception:
-        return {"spent": 0.0, "unknown": 0}
+    scoped = ledger_path is None and bool(ledger.queue_owner())
+    path = ledger_path or ledger.current_path()
+    if scoped:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                lines = handle.readlines()
+        except FileNotFoundError:
+            lines = []
+    else:
+        lines = _read_lines(path)
     for line in lines:
+        if not line.strip():
+            continue
         try:
             row = json.loads(line)
         except (json.JSONDecodeError, ValueError):
+            if scoped:
+                raise
             continue
         if not isinstance(row, dict):
+            if scoped:
+                raise ValueError("expected a JSON object in the shared run ledger")
+            continue
+        if scoped and not ledger.owns_row(row):
             continue
         if (
             row.get("deleted")
@@ -758,6 +782,8 @@ def total_metered_spend(ledger_path=None):
         try:
             cost_usd, metered = _row_cost(row)
         except Exception:
+            if scoped:
+                raise
             continue
         if not metered:
             continue

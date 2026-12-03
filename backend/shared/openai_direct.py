@@ -126,13 +126,16 @@ def materialize(directory):
             if row.get("source") != "openai-direct":
                 continue
             rid = row["thread_id"]
-            if rid in existing or rows.get(rid) != row:
+            if not ledger.owns_row(row) and rid not in rows:
+                continue
+            if rid in existing or rid not in rows or ledger.owned_row(rows[rid]) != row:
                 raise ReceiptOwnershipError(
                     "direct ledger receipt disagrees with the audit"
                 )
             existing.add(rid)
         ledger.append_rows_locked(
-            path, (row for rid, row in rows.items() if rid not in existing)
+            path,
+            (ledger.owned_row(row) for rid, row in rows.items() if rid not in existing),
         )
     return rows
 

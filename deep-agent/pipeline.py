@@ -163,6 +163,20 @@ def merge_worktree_base(worktree_root, base_ref, save_conflicted_diff=None):
     return PrepareResult(True, evidence={"rebased": branch})
 
 
+def _extract_reply(result):
+    """Best-effort final-message text from an agent result. Never raises."""
+    try:
+        out_messages = result.get("messages", []) if result else []
+        if out_messages:
+            last = out_messages[-1]
+            content = getattr(last, "content", last)
+            text = content if isinstance(content, str) else json.dumps(content)[:2000]
+            return text.strip()
+    except Exception:  # noqa: BLE001 - summary best effort
+        pass
+    return ""
+
+
 class Pipeline:
     def __init__(
         self,
@@ -209,6 +223,8 @@ class Pipeline:
         self.verify_results = []
         self.review_state = None
         self.external_coder = None
+        self.claim_check = None
+        self.receipt_check = None
 
     def _default_branch(self):
         git = ["git", "-C", self.repo]
@@ -493,11 +509,9 @@ class Pipeline:
     def stage_code(self, agent, messages, recorder):
         if self.external_coder:
             return self.external_coder[0](self.worktree, messages)
-        from coder import extract_reply
-
         result = agent.invoke({"messages": messages}, config={"recursion_limit": 1000})
         recorder.run_end()
-        return True, extract_reply(result), result["messages"]
+        return True, _extract_reply(result), result["messages"]
 
     def _prepare_dependencies(self, repo):
         if not s5tools.pnpm_configured(repo):
@@ -641,6 +655,17 @@ class Pipeline:
             yield cwd
 
     def stage_submit(self):
+        if self.claim_check is None or self.receipt_check is None:
+            return (
+                False,
+                "Submission requires an active queue claim and receipt verification.",
+            )
+        self.claim_check()
+        if not self.verify_results or any(
+            row["result"] != "exit=0" for row in self.verify_results
+        ):
+            return False, "Submission requires successful verification."
+        self.receipt_check()
         audit = queue_audit.current.get()
         if audit:
             self._enforce_commit_scope(audit)
@@ -854,20 +879,18 @@ class Pipeline:
         return True, ""
 
     def _run(self):
-        from coder import (
-            WriteTracker,
-            build_check_tool,
+        from coder import build_model
+        from coder_prompts import build_system
+        from coder_tools import (
             build_edit_tool,
             build_filesystem_backend,
             build_grep_tool,
-            build_model,
             build_snapshot_filesystem,
-            build_system,
             build_write_tool,
             provider_retry_middleware,
-            terminal_contract,
             worktree_file_middleware,
         )
+        from coder_verification import WriteTracker, build_check_tool, terminal_contract
         from langchain.agents import create_agent
         from langchain.agents.middleware import before_model, wrap_model_call
         from langchain_core.tools import tool
@@ -1130,12 +1153,22 @@ class Pipeline:
         started = time.time()
         cleaned = False
         try:
+            if self.submit_pr:
+                if self.claim_check is None or self.receipt_check is None:
+                    raise RuntimeError(
+                        "Submission requires an active queue claim and receipt verification."
+                    )
+                self.claim_check()
             with twt_receipts.run(self.thread_id) as receipts:
                 status, detail = self._run()
             if receipts.error:
                 self.events.append(
                     {"stage": "receipts", "message": str(receipts.error)}
                 )
+                if status == APPROVED:
+                    status, detail = BLOCKED, str(receipts.error)
+            if self.submit_pr and status == APPROVED and not self.submit_url:
+                status, detail = BLOCKED, "Submission did not return a PR URL."
             if status == APPROVED and self.submit_url and not self.keep_worktree:
                 cleaned, cleanup_detail = self.stage_cleanup(self.worktree)
                 if not cleaned:

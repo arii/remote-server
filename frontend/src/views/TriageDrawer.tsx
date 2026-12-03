@@ -22,6 +22,7 @@ interface TriageDrawerProps {
   onClose: () => void;
   repo: string;
   defaultBranch?: string;
+  historyErrors?: number | null;
   onAskAgent: (seed: string) => void;
   onOpenChat: () => void;
   // New-issue form request (threaded through to ReviewView).
@@ -45,6 +46,7 @@ export default function TriageDrawer({
   onClose,
   repo,
   defaultBranch,
+  historyErrors,
   onAskAgent,
   onOpenChat,
   createRequest = 0,
@@ -96,6 +98,7 @@ export default function TriageDrawer({
           <JobsView
             repo={repo}
             defaultBranch={defaultBranch}
+            historyErrors={historyErrors}
             onAskAgent={onAskAgent}
             initialPr={lastPr}
             onOpenChat={onOpenChat}

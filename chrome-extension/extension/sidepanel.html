@@ -359,61 +359,61 @@
   <main id="tab-observer" class="tab-pane" style="display: none;">
   
   <div class="card" id="observe-card">
-    <div class="card-title card-title-step">
-      <span class="step-number">1</span>
-      <span>Learn from my sources</span>
+    <div class="card-title layout-row align-center gap-8 mb-6">
+      <span class="step-number no-shrink">1</span>
+      <span class="grow">Learn from my sources</span>
     </div>
     <div class="card-desc">Add your website, GitHub, public LinkedIn page or portfolio. Facts go to the queue below, not to your vault.</div>
-    <button class="btn btn-secondary obs-u2" id="btn-snapshot-user-facts">Learn from this page</button>
-    <div class="obs-u3">
-      <input class="obs-u4" type="url" id="source-url-input" placeholder="https://your-site.example" />
-      <button class="btn btn-secondary obs-u5" id="btn-add-source">Add</button>
+    <button class="btn btn-secondary mb-8" id="btn-snapshot-user-facts">Learn from this page</button>
+    <div class="layout-row gap-6 mb-8">
+      <input class="grow" type="url" id="source-url-input" placeholder="https://your-site.example" />
+      <button class="btn btn-secondary fit-width m-0" id="btn-add-source">Add</button>
     </div>
-    <div class="obs-u6" id="source-list"></div>
-    <details class="obs-u2">
-      <summary class="card-desc obs-u7">Paste text, upload a file or import from Google Drive</summary>
-      <textarea class="obs-u8" id="source-pasted-text" rows="4" placeholder="Paste resume or bio text here. PDFs are not supported: open the PDF, copy its text and paste it here."></textarea>
-      <input class="obs-u9" type="file" id="source-file-input" accept=".txt,.md,.html,.json" />
-      <div class="obs-u10">
-        <input class="obs-u11" type="checkbox" id="chk-follow-links" />
-        <label class="obs-u12" for="chk-follow-links">Follow profile links one level (same site, GitHub, LinkedIn; max 5 pages)</label>
+    <div class="source-list mb-8" id="source-list"></div>
+    <details class="mb-8">
+      <summary class="card-desc source-options-summary mb-0">Paste text, upload a file or import from Google Drive</summary>
+      <textarea class="full-width mt-6" id="source-pasted-text" rows="4" placeholder="Paste resume or bio text here. PDFs are not supported: open the PDF, copy its text and paste it here."></textarea>
+      <input class="source-attachment mt-6" type="file" id="source-file-input" accept=".txt,.md,.html,.json" />
+      <div class="layout-row align-center gap-8 my-8">
+        <input class="fit-width" type="checkbox" id="chk-follow-links" />
+        <label class="follow-links-label" for="chk-follow-links">Follow profile links one level (same site, GitHub, LinkedIn; max 5 pages)</label>
       </div>
-      <div class="obs-u13">
-        <button class="btn btn-secondary obs-u14" id="btn-drive-import">Import from Google Drive</button>
-        <div class="obs-u15" id="drive-hint"></div>
-        <div class="obs-u9" id="drive-picker" style="display:none;">
-          <div class="obs-u16">
-            <input class="obs-u4" type="text" id="drive-search" placeholder="Search file names" />
-            <button class="btn btn-secondary obs-u5" id="btn-drive-search">Search</button>
+      <div class="my-8">
+        <button class="btn btn-secondary m-0 mb-6" id="btn-drive-import">Import from Google Drive</button>
+        <div class="drive-hint" id="drive-hint"></div>
+        <div class="source-attachment mt-6" id="drive-picker" style="display:none;">
+          <div class="layout-row gap-6 mb-6">
+            <input class="grow" type="text" id="drive-search" placeholder="Search file names" />
+            <button class="btn btn-secondary fit-width m-0" id="btn-drive-search">Search</button>
           </div>
-          <div class="obs-u17" id="drive-file-list"></div>
-          <button class="btn btn-secondary obs-u18" id="btn-drive-more" style="display:none;">Load more</button>
-          <button class="btn btn-primary obs-u19" id="btn-drive-add">Add selected to text box</button>
+          <div class="drive-file-list mb-6" id="drive-file-list"></div>
+          <button class="btn btn-secondary m-0 mb-6" id="btn-drive-more" style="display:none;">Load more</button>
+          <button class="btn btn-primary m-0" id="btn-drive-add">Add selected to text box</button>
         </div>
       </div>
     </details>
-    <button class="btn btn-primary obs-u2" id="btn-learn-sources">Learn from all</button>
-    <div class="obs-u20" id="source-progress"></div>
+    <button class="btn btn-primary mb-8" id="btn-learn-sources">Learn from all</button>
+    <div class="source-progress mt-6" id="source-progress"></div>
   </div>
   
   <div class="card" id="capture-card">
-    <div class="card-title card-title-step">
-      <span class="step-number">2</span>
-      <span>Watch my form edits</span>
+    <div class="card-title layout-row align-center gap-8 mb-6">
+      <span class="step-number no-shrink">2</span>
+      <span class="grow">Watch my form edits</span>
     </div>
     <div class="card-desc">Saves drafts when you submit or click Next. A click alone does not prove a form was sent, so every draft waits in the queue until you approve it.</div>
-    <button class="btn btn-primary obs-u2" id="btn-observe-toggle" aria-pressed="false">Open a website to start observing</button>
+    <button class="btn btn-primary mb-8" id="btn-observe-toggle" aria-pressed="false">Open a website to start observing</button>
     <div id="observe-hint" class="card-desc"></div>
   </div>
   
   <div class="card" id="target-context-card">
-    <div class="card-title card-title-step">
-      <span class="step-number">3</span>
-      <span>Review & Merge Queue</span>
-      <span id="observer-queue-count" class="badge badge-downloadable obs-u21">0 pending</span>
+    <div class="card-title layout-row align-center gap-8 mb-6">
+      <span class="step-number no-shrink">3</span>
+      <span class="grow">Review & Merge Queue</span>
+      <span id="observer-queue-count" class="badge badge-downloadable push-end">0 pending</span>
     </div>
   
-    <div class="btn-row obs-u22" id="observer-bulk-actions" style="display:none;">
+    <div class="btn-row mb-10" id="observer-bulk-actions" style="display:none;">
       <button id="btn-approve-all-deltas" class="btn btn-primary btn-sm">Approve All</button>
       <button id="btn-discard-all-deltas" class="btn btn-danger btn-sm">Discard All</button>
     </div>
@@ -421,26 +421,26 @@
     <div id="learned-container"></div>
   
     <div id="observer-deltas-container">
-      <div class="obs-u23">
+      <div class="observer-empty">
         No pending fact updates. Learn from a page or submit a form to learn new facts.
       </div>
     </div>
   </div>
   
   <div class="card" id="optional-target-card">
-    <div class="card-title obs-u24">Optional: ground fills in a job page</div>
+    <div class="card-title target-context-title mb-8">Optional: ground fills in a job page</div>
     <div class="card-desc">Capture a job or topic page to ground your next form fill and Ask answers.</div>
-    <button class="btn btn-primary obs-u2" id="btn-capture-target-context">Capture Target / Job Context</button>
+    <button class="btn btn-primary mb-8" id="btn-capture-target-context">Capture Target / Job Context</button>
   </div>
   
   <!-- Active Target Context Card -->
-  <div class="card obs-u25" id="session-context-card" style="display:none;">
-    <div class="obs-u26">
-      <strong class="obs-u27">Active Target Context (For Next Form Fill)</strong>
-      <button class="btn btn-danger obs-u28" id="btn-clear-target-context">Clear</button>
+  <div class="card target-context-card" id="session-context-card" style="display:none;">
+    <div class="layout-row align-center space-between">
+      <strong class="target-context-heading">Active Target Context (For Next Form Fill)</strong>
+      <button class="btn btn-danger clear-target-context fit-width m-0" id="btn-clear-target-context">Clear</button>
     </div>
-    <div class="obs-u29" id="session-context-badge"></div>
-    <div class="obs-u30" id="session-context-summary"></div>
+    <div class="target-context-badge" id="session-context-badge"></div>
+    <div class="target-context-summary mt-6" id="session-context-summary"></div>
   </div>
   
   <details class="card" id="improve-card">
