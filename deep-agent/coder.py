@@ -3112,7 +3112,7 @@ def latest_plan(thread):
     from backend.shared import ledger  # noqa: E402
 
     try:
-        with open(ledger.LEDGER, encoding="utf-8") as fh:
+        with open(ledger.current_path(), encoding="utf-8") as fh:
             lines = fh.readlines()
     except OSError:
         return None

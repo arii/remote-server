@@ -208,6 +208,7 @@ class Pipeline:
         self.conflicted_diff = ""
         self.verify_results = []
         self.review_state = None
+        self.external_coder = None
 
     def _default_branch(self):
         git = ["git", "-C", self.repo]
@@ -490,6 +491,8 @@ class Pipeline:
         return issue
 
     def stage_code(self, agent, messages, recorder):
+        if self.external_coder:
+            return self.external_coder[0](self.worktree, messages)
         from coder import extract_reply
 
         result = agent.invoke({"messages": messages}, config={"recursion_limit": 1000})
@@ -889,8 +892,10 @@ class Pipeline:
             repo, [("worktree_setup", argv) for argv in s5tools.SETUP_COMMANDS.get()]
         )
         tracker = WriteTracker()
-        backend = build_filesystem_backend(self.worktree)
         check = build_check_tool(self.worktree, tracker, repo)
+        if self.external_coder:
+            return self._run_external_coder(repo, audit, check)
+        backend = build_filesystem_backend(self.worktree)
         model, spec = build_model()
         recorder = TraceRecorder(default_trace_path("coder", self.thread_id))
         recorder.run_start(
@@ -1063,6 +1068,63 @@ class Pipeline:
             if not ok:
                 return BLOCKED, detail
         return APPROVED, reply
+
+    def _run_external_coder(self, repo, audit, check):
+        if not audit or not self.submit_pr:
+            return BLOCKED, "external coder requires a queue audit and submission"
+        baseline = self._changed_files("HEAD")
+        if baseline - audit.coder_paths(audit.log.parent):
+            return (
+                BLOCKED,
+                "external coder found saved changes without coder audit evidence",
+            )
+        head = audit.git("rev-parse", "HEAD")
+        code, artifact, pricing = self.stage_code(
+            None,
+            self._coder_brief(repo)
+            + "\nPreserve and inspect any saved worktree changes before editing. "
+            "Edit only files in this worktree. Do not commit, push, create a pull request, "
+            "or read credentials. Queue verification and submission run after you exit.",
+            None,
+        )
+        reconciled = self.external_coder[1]()
+        identity = ("openai-direct", pricing["model"])
+        audit.coder_models.add(identity)
+        audit.emit(
+            "external_coder",
+            harness="codex",
+            model=identity,
+            isolation="disposable Docker container",
+            artifact=artifact.name,
+            response_ids=reconciled.get("direct_response_ids", []),
+        )
+        if code:
+            return BLOCKED, f"Codex exited {code}; see {artifact.name}"
+        if not reconciled.get("direct_response_ids"):
+            return BLOCKED, "Codex produced no verified OpenAI receipts"
+        if audit.git("rev-parse", "HEAD") != head:
+            return BLOCKED, "external coder changed the saved branch head"
+        changed = self._changed_files("HEAD")
+        if not changed or any(
+            not audit.can_write(path) or audit.path(path) != path for path in changed
+        ):
+            return (
+                BLOCKED,
+                "external coder produced no changes or changed files outside its scope",
+            )
+        for path in sorted(changed):
+            audit.emit(
+                "tool",
+                name="edit_file",
+                path=path,
+                status="success",
+                result="Codex worktree change",
+            )
+        ok, detail = self._verify_submission(check, repo, audit)
+        if not ok:
+            return BLOCKED, detail
+        ok, detail = self.stage_submit()
+        return (APPROVED if ok else BLOCKED), detail
 
     def run(self):
         started = time.time()
