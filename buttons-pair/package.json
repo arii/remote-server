@@ -9,6 +9,6 @@
   },
   "devDependencies": {
     "happy-dom": "^21.0.4",
-    "vitest": "^3.0.0"
+    "vitest": "5.1.2"
   }
 }

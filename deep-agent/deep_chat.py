@@ -74,7 +74,9 @@ import impact  # noqa: E402
 import cobrowse_handoff  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-THREAD_DB = os.path.join(HERE, ".chat_threads", "chat.db")
+THREAD_DB = os.path.join(
+    os.environ.get("DEEP_AGENT_STATE_DIR") or HERE, ".chat_threads", "chat.db"
+)
 
 THREAD_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 # Trace middleware nodes consume budget (~4 steps per tool call,
@@ -1139,6 +1141,31 @@ def open_checkpointer(path=THREAD_DB):
     return cm.__enter__(), True, cm
 
 
+def _cmd_check_approval(thread_id):
+    if not valid_thread_id(thread_id) or not os.path.isfile(THREAD_DB):
+        return 1
+    expected = json.load(sys.stdin)
+    saver, persistent, holder = open_checkpointer()
+    if not persistent:
+        return 1
+    try:
+        saved = saver.get_tuple({"configurable": {"thread_id": thread_id}})
+        if not saved:
+            return 1
+        interrupts = [
+            {"id": interrupt.id, "value": interrupt.value}
+            for _, channel, values in saved.pending_writes or []
+            if channel == "__interrupt__"
+            for interrupt in values
+        ]
+        if interrupts != [expected]:
+            return 1
+        print(saved.config["configurable"]["checkpoint_id"])
+        return 0
+    finally:
+        holder.__exit__(None, None, None)
+
+
 def tool_budget_middleware():
     """ToolBudgetMiddleware instance. Venv-only (langchain import).
 
@@ -1953,6 +1980,8 @@ def main(argv=None) -> int:
     argv = [a for a in argv if not (isinstance(a, str) and a.startswith("--prefer="))]
     if len(argv) == 3 and argv[1] == "--validate-proposal":
         return _cmd_validate(argv[2])
+    if len(argv) == 3 and argv[1] == "--check-approval":
+        return _cmd_check_approval(argv[2])
     if len(argv) == 3 and argv[2] == "--supervise":
         if not s5tools.valid_repo(argv[1]):
             return cli.usage_error(f"bad repo: {argv[1]!r}")

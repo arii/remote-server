@@ -19,7 +19,9 @@ import os
 import threading
 import time
 import unicodedata
+import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -123,16 +125,108 @@ def _grid_session_create():
         return json.load(resp)["value"]["sessionId"]
 
 
-def _grid_session_delete(session_id):
+def _grid_session_delete(session_id, *, strict=False):
     try:
-        urllib.request.urlopen(
+        with urllib.request.urlopen(
             urllib.request.Request(
                 GRID_BASE + f"/session/{session_id}", method="DELETE"
             ),
             timeout=15,
-        )
+        ):
+            pass
     except Exception:
-        pass
+        if strict:
+            raise
+
+
+_profile_probe_lock = threading.Lock()
+PROFILE_PROBE_TITLE = "Browser profile probe"
+PROFILE_PROBE_FIXTURE = "/api/browser/profile-probe-fixture"
+
+
+class ProfileProbeBusy(Exception):
+    pass
+
+
+def _profile_grid_command(path, *, method="GET", payload=None):
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(
+        GRID_BASE + path,
+        data=data,
+        method=method,
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.load(resp)["value"]
+
+
+def _idle_profile_session():
+    status = _profile_grid_command("/status")
+    slots = [slot for node in status["nodes"] for slot in node["slots"]]
+    if any(slot.get("session") for slot in slots):
+        raise ProfileProbeBusy("Grid already has an active session")
+    if not slots or not status["ready"]:
+        raise RuntimeError("Grid is not ready")
+    return _grid_session_create()
+
+
+def _open_profile_fixture(session_id):
+    base = f"/session/{session_id}"
+    origin = os.environ.get("BROWSER_PROFILE_PROBE_ORIGIN", "http://buttons:8000")
+    _profile_grid_command(
+        base + "/url", method="POST", payload={"url": origin + PROFILE_PROBE_FIXTURE}
+    )
+    if _profile_grid_command(base + "/title") != PROFILE_PROBE_TITLE:
+        raise RuntimeError("profile probe fixture did not load")
+    return base + "/cookie"
+
+
+def _profile_marker_present(cookie_url):
+    try:
+        _profile_grid_command(cookie_url)
+    except urllib.error.HTTPError as exc:
+        with exc:
+            if exc.code == 404 and json.load(exc)["value"]["error"] == "no such cookie":
+                return False
+        raise
+    return True
+
+
+def probe_profile_persistence():
+    if not _profile_probe_lock.acquire(blocking=False):
+        raise ProfileProbeBusy("profile probe already running")
+    session_id = cookie_url = None
+    marker = f"s5_profile_probe_{uuid.uuid4().hex}"
+    try:
+        session_id = _idle_profile_session()
+        cookies = _open_profile_fixture(session_id)
+        cookie_url = f"{cookies}/{marker}"
+        _profile_grid_command(
+            cookies,
+            method="POST",
+            payload={
+                "cookie": {
+                    "name": marker,
+                    "value": "present",
+                    "expiry": int(time.time()) + 300,
+                }
+            },
+        )
+        _grid_session_delete(session_id, strict=True)
+        session_id = cookie_url = None
+        session_id = _idle_profile_session()
+        cookie_url = f"{_open_profile_fixture(session_id)}/{marker}"
+        return "present" if _profile_marker_present(cookie_url) else "absent"
+    finally:
+        try:
+            if session_id is not None:
+                try:
+                    if cookie_url is not None:
+                        _profile_grid_command(cookie_url, method="DELETE")
+                finally:
+                    _grid_session_delete(session_id, strict=True)
+        finally:
+            _profile_probe_lock.release()
 
 
 #: Sessions carrying this capability were opened by an agent

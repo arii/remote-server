@@ -1126,6 +1126,25 @@ function requestSummary(args: Record<string, unknown>): string {
   return 'Proposed write';
 }
 
+const approvalWarnings = [
+  {
+    matches: /(?:^|[;&|\s])rm\s+(?=[^;&|\n]*(?:--recursive\b|-[A-Za-z]*[rR]))(?=[^;&|\n]*(?:--force\b|-[A-Za-z]*f))/,
+    reason: 'Recursive forced deletion',
+  },
+  {
+    matches: /(?:^|[;&|\s])(?:curl|wget)\b[^;&|\n]*\|\s*(?:\/(?:[\w.-]+\/)+)?(?:bash|sh|zsh|dash|ksh)\b/,
+    reason: 'Downloads code and pipes it into a shell',
+  },
+  {
+    matches: /(?:^|[;&|\s])git\s+push\b[^;&|\n]*\s(?:--force(?:-with-lease)?(?:[=\s]|$)|-[A-Za-z]*f[A-Za-z]*(?:\s|$)|\+[^\s]+)/,
+    reason: 'Force push can overwrite remote history',
+  },
+  {
+    matches: /(?:^|[;&|\s])(?:cat|bat|head|tail|less|more|sed|awk|grep|source|\.)\s+[^;&|\n]*(?:\B\.env(?:\.[\w.-]+)?(?![\w.-])|\/run\/secrets\/\S+|\bsecrets?\.(?:json|ya?ml|toml|env)(?![\w.-]))/,
+    reason: 'Reads a dotenv or secret file',
+  },
+];
+
 export function ApprovalCard({
   approval,
   decided,
@@ -1140,12 +1159,20 @@ export function ApprovalCard({
     <div className="detail" data-testid="chat-approval" role="alert">
       <span className="row-title">Approval needed</span>
       <ul className="session-list">
-        {reqs.map((r, i) => (
-          // eslint-disable-next-line react/no-array-index-key
-          <li key={i} className="row-meta">
-            {requestSummary(r.args ?? {})}
-          </li>
-        ))}
+        {reqs.map((r, i) => {
+          const args = r.args ?? {};
+          const command = args.kind === 'td' ? str(args.command) : '';
+          const warnings = approvalWarnings.filter(({ matches }) => matches.test(command));
+          return (
+            // eslint-disable-next-line react/no-array-index-key
+            <li key={i} className="row-meta">
+              {requestSummary(args)}
+              {warnings.map(({ reason }) => (
+                <strong className="tone-bad" key={reason}> — Warning: {reason}</strong>
+              ))}
+            </li>
+          );
+        })}
       </ul>
       {(approval.proposals ?? []).map((p, i) => (
         // eslint-disable-next-line react/no-array-index-key
@@ -2625,9 +2652,13 @@ export default function ChatView({
 
   async function onDecide(decision: 'approve' | 'reject') {
     if (!approval || decided) return;
+    if (!approval.approval_id) {
+      setError('This approval is no longer available.');
+      return;
+    }
     setDecided(decision === 'approve' ? 'Approved — running…' : 'Rejected.');
     try {
-      const result = await resumeChat(approval.session_id, decision);
+      const result = await resumeChat(approval.session_id, approval.approval_id, decision);
       setMessages((m) => [...m, { role: 'assistant', text: result.text }]);
       if (result.approval) {
         setApproval(result.approval);

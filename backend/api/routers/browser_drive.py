@@ -17,7 +17,8 @@ import time
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from backend import skill_runs
@@ -29,6 +30,26 @@ from backend.browser_safety import (
 from backend.skill_trace import finish_step, page_hash_of, sensitive_element, step_trace
 
 router = APIRouter(prefix="/api/browser", tags=["browser_drive"])
+
+
+@router.get("/profile-probe-fixture", response_class=HTMLResponse)
+def profile_probe_fixture():
+    return f"<!doctype html><title>{browser_view.PROFILE_PROBE_TITLE}</title>"
+
+
+@router.post("/profile-probe")
+def profile_probe(x_profile_probe: str = Header()):
+    if x_profile_probe != "1":
+        raise HTTPException(status_code=400, detail="invalid profile probe header")
+    try:
+        return {"status": browser_view.probe_profile_persistence()}
+    except browser_view.ProfileProbeBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502, detail="profile probe Grid, fixture or cleanup failed"
+        ) from exc
+
 
 # Cap the element list so a dense page cannot flood chat context.
 MAX_ELEMENTS = 100

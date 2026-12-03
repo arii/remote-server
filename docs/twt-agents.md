@@ -64,13 +64,15 @@ providers and serve only zero-priced models on the default route. Mistral
 is metered, not free-only: its API requires active billing, so Mistral
 attempts bill per token instead of serving as a zero-cost fallback, and
 when TWT_DAILY_BUDGET_USD is set they pass through the same daily budget
-gate as Nebius. Nebius remains the paid fallback.
+gate as Nebius.
 
 ### Pipeline model routing
 
-The pipeline coder sends `route:strong` on its first call. TwT selects from its
-synced catalog under the queue's remaining issue budget. The pipeline sends no
-provider pins and does not preflight model availability.
+The pipeline coder sends `route:strong` on its first call. TwT chooses from its
+synced catalog using model eligibility, task effectiveness, and the remaining
+issue budget, not a fixed provider order or a local-first policy. The pipeline
+sends no provider pins and does not preflight model availability. The former
+`CODER_STRONG_MODEL` override has been removed.
 
 Local and hosted traces share the same private database
 and appear together in `twt inspect` and `twt report`.
@@ -82,7 +84,7 @@ dropped; system/user instructions and the latest exchange are preserved.
 Oversized instructions fail rather than being silently discarded.
 TwT waits up to 60 seconds total per request for free-provider RPM or
 Retry-After cooldowns, with at most one retry of a free-provider 429.
-Paid fallback follows only after the free routes fail or exceed that bound.
+Metered attempts must fit the remaining request and applicable provider budgets.
 Zero-priced free attempts cost zero even when errors omit token usage.
 
 Hosted ledger costs use TwT's `x-cost-usd` header or `usage.cost`.
@@ -102,7 +104,7 @@ unknown receipts fail closed; a journal can be resumed after a hard kill
 with `python3 -m backend.shared.twt_receipts <journal.jsonl>` using the original
 ledger/state environment. Receipt responses contain billing metadata, not
 prompts. TwT checks client disconnection again after cooldowns and before
-upstream dispatch, so a disconnected client cannot start paid fallback.
+upstream dispatch, so a disconnected client cannot start a new billable attempt.
 
 Coder command execution remains the allowlisted `run_check` tool with its
 cwd pinned to the issue worktree. The disk backend deliberately does not

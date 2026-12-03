@@ -23,10 +23,10 @@ SSE framing is identical to buttons: one frame per event,
 ``event: <name>\\ndata: <json>\\n\\n``. Event names are the same:
 ``phase`` (prefill/tool_call/generating/done/aborted/error),
 ``token`` ({token}), ``done`` ({text, aborted, elapsed}).
-A turn that needs approval adds ``approval`` ({session_id,
+A turn that needs approval adds ``approval`` ({session_id, approval_id,
 action_requests, proposals}) and sets ``approval_pending`` on
 ``done``; the client decides via POST /api/chat/resume
-({session_id, decision, message?}) -> 202 {resumed, text, exit,
+({session_id, approval_id, decision, message?}) -> 202 {resumed, text, exit,
 approval?, executions?}. An approve decision also executes the
 validated proposals server-side (#823: issue filed / td run /
 dispatch started, exactly once, ledgered as "proposal executed")
@@ -41,11 +41,13 @@ original.
 """
 
 import base64
+import contextlib
 import itertools
 import json
 import os
 import queue
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -487,6 +489,98 @@ def _sweep_pending_resumes(now: float | None = None) -> int:
     return len(stale)
 
 
+def _approval_checkpoint(session_id, interrupt):
+    try:
+        proc = subprocess.run(
+            [
+                deep_agent_python(),
+                deep_agent_script("deep_chat.py"),
+                "--check-approval",
+                session_id,
+            ],
+            input=json.dumps(interrupt),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env=deep_agent_env(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def _approval_db():
+    root = os.environ.get("DEEP_AGENT_STATE_DIR") or deep_agent_dir()
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    conn = sqlite3.connect(os.path.join(root, "pending-approvals.db"), timeout=5)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS approvals "
+        "(id TEXT PRIMARY KEY, created REAL NOT NULL, record TEXT NOT NULL)"
+    )
+    return conn
+
+
+def _save_approval(session_id, st, blob):
+    ivs = blob.get("interrupts") or []
+    if blob.get("thread_id") != session_id or len(ivs) != 1:
+        return False
+    interrupt = ivs[0]
+    checkpoint = _approval_checkpoint(session_id, interrupt)
+    if not checkpoint:
+        return False
+    record = {
+        **st,
+        "interrupt": interrupt,
+        "checkpoint": checkpoint,
+        "approval_id": uuid.uuid4().hex,
+    }
+    with contextlib.closing(_approval_db()) as db, db:
+        db.execute(
+            "DELETE FROM approvals WHERE created < ?",
+            (time.time() - PENDING_RESUME_TTL,),
+        )
+        db.execute(
+            "INSERT INTO approvals VALUES (?, ?, ?)",
+            (session_id, record["created_at"], json.dumps(record)),
+        )
+    st.update(record)
+    return True
+
+
+def _load_approval(session_id):
+    with contextlib.closing(_approval_db()) as db:
+        row = db.execute(
+            "SELECT record FROM approvals WHERE id = ? AND created >= ?",
+            (session_id, time.time() - PENDING_RESUME_TTL),
+        ).fetchone()
+    if row is None:
+        return None
+    record = json.loads(row[0])
+    checkpoint = _approval_checkpoint(session_id, record["interrupt"])
+    return record if checkpoint == record["checkpoint"] else None
+
+
+def _consume_approval(session_id, approval_id):
+    with contextlib.closing(_approval_db()) as db, db:
+        return (
+            db.execute(
+                "DELETE FROM approvals WHERE id = ? AND created >= ? "
+                "AND json_extract(record, '$.approval_id') = ?",
+                (session_id, time.time() - PENDING_RESUME_TTL, approval_id),
+            ).rowcount
+            == 1
+        )
+
+
+def _approval_payload(session_id, record):
+    return {
+        **record["value"],
+        "session_id": session_id,
+        "approval_id": record["approval_id"],
+        "proposals": record["proposals"],
+    }
+
+
 def _live_turn(session_id: str) -> bool:
     """A turn is live when its record exists and is not terminal."""
     with chat_sessions_lock:
@@ -635,20 +729,29 @@ def _approval_events(
         )
         return
     proposals = [t for _, t in checked]
-    with pending_resumes_lock:
-        pending_resumes[session_id] = {
-            "gh": info["gh"],
-            "repo": repo,
-            "value": value,
-            "proposals": proposals,
-            "pending": True,
-            "busy": False,
-            "created_at": time.time(),
-            "executed": [],
-        }
-    yield sse_frame(
-        "approval", {"session_id": session_id, **value, "proposals": proposals}
-    )
+    st = {
+        "gh": info["gh"],
+        "repo": repo,
+        "value": value,
+        "proposals": proposals,
+        "pending": True,
+        "busy": False,
+        "created_at": time.time(),
+        "executed": [],
+    }
+    try:
+        with pending_resumes_lock:
+            saved = _save_approval(session_id, st, blob)
+            if saved:
+                pending_resumes[session_id] = st
+    except (OSError, sqlite3.Error, subprocess.SubprocessError):
+        saved = False
+    if not saved:
+        error = "approval checkpoint unavailable"
+        yield sse_frame("error", {"error": error})
+        _finish_turn(session_id, {"kind": "error", "error": error})
+        return False
+    yield sse_frame("approval", _approval_payload(session_id, st))
     yield sse_frame(
         "done",
         {
@@ -670,19 +773,26 @@ def _approval_events(
 
 
 def _resume_decision(
-    session_id: str, decision: str, message: str
+    session_id: str, approval_id: str, decision: str, message: str
 ) -> tuple[dict | None, int, str]:
     """Validate + run one resume. Returns (body, http_status, error)."""
     _sweep_pending_resumes()
     with pending_resumes_lock:
         st = pending_resumes.get(session_id)
-        if st is None:
-            return None, 404, "unknown session"
-        if st.get("busy"):
+        if st is not None and st.get("busy"):
             return None, 409, "turn in progress"
-        if not st.get("pending"):
-            return None, 409, "no pending approval"
+        loaded = _load_approval(session_id)
+        if loaded is None:
+            if st is not None:
+                return None, 409, "no matching pending approval"
+            return None, 404, "unknown session"
+        if approval_id != loaded["approval_id"] or not _consume_approval(
+            session_id, approval_id
+        ):
+            return None, 409, "no matching pending approval"
+        st = pending_resumes[session_id] = loaded
         st["busy"] = True
+        st["pending"] = False
         gh = st["gh"]
         # Snapshot the just-approved batch: the code==3 path below
         # overwrites st["value"] with follow-up requests, but the
@@ -719,12 +829,12 @@ def _resume_decision(
         return None, 409, "no pending approval"
     # Approve path (#823): run the validated proposals exactly once,
     # server-side. Rejects never execute; neither do the 500/409 paths
-    # above (the approval was not consumed, so a retry stays valid).
+    # above. A claimed decision stays consumed if its outcome is uncertain.
     # The busy/pending gates serialize taps; the executed flags make a
     # re-entered batch terminal per proposal.
     exec_outcomes: list = []
     exec_suffix = ""
-    if decision == "approve":
+    if decision == "approve" and code in (0, 3):
         todo = [
             (i, a)
             for i, a in enumerate(approval_requests(approved_value))
@@ -786,11 +896,10 @@ def _resume_decision(
                     st["proposals"] = [t for _, t in checked]
                     st["created_at"] = time.time()
                     st["executed"] = []
-                    body["approval"] = {
-                        "session_id": session_id,
-                        **value,
-                        "proposals": st["proposals"],
-                    }
+                    if not _save_approval(session_id, st, blob):
+                        st["pending"] = False
+                        return None, 409, "follow-up approval checkpoint unavailable"
+                    body["approval"] = _approval_payload(session_id, st)
                     return body, 202, ""
             # Uninterpretable re-interrupt: auto-reject once (bounded)
             # so the thread never strands behind an unshowable card.
@@ -832,13 +941,16 @@ def _resume_decision(
                         st["proposals"] = [t for _, t in checked2]
                         st["created_at"] = time.time()
                         st["executed"] = []
+                        if not _save_approval(session_id, st, blob2):
+                            st["pending"] = False
+                            return (
+                                None,
+                                409,
+                                "follow-up approval checkpoint unavailable",
+                            )
                         body["text"] = strip_agent_markers(out2) + exec_suffix
                         body["exit"] = code2
-                        body["approval"] = {
-                            "session_id": session_id,
-                            **value2,
-                            "proposals": st["proposals"],
-                        }
+                        body["approval"] = _approval_payload(session_id, st)
                         return body, 202, ""
             if checked and not all(ok for ok, _ in checked):
                 body["text"] = (
@@ -1321,7 +1433,11 @@ def _chat_events(
         ledger_append(record)
         return
     if code == 3:
-        yield from _approval_events(session_id, repo, info, full_response, elapsed)
+        saved = yield from _approval_events(
+            session_id, repo, info, full_response, elapsed
+        )
+        if saved is False:
+            return
         # Approval waits in pending_resumes; the turn record stays
         # queryable (not popped — #1015) so a remount polls
         # approval_pending instead of a silent miss.
@@ -1391,6 +1507,7 @@ class ChatAbortResult(BaseModel):
 
 class ChatResumeRequest(BaseModel):
     session_id: str = ""
+    approval_id: str
     decision: str = ""
     message: str = ""
 
@@ -1472,16 +1589,8 @@ def chat_session_status(session_id: str) -> dict:
     if not session_id or not isinstance(session_id, str):
         raise HTTPException(status_code=400, detail="invalid session_id")
     _sweep_chat_sessions()
-    with pending_resumes_lock:
-        pending = pending_resumes.get(session_id)
-        approval = None
-        if pending is not None and pending.get("pending"):
-            value = pending.get("value") or {}
-            approval = {
-                "session_id": session_id,
-                **value,
-                "proposals": pending.get("proposals", []),
-            }
+    pending = _load_approval(session_id)
+    approval = _approval_payload(session_id, pending) if pending is not None else None
     with chat_sessions_lock:
         sess = dict(chat_sessions.get(session_id) or {})
     if not sess and approval is None:
@@ -1628,7 +1737,9 @@ def chat_resume(body: ChatResumeRequest) -> dict:
     if body.decision not in ("approve", "reject"):
         raise HTTPException(status_code=400, detail="invalid decision")
     message = body.message if isinstance(body.message, str) else ""
-    result, status, err = _resume_decision(body.session_id, body.decision, message)
+    result, status, err = _resume_decision(
+        body.session_id, body.approval_id, body.decision, message
+    )
     if result is None:
         raise HTTPException(status_code=status, detail=err)
     return result
