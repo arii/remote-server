@@ -1462,7 +1462,6 @@ def configure_worker(directory, job):
     state.mkdir(mode=0o700, exist_ok=True)
     os.environ.update(job.get("environment", {}))
     os.environ.update(
-        EVAL_LEDGER=str(directory / "ledger.jsonl"),
         DEEP_AGENT_STATE_DIR=str(state),
         S5_CHECKOUT=str(Path(job["checkout"]).resolve()),
         S5_ISSUE_PROVIDER="twt",
@@ -1730,9 +1729,7 @@ def recover(job_dir):
     job = read_json(directory / "job.json")
     state = directory / "state"
     os.environ.update(job.get("environment", {}))
-    os.environ.update(
-        EVAL_LEDGER=str(directory / "ledger.jsonl"), DEEP_AGENT_STATE_DIR=str(state)
-    )
+    os.environ.update(DEEP_AGENT_STATE_DIR=str(state))
     owner = (directory.stat().st_uid, directory.stat().st_gid)
     try:
         from backend.shared import openai_direct, twt_receipts
