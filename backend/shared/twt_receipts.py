@@ -158,8 +158,10 @@ def _owns_receipts(row):
     if extra.get("phase") == "summary" or extra.get("llm_call") is False:
         return False
     trace_ids = usage.get("twt_trace_ids", [])
-    if not isinstance(trace_ids, list) or any(
-        not isinstance(value, str) for value in trace_ids
+    if (
+        not isinstance(trace_ids, list)
+        or not trace_ids
+        or any(not isinstance(value, str) for value in trace_ids)
     ):
         return False
     llm_call = extra.get("llm_call")

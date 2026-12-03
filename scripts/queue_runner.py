@@ -253,7 +253,7 @@ def install_budget_guard(
             audit.require_valid()
         try:
             return check_budget(twt_receipts.current.get(), cap)
-        except LedgerError as error:
+        except (LedgerError, ValueError, KeyError, TypeError) as error:
             if receipt_stops is not None:
                 receipt_stops.append(str(error))
             if isinstance(error, IssueReceiptStop):
@@ -4514,18 +4514,17 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     )
                 ):
                     summary = record_interruption(directory, job, recovery)
-                recovered_ownership = (
-                    summary.get("halt_reasons")
-                    == [
-                        "SafetyStop: receipt ownership does not match the issue ledger exactly"
-                    ]
+                resume_saved_direct = (
+                    claimed
                     and job.get("harness")
                     and recovery.get("direct_response_ids")
+                    and not summary.get("result", {}).get("submit_url")
+                    and recovery["cost_usd"] < issue_cap(config, current)
                 )
                 if (
                     summary.get("halt_queue")
                     and clear_halt
-                    and (retry or recovered_ownership)
+                    and (retry or resume_saved_direct)
                 ):
                     summary.update(
                         halt_queue=False,
@@ -4534,7 +4533,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         halt_acknowledged_at=time.time(),
                     )
                     write_json(summary_path, summary)
-                    if recovered_ownership and current not in status.setdefault(
+                    if resume_saved_direct and current not in status.setdefault(
                         "resume", []
                     ):
                         status["resume"].append(current)
