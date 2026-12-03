@@ -150,7 +150,7 @@ def _job_rows_locked() -> list:
             "repo": r.get("repo", ""),
             "done": r["done"],
             "exit_code": r.get("exit_code"),
-            "at": r.get("started_at"),
+            "at": r.get("started_at") or r.get("finished_at"),
             "td_argv": r.get("td_argv", []),
         }
         for r in ordered

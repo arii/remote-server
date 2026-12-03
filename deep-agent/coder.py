@@ -479,20 +479,6 @@ def run_bounded(fn, timeout):
     return box.get("result")
 
 
-def extract_reply(result):
-    """Best-effort final-message text from an agent result. Never raises."""
-    try:
-        out_messages = result.get("messages", []) if result else []
-        if out_messages:
-            last = out_messages[-1]
-            content = getattr(last, "content", last)
-            text = content if isinstance(content, str) else json.dumps(content)[:2000]
-            return text.strip()
-    except Exception:  # noqa: BLE001 - summary best effort
-        pass
-    return ""
-
-
 def run_coder(
     worktree,
     brief,

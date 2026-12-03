@@ -174,10 +174,12 @@ export function JobListItem({
 function JobsHeader({
   list,
   running,
+  historyErrors,
   onRefresh,
 }: {
   list: JobRecord[];
   running: string | null;
+  historyErrors: number | null;
   onRefresh: () => void;
 }) {
   return (
@@ -186,6 +188,7 @@ function JobsHeader({
         <h3>Jobs</h3>
         <p className="row-meta">
           {list.length} run{list.length === 1 ? '' : 's'}
+          {historyErrors !== null ? ` · ${historyErrors} recent errors` : ''}
           {jobsListActive(list) || running ? ' · Live' : ''}
         </p>
       </div>
@@ -895,6 +898,7 @@ export function JobsListPanel({
 export default function JobsView({
   repo,
   defaultBranch,
+  historyErrors = null,
   triageSuspended = false,
   onAskAgent,
   initialPr = null,
@@ -906,6 +910,7 @@ export default function JobsView({
   // Checkout branch of the viewed repo: seeds the launch branch
   // field and the repair dispatch (#708, #435).
   defaultBranch?: string;
+  historyErrors?: number | null;
   // Drawer-open flag: while true (agent drawer / PTY terminal open),
   // triage keys are disabled.
   triageSuspended?: boolean;
@@ -1220,7 +1225,7 @@ export default function JobsView({
 
   return (
     <section data-testid="jobs-view">
-      <JobsHeader list={list} running={running} onRefresh={() => void guarded(load)} />
+      <JobsHeader list={list} running={running} historyErrors={historyErrors} onRefresh={() => void guarded(load)} />
       {error && (
         <p role="alert" data-testid="jobs-error">
           {error}

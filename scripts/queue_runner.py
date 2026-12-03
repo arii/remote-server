@@ -1648,6 +1648,38 @@ def worker(job_dir):
             os.environ.get("TWT_AUDIT_CONTAINER", "remote-twt-1"),
         )
         queue_audit.current.set(audit)
+        issue = job["issue"]
+        key = f"{issue['repo']}#{issue['number']}"
+
+        def require_claim():
+            current = read_json(directory / "job.json")
+            status = read_json(directory.parent / "status.json")
+            if (
+                current.get("attempt_id") != job["attempt_id"]
+                or active_claims(status).get(key) != job.get("claimed_at")
+                or job.get("claimed_at") is None
+            ):
+                raise IssueReceiptStop(
+                    "submission requires this job's active queue claim"
+                )
+
+        def verify_receipts():
+            audit.require_valid()
+            if receipt_stops:
+                raise IssueReceiptStop(receipt_stops[0])
+            try:
+                scope = twt_receipts.current.get()
+                check_budget(scope, cap)
+                if scope is not None:
+                    scope.reconcile()
+                proof = coverage(state)
+                require_run_receipt(
+                    job["attempt_id"], proof, direct=bool(job.get("harness"))
+                )
+            except IssueReceiptStop as error:
+                receipt_stops.append(str(error))
+                raise
+
         if models := job.get("stalled_models"):
             twt_receipts.routing_decision.set(
                 {
@@ -1671,24 +1703,6 @@ def worker(job_dir):
                     mark = time.time()
                     entry = {"stage": stage, "started_at": mark}
                     try:
-                        if stage == "submit":
-                            audit.require_valid()
-                            if receipt_stops:
-                                raise IssueReceiptStop(receipt_stops[0])
-                            try:
-                                scope = twt_receipts.current.get()
-                                check_budget(scope, cap)
-                                if scope is not None:
-                                    scope.reconcile()
-                                proof = coverage(state)
-                                require_run_receipt(
-                                    job["attempt_id"],
-                                    proof,
-                                    direct=bool(job.get("harness")),
-                                )
-                            except IssueReceiptStop as error:
-                                receipt_stops.append(str(error))
-                                raise
                         output = original(instance, *args, **kwargs)
                         entry["outcome"] = output[0]
                         if stage == "submit":
@@ -1721,6 +1735,8 @@ def worker(job_dir):
 
         @functools.wraps(original_run)
         def capture_result(instance):
+            instance.claim_check = require_claim
+            instance.receipt_check = verify_receipts
             instance.stall_reason = job.get("stall_reason")
             instance.review_feedback = job.get("review_feedback")
             instance.ci_feedback = job.get("ci_feedback")
@@ -1899,6 +1915,11 @@ def recover(job_dir):
                 raise ReceiptOwnershipStop(
                     "receipt journal has no entries or names a foreign ledger"
                 )
+            if any(
+                entry.get("queue_owner", directory.name) != directory.name
+                for entry in entries
+            ):
+                raise ReceiptOwnershipStop("receipt journal names another queue owner")
             first = entries[0]
             if any(
                 (entry["run_id"], entry["base_url"], entry.get("uds"))
@@ -5173,8 +5194,10 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         break
                     if check_openai_tripwire(config, root, status_path, status):
                         break
+                    claimed_at = time.time()
                     job = {
                         "attempt_id": uuid.uuid4().hex,
+                        "claimed_at": claimed_at,
                         "issue": {
                             "repo": issue["repo"],
                             "number": issue["number"],
@@ -5222,7 +5245,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                             status["completed"].remove(key)
                     if retry_stall:
                         stall["retry_attempt_id"] = job["attempt_id"]
-                    update_claim(status, key, time.time())
+                    update_claim(status, key, claimed_at)
                     if status.get("retry") == key:
                         status.pop("retry")
                     if key in status.get("resume", []):

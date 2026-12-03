@@ -9,6 +9,16 @@ from backend.shared.cli import bootstrap
 bootstrap()
 
 import coder_verification as coder  # noqa: E402
+from pipeline import BLOCKED, Pipeline  # noqa: E402
+
+
+class SubmissionGate(unittest.TestCase):
+    def test_standalone_submit_blocks_before_initializing(self):
+        result = Pipeline(
+            ".", "Submit the verified patch", issue_id=1, submit_pr=True
+        ).run()
+        self.assertEqual(result["status"], BLOCKED)
+        self.assertIn("active queue claim", result["detail"])
 
 
 def make_worktree(tmp, files):

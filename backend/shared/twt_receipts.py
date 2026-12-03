@@ -450,6 +450,11 @@ class ReceiptRun:
                             "base_url": self.base_url,
                             "started": self.started,
                             "ledger_path": ledger.current_path(),
+                            **(
+                                {"queue_owner": ledger.queue_owner()}
+                                if ledger.queue_owner()
+                                else {}
+                            ),
                             "local_only": local_only,
                             "uds": self.uds,
                             "cost_ceiling": cost_ceiling,
@@ -624,6 +629,8 @@ def run(run_id):
 
 def main():
     entries = [json.loads(line) for line in Path(sys.argv[1]).read_text().splitlines()]
+    if any(row.get("queue_owner") for row in entries):
+        raise SystemExit("Recover queue receipts through queue_runner --recover.")
     os.environ["EVAL_LEDGER"] = entries[0]["ledger_path"]
     scope = ReceiptRun(entries[0]["run_id"], entries[0]["base_url"])
     scope.path = Path(sys.argv[1])
