@@ -458,6 +458,8 @@ def verification_env(checkout, repo=None):
             env["PATH"] = venv_bin + os.pathsep + env.get("PATH", "")
             env["VIRTUAL_ENV"] = os.path.dirname(venv_bin)
         env.pop("GIT_EXTERNAL_DIFF", None)
+        env.pop("DEEP_AGENT_JOB_STATE_DIR", None)
+        env.pop("DEEP_AGENT_QUEUE_OWNER", None)
         yield env
 
 

@@ -737,16 +737,30 @@ def total_metered_spend(ledger_path=None):
     """
     spent = 0.0
     unknown = 0
-    try:
-        lines = _read_lines(ledger_path or ledger.current_path())
-    except Exception:
-        return {"spent": 0.0, "unknown": 0}
+    scoped = ledger_path is None and bool(ledger.queue_owner())
+    path = ledger_path or ledger.current_path()
+    if scoped:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                lines = handle.readlines()
+        except FileNotFoundError:
+            lines = []
+    else:
+        lines = _read_lines(path)
     for line in lines:
+        if not line.strip():
+            continue
         try:
             row = json.loads(line)
         except (json.JSONDecodeError, ValueError):
+            if scoped:
+                raise
             continue
         if not isinstance(row, dict):
+            if scoped:
+                raise ValueError("expected a JSON object in the shared run ledger")
+            continue
+        if scoped and not ledger.owns_row(row):
             continue
         if (
             row.get("deleted")
@@ -758,6 +772,8 @@ def total_metered_spend(ledger_path=None):
         try:
             cost_usd, metered = _row_cost(row)
         except Exception:
+            if scoped:
+                raise
             continue
         if not metered:
             continue

@@ -98,7 +98,11 @@ class CanonicalLedgerIntegrity(unittest.TestCase):
                 issue_ledger.write_bytes(expected)
                 queue_runner.sync_to_canonical_ledger(source, {})
                 queue_runner.sync_to_canonical_ledger(source, {})
-                self.assertEqual(canonical.read_bytes(), expected)
+                self.assertEqual(
+                    canonical.read_bytes(),
+                    ledger.encode_row(ledger.owned_row(new, source.name))
+                    + ledger.encode_row(ledger.owned_row(extra, source.name)),
+                )
 
 
 class ReceiptTimeoutRecovery(unittest.TestCase):

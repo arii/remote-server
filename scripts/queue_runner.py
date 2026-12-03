@@ -171,18 +171,18 @@ def refresh_spend(scope):
         represented = set()
         path = Path(ledger.current_path())
         with ledger.locked(path):
-            rows = (
-                [json.loads(line) for line in path.read_text().splitlines() if line]
-                if path.exists()
-                else []
-            )
+            rows = ledger_rows_at(path)
         for row in rows:
             if not twt_receipts._owns_receipts(row):
                 continue
             owned = set(row["usage"]["twt_trace_ids"])
             if not owned.intersection(ids):
                 continue
-            if not owned.issubset(ids) or represented.intersection(owned):
+            if (
+                not ledger.owns_row(row)
+                or not owned.issubset(ids)
+                or represented.intersection(owned)
+            ):
                 raise ReceiptOwnershipStop("receipt ownership overlaps rows or runs")
             represented.update(owned)
         if represented:
@@ -1177,13 +1177,10 @@ class QueueLedger:
             raise SafetyStop(
                 "no-change completion requires a configured session_base_url"
             )
-        ledger = os.environ.get(
-            "CANONICAL_LEDGER_PATH", "/var/lib/buttons/deep-agent/ledger.jsonl"
-        )
         session = next(
             (
                 run["id"]
-                for run in runs.list_runs(100, ledger_path=ledger)
+                for run in runs.list_runs(100, ledger_path=canonical_ledger_path())
                 if run["thread"] == summary["attempt_id"]
             ),
             None,
@@ -1351,13 +1348,17 @@ def coverage(state):
             except LedgerError as error:
                 raise IssueReceiptStop(str(error)) from error
             receipts.update((row["trace_id"], row) for row in fresh)
-    rows = []
-    if Path(ledger.current_path()).exists():
-        rows = [
-            json.loads(line)
-            for line in Path(ledger.current_path()).read_text().splitlines()
-            if line
-        ]
+    all_rows = ledger_rows_at(Path(ledger.current_path()))
+    direct = openai_direct.receipt_rows(state.parent)
+    for row in all_rows:
+        if ledger.owns_row(row):
+            continue
+        if (
+            twt_receipts._owns_receipts(row)
+            and expected.intersection(row["usage"]["twt_trace_ids"])
+        ) or (row.get("source") == "openai-direct" and row.get("thread_id") in direct):
+            raise ReceiptOwnershipStop("receipt belongs to another ledger owner")
+    rows = [row for row in all_rows if ledger.owns_row(row)]
     owners = collections.Counter(
         trace
         for row in rows
@@ -1368,10 +1369,11 @@ def coverage(state):
         raise ReceiptOwnershipStop(
             "receipt ownership does not match the issue ledger exactly"
         )
-    direct = openai_direct.receipt_rows(state.parent)
     direct_ledger = [row for row in rows if row.get("source") == "openai-direct"]
     if len(direct_ledger) != len(direct) or any(
-        direct.get(row.get("thread_id")) != row for row in direct_ledger
+        row.get("thread_id") not in direct
+        or ledger.owned_row(direct[row["thread_id"]]) != row
+        for row in direct_ledger
     ):
         raise ReceiptOwnershipStop(
             "direct receipt ownership does not match the issue ledger"
@@ -1432,10 +1434,12 @@ def coverage(state):
     }
 
 
-def read_json_ledger_lines(path):
+def read_json_ledger_lines(path, *, preserve_blank=False):
     with path.open("rb") as handle:
         for number, line in enumerate(handle, 1):
             if not line.strip():
+                if preserve_blank:
+                    yield line, None
                 continue
             try:
                 row = json.loads(line)
@@ -1446,46 +1450,90 @@ def read_json_ledger_lines(path):
             yield line, row
 
 
-def sync_to_canonical_ledger(directory, summary):
-    """Mirror reconciled run records and settlement summary to canonical ledger."""
-    canonical_str = os.environ.get(
-        "CANONICAL_LEDGER_PATH", "/var/lib/buttons/deep-agent/ledger.jsonl"
+def ledger_rows_at(path):
+    try:
+        return [row for _, row in read_json_ledger_lines(path)]
+    except FileNotFoundError:
+        return []
+
+
+def canonical_ledger_path():
+    return Path(
+        os.environ.get("CANONICAL_LEDGER_PATH")
+        or "/var/lib/buttons/deep-agent/ledger.jsonl"
     )
-    canonical = Path(canonical_str)
-    run_ledger = Path(directory) / "ledger.jsonl"
-    if not run_ledger.exists():
+
+
+def sync_to_canonical_ledger(directory, summary):
+    """Import old job-local rows and retain the Buttons queue-settlement audit."""
+    canonical = canonical_ledger_path()
+    directory = Path(directory)
+    legacy_ledger = directory / "ledger.jsonl"
+    recon = summary.get("reconciliation") or {}
+    if not legacy_ledger.exists() and not recon.get("reconciled"):
         return
     try:
         from backend.shared import ledger
         from backend.shared import twt_receipts
 
         with ledger.locked(canonical):
-            source = [row for _, row in read_json_ledger_lines(run_ledger)]
-            if not source:
-                return
+            source = ledger_rows_at(legacy_ledger)
             existing = (
-                list(read_json_ledger_lines(canonical)) if canonical.exists() else []
+                list(read_json_ledger_lines(canonical, preserve_blank=True))
+                if canonical.exists()
+                else []
             )
-            positions = {
-                (row["thread_id"], row["ts"]): index
-                for index, (_, row) in enumerate(existing)
-                if row.get("thread_id") and row.get("ts")
-            }
+
+            def identity(row):
+                if row.get("thread_id") is not None and row.get("ts") is not None:
+                    return (row["thread_id"], row["ts"])
+                return ledger.encode_row(
+                    {k: v for k, v in row.items() if k != "queue_owner"}
+                )
+
+            positions = {}
+            for index, (_, row) in enumerate(existing):
+                if row is None or row.get("kind") == "queue-settlement":
+                    continue
+                positions.setdefault(identity(row), []).append(index)
             replacements = {}
             to_append = []
+            seen = set()
             for row in source:
-                index = positions.get((row.get("thread_id"), row.get("ts")))
-                if index is None:
-                    to_append.append(row)
-                elif (
-                    row != existing[index][1]
-                    and twt_receipts._owns_receipts(row)
+                key = identity(row)
+                matches = positions.get(key, [])
+                if len(matches) > 1 or key in seen:
+                    raise ValueError("duplicate job ledger row identity")
+                seen.add(key)
+                if not matches:
+                    to_append.append(ledger.owned_row(row, directory.name))
+                    continue
+                index = matches[0]
+                saved = existing[index][1]
+                saved_owner = saved.get("queue_owner")
+                if saved_owner == directory.name:
+                    continue
+                if saved_owner is not None:
+                    raise ValueError("job ledger row belongs to another queue issue")
+                if (
+                    twt_receipts._owns_receipts(row)
                     and (row.get("extra") or {}).get("twt_receipt_reconciled") is True
+                    and (saved.get("extra") or {}).get("twt_receipt_reconciled")
+                    is not True
                 ):
-                    replacements[index] = row
+                    saved = {
+                        **row,
+                        **({"deleted": True} if saved.get("deleted") else {}),
+                    }
+                replacements[index] = ledger.owned_row(saved, directory.name)
 
-            recon = summary.get("reconciliation") or {}
-            if recon.get("reconciled"):
+            if recon.get("reconciled") and (
+                source
+                or any(
+                    row and row.get("queue_owner") == directory.name
+                    for _, row in existing
+                )
+            ):
                 settlement_row = {
                     "kind": "queue-settlement",
                     "ts": time.time(),
@@ -1524,13 +1572,24 @@ def sync_to_canonical_ledger(directory, summary):
         ) from error
 
 
-def configure_worker(directory, job):
+def configure_receipt_state(directory, environment):
     state = directory / "state"
     state.mkdir(mode=0o700, exist_ok=True)
-    os.environ.update(job.get("environment", {}))
+    os.environ.update(environment)
+    canonical = canonical_ledger_path().resolve()
     os.environ.update(
-        EVAL_LEDGER=str(directory / "ledger.jsonl"),
-        DEEP_AGENT_STATE_DIR=str(state),
+        CANONICAL_LEDGER_PATH=str(canonical),
+        DEEP_AGENT_STATE_DIR=str(canonical.parent),
+        DEEP_AGENT_JOB_STATE_DIR=str(state),
+        DEEP_AGENT_QUEUE_OWNER=directory.name,
+    )
+    sync_to_canonical_ledger(directory, {})
+    return state
+
+
+def configure_worker(directory, job):
+    state = configure_receipt_state(directory, job.get("environment", {}))
+    os.environ.update(
         S5_CHECKOUT=str(Path(job["checkout"]).resolve()),
         S5_ISSUE_PROVIDER="twt",
         S5_LOCAL_ONLY="0",
@@ -1627,7 +1686,6 @@ def worker(job_dir):
                                     proof,
                                     direct=bool(job.get("harness")),
                                 )
-                                sync_to_canonical_ledger(directory, {})
                             except IssueReceiptStop as error:
                                 receipt_stops.append(str(error))
                                 raise
@@ -1697,7 +1755,6 @@ def worker(job_dir):
                         receipt_stops.append(str(error))
                         raise ReceiptOwnershipStop(str(error)) from error
                     reconciliation = coverage(state)
-                    sync_to_canonical_ledger(directory, {})
                     return reconciliation
 
                 instance.external_coder = run_direct, reconcile_direct
@@ -1819,15 +1876,15 @@ def worker(job_dir):
 def recover(job_dir):
     directory = Path(job_dir).resolve()
     job = read_json(directory / "job.json")
-    state = directory / "state"
-    os.environ.update(job.get("environment", {}))
-    os.environ.update(
-        EVAL_LEDGER=str(directory / "ledger.jsonl"), DEEP_AGENT_STATE_DIR=str(state)
-    )
     owner = (directory.stat().st_uid, directory.stat().st_gid)
     try:
         from backend.shared import openai_direct, twt_receipts
 
+        state = configure_receipt_state(directory, job.get("environment", {}))
+        accepted_ledgers = {
+            canonical_ledger_path().resolve(),
+            (directory / "ledger.jsonl").resolve(),
+        }
         if any(directory.glob("direct-*-pricing.json")):
             try:
                 openai_direct.materialize(directory)
@@ -1837,10 +1894,8 @@ def recover(job_dir):
             entries = [
                 json.loads(line) for line in journal.read_text().splitlines() if line
             ]
-            if not entries or any(
-                Path(entry["ledger_path"]).resolve() != directory / "ledger.jsonl"
-                for entry in entries
-            ):
+            paths = {Path(entry["ledger_path"]).resolve() for entry in entries}
+            if len(paths) != 1 or not paths.issubset(accepted_ledgers):
                 raise ReceiptOwnershipStop(
                     "receipt journal has no entries or names a foreign ledger"
                 )
@@ -1878,7 +1933,6 @@ def recover(job_dir):
             if scope.error:
                 raise IssueReceiptStop(scope.error)
         result = coverage(state)
-        sync_to_canonical_ledger(directory, {})
     except (IssueReceiptStop, OSError, ValueError, KeyError, TypeError) as error:
         result = {"reconciled": False, "issue_receipt_stop": True, "error": str(error)}
     except Exception as error:
