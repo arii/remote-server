@@ -7,7 +7,7 @@ Last verified: 2026-11-21 on `main` at #1521, Python 3.11, Node 22, no Docker, n
 | backend (`backend/`) | working | Unit suites removed from CI ([#1827](https://github.com/arii/remote-server/issues/1827)); gated by compile-check, ruff, config validation, and console-e2e. The modules the backend shares with deep-agent (`cli`, `runs`, `pricing`, `model_router`, `s5tools`, `ledger`, `twt_*`) live in `backend/shared/` ([#1508](https://github.com/arii/remote-server/issues/1508)). |
 | frontend (`frontend/`) | working | Unit suite removed from CI ([#1827](https://github.com/arii/remote-server/issues/1827)); gated by `pnpm --filter frontend lint` (tsc, knip, oxlint, 0 errors), `pnpm --filter frontend build`, and console-e2e. |
 | deep-agent (`deep-agent/`) | experimental | One pipeline coder works from the issue in a reusable worktree, feeds back failed targeted checks, and submits only after verification. |
-| TwT queue (`scripts/queue_runner.py`) | experimental | The supervisor runs in the terminal container and the ledger stamper is a Compose service. Explicit retry retains the issue branch, worktree and PR under the same cumulative spend cap. See [queue operations](docs/twt-queue.md). |
+| TwT queue (`scripts/queue_runner.py`) | retired for issue work | Issue work is implemented directly; do not dispatch the queue or deep-coder. The historical pipeline used TwT's budget-constrained `route:strong` catalog selection. See [queue operations](docs/twt-queue.md). |
 | terminal (`terminal/`) | unverified | Image build needs Docker. CI builds it, this sandbox cannot. |
 | caddy (`caddy/`) | unverified | Needs Docker and the S5 host. |
 | docker-compose stack | unverified | No Docker in the sandbox. Compose validation runs in CI only. The `/var/lib/buttons` named-volume contract and a read-only check (`scripts/buttons-volume-check.sh`) are documented in `docs/buttons.md`; the check has not been run against the live S5 volume: [#1517](https://github.com/arii/remote-server/issues/1517). |
@@ -20,6 +20,24 @@ Last verified: 2026-11-21 on `main` at #1521, Python 3.11, Node 22, no Docker, n
 | root tests (`tests/`) | working | Unit suites removed from CI ([#1827](https://github.com/arii/remote-server/issues/1827)); `tests/` now holds the integration remainder (`tests/e2e/`). The blocking gate is console-e2e. |
 
 ## Not verifiable in the sandbox
+
+### Browser profile persistence (#1546)
+
+On an authorized idle deployment, POST to the authenticated
+`/buttons/api/browser/profile-probe` with header `X-Profile-Probe: 1`.
+The operator shell can call the same endpoint inside Buttons:
+
+```sh
+docker compose exec -T buttons curl --fail-with-body -sS -X POST \
+  -H 'X-Profile-Probe: 1' http://127.0.0.1:8000/api/browser/profile-probe
+```
+
+This **writes** one short-lived marker to the shared Chromium profile,
+recreates the probe session and removes the marker; it is not a read-only
+check. It makes no provider requests. `present` or `absent` describes only
+that marker; HTTP 409 means busy and HTTP 502 means the probe could not
+complete (Grid, fixture or cleanup failure). Do not run it on a busy Grid.
+The first-party fixture is served by Buttons on the Compose network.
 
 - Docker builds and `docker compose` behavior.
 - Live S5 services: Tailscale, relay, runtime data, S5 storage.

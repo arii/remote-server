@@ -2081,6 +2081,7 @@ export function abortAgentSession(
 
 export interface ApprovalPayload {
   session_id: string;
+  approval_id?: string;
   action_requests?: Array<{ args?: Record<string, unknown> } & Record<string, unknown>>;
   proposals?: string[];
   [key: string]: unknown;
@@ -2097,11 +2098,13 @@ export interface ResumeResponse {
 
 export function resumeChat(
   sessionId: string,
+  approvalId: string,
   decision: 'approve' | 'reject',
   message = '',
 ): Promise<ResumeResponse> {
   return postJson<ResumeResponse>('api/chat/resume', {
     session_id: sessionId,
+    approval_id: approvalId,
     decision,
     message,
   });

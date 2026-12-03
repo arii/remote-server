@@ -146,13 +146,14 @@ if (ev.name === "approval") showApproval(JSON.parse(ev.data));
 
 ```http
 POST /api/chat/resume
-{"session_id": "abc123", "decision": "approve"}
-{"session_id": "abc123", "decision": "reject", "message": "not now"}
+{"session_id": "abc123", "approval_id": "<card id>", "decision": "approve"}
+{"session_id": "abc123", "approval_id": "<card id>", "decision": "reject", "message": "not now"}
 ```
 
 `202`: `{"ok": true, "resumed": true, "session_id": "..."}`.
 Errors: `400` bad shape, `404` unknown session,
-`409` no pending approval / turn in progress.
+`409` no matching pending approval / turn in progress. Use the
+`approval_id` from the approval event or session status, not an earlier card.
 
 Server spawns (repo recorded for the session):
 

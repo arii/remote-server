@@ -236,7 +236,7 @@ The optional audit runs on the supervisor after each worker exits, including
 failed or interrupted runs recovered on startup. It makes no model calls. It
 reads the TwT SQLite audit tables in read-only mode and counts failed upstream
 attempts by provider and HTTP status or known error reason, plus exhausted
-waterfalls. It checks retained coder traces in current and archived jobs via
+catalog requests. It checks retained coder traces in current and archived jobs via
 the configured worker runtime so root-owned traces stay in the container.
 Counts are per provider attempt, exhausted request, or affected coder trace.
 Only the fixed cause signatures leave the audit, not provider payloads or
@@ -476,8 +476,10 @@ returns `{"issue", "title", "problem"}`), posted to the Agent Ledger.
 ### Strong routing profile prerequisite
 
 Pipeline requests require a TwT gateway that supports `route:strong`.
-Keep its catalog synced and its existing daily budget and receipt controls
-enabled.
+The gateway chooses an eligible model for the task from the synced catalog,
+within the remaining cost limits. There is no fixed provider sequence or
+general local-first policy. Keep the catalog synced and its daily budget and
+receipt controls enabled.
 
 The standing S5 config expects TwT's **$4.00 non-pilot OpenAI cap** per
 America/Los_Angeles day. TwT reserves the worst-case cost before each

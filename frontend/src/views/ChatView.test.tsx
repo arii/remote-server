@@ -955,7 +955,7 @@ describe('composer slash commands (issue #669)', () => {
   });
 
   it('routes each command to its own UI action only', () => {
-    const calls: Record<keyof SlashActions, ReturnType<typeof vi.fn>> = {
+    const calls = {
       retry: vi.fn(),
       clear: vi.fn(),
       focusModel: vi.fn(),

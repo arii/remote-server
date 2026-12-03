@@ -39,8 +39,8 @@ checkpointer), so resume is a separate request.
 POST /buttons/api/chat/resume
 Content-Type: application/json
 
-{"session_id": "abc123", "decision": "approve"}
-{"session_id": "abc123", "decision": "reject", "message": "not now"}
+{"session_id": "abc123", "approval_id": "<card id>", "decision": "approve"}
+{"session_id": "abc123", "approval_id": "<card id>", "decision": "reject", "message": "not now"}
 ```
 
 Response `202`:
