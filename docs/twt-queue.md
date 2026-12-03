@@ -233,7 +233,7 @@ The optional audit runs on the supervisor after each worker exits, including
 failed or interrupted runs recovered on startup. It makes no model calls. It
 reads the TwT SQLite audit tables in read-only mode and counts failed upstream
 attempts by provider and HTTP status or known error reason, plus exhausted
-waterfalls. It checks retained coder traces in current and archived jobs via
+requests. It checks retained coder traces in current and archived jobs via
 the configured worker runtime so root-owned traces stay in the container.
 Counts are per provider attempt, exhausted request, or affected coder trace.
 Only the fixed cause signatures leave the audit, not provider payloads or
@@ -473,5 +473,8 @@ returns `{"issue", "title", "problem"}`), posted to the Agent Ledger.
 ### Strong routing profile prerequisite
 
 Pipeline requests require a TwT gateway that supports `route:strong`.
-Keep its catalog synced and its existing daily budget and receipt controls
+For each task, the gateway chooses from its live, synced catalog by balancing
+completion efficacy against cost; the queue does not prescribe a provider
+order. `CODER_STRONG_MODEL` is a legacy override that is being removed, not the
+routing contract. Keep the gateway's existing daily budget and receipt controls
 enabled.

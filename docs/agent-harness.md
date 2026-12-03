@@ -30,23 +30,16 @@ mode — a qwen3 thinking trace costs 15+ min per prompt on this box.
   GitHub-native (PR comments, request-changes round-trips, bounded
   rounds, then escalate to Ari).
 
-## Routing ladder
+## Routing
 
-Deterministic command → Ollama `qwen3:8b` → Ollama `qwen3:14b` →
-API-token LLM. Encoded in `backend/shared/model_router.py`:
+Use a deterministic command when no model judgment is needed. For model work,
+the TwT gateway chooses per task from its live catalog by balancing completion
+efficacy against cost, without a fixed provider order. Explicit provider
+selection is reserved for diagnostics. Specs never carry secrets; the caller
+passes provider credentials from the environment.
 
-- Try a deterministic command first; the LLM handles judgment,
-  explanation, and summarization only.
-- `ASK_MODEL` (default `qwen3:8b`) is the interactive tier;
-  `ASK_MODEL=qwen3:14b` selects the significant-local tier (default
-  once tok/s is measured).
-- The API-token path (Nebius `zai-org/GLM-5.3-Flash` today;
-  provider decision pending) is used only for write-mode
-  multi-step execution, context beyond the 8b window, or judged
-  output the 8b gate does not cover.
-- `NEBIUS_ONLY=1` forces cloud; `OLLAMA_STRICT=1` fails instead of
-  falling back (offline operation). Specs never carry secrets —
-  the caller passes keys from the environment.
+`CODER_STRONG_MODEL` is a legacy override being removed, not part of the
+routing contract.
 
 ## Observability
 
@@ -102,16 +95,13 @@ empty — boomtick#1139 tracks failing loudly instead).
 
 ## Model routing (replication notes)
 
-Auto stays local (Ollama `qwen3:8b`, no-think production default —
-`CHAT_THINK=1` re-enables thinking); explicit per-turn **Cloud**
-forces Nebius. Verified 2026-11-06: direct Ollama generate ~3 s,
-Ollama models present, Nebius `resolve_llm(prefer='nebius')` returns
-a spec after the Nemotron rate-card fix (#1009). One fail-closed rule
-to know: a single unrated metered ledger row blocks ALL Nebius calls
-— rate new models in `backend/shared/pricing.py` from the live Token
-Factory catalog (`GET /v1/models?verbose=true`). Chat
-`prefer=cloud` is the fast path for large tasks; local agentic loops
-are CPU-bound (multi-round, large context) with no auto-escalation.
+For TwT-backed tasks, the gateway chooses per task from its live catalog
+by balancing completion efficacy against cost. Explicit per-turn **Cloud**
+and `resolve_llm(prefer='nebius')` are diagnostic overrides, not a default
+provider order. One fail-closed rule to know: a single unrated metered ledger
+row blocks all Nebius calls — rate new models in
+`backend/shared/pricing.py` from the live Token Factory catalog
+(`GET /v1/models?verbose=true`).
 
 Buttons containers build the index at startup (#562, #699): the
 image carries no `chroma_db/` (dockerignored), and
