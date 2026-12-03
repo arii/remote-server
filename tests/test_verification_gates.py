@@ -1,17 +1,14 @@
 """Verification gate regression tests."""
 
-import importlib.util
-import os
 import tempfile
 import unittest
 from pathlib import Path
 
-from backend.shared.cli import repo_root
+from backend.shared.cli import bootstrap
 
-_SCRIPT = os.path.join(repo_root(), "deep-agent", "coder.py")
-_spec = importlib.util.spec_from_file_location("coder_under_test", _SCRIPT)
-coder = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(coder)
+bootstrap()
+
+import coder_verification as coder  # noqa: E402
 
 
 def make_worktree(tmp, files):

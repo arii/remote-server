@@ -854,20 +854,18 @@ class Pipeline:
         return True, ""
 
     def _run(self):
-        from coder import (
-            WriteTracker,
-            build_check_tool,
+        from coder import build_model
+        from coder_prompts import build_system
+        from coder_tools import (
             build_edit_tool,
             build_filesystem_backend,
             build_grep_tool,
-            build_model,
             build_snapshot_filesystem,
-            build_system,
             build_write_tool,
             provider_retry_middleware,
-            terminal_contract,
             worktree_file_middleware,
         )
+        from coder_verification import WriteTracker, build_check_tool, terminal_contract
         from langchain.agents import create_agent
         from langchain.agents.middleware import before_model, wrap_model_call
         from langchain_core.tools import tool

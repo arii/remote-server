@@ -27,7 +27,8 @@ from threading import Lock
 
 import skills_registry
 import literal_checks
-from coder import DEFAULT_TOOL_OUTPUT_LIMIT, _truncate_tool_output, plan_path_hints
+from coder_prompts import plan_path_hints
+from coder_tools import DEFAULT_TOOL_OUTPUT_LIMIT, _truncate_tool_output
 from backend.shared.s5tools import active_checkout_path
 
 REQUIRED_SECTIONS = (
