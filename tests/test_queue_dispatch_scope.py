@@ -25,6 +25,16 @@ from scripts import queue_runner
 
 
 class ReceiptTimeoutRecovery(unittest.TestCase):
+    def test_zero_rounded_receipt_does_not_prove_current_run(self):
+        self.assertFalse(queue_runner.proven_amount(0.00001))
+        self.assertTrue(queue_runner.proven_amount(0.0001))
+        proof = {"proven_run_ids": ["previous-run"], "proven_direct_response_ids": []}
+        with self.assertRaisesRegex(queue_runner.IssueReceiptStop, "unproven run"):
+            queue_runner.require_run_receipt("current-run", proof, direct=True)
+        queue_runner.require_run_receipt("previous-run", proof)
+        proof["proven_direct_response_ids"] = ["direct-response"]
+        queue_runner.require_run_receipt("current-run", proof, direct=True)
+
     def test_failed_reconciliation_process_blocks_only_its_issue(self):
         key, unrelated = "owner/repo#1", "owner/other#2"
         with tempfile.TemporaryDirectory() as tmp:

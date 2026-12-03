@@ -177,8 +177,10 @@ class DirectPilot(unittest.TestCase):
             budget.admit({}, 100)
         budget.admit({"max_output_tokens": 100}, 100)
         config = {
-            "cap_usd": 5,
+            "cap_usd": 1,
             "issue_harnesses": {"arii/boomtick#1550": {"direct": True}},
         }
         self.assertEqual(queue_runner.issue_cap(config, "arii/boomtick#1550"), 20)
-        self.assertEqual(queue_runner.issue_cap(config, "arii/boomtick#1548"), 5)
+        self.assertEqual(queue_runner.issue_cap(config, "arii/boomtick#1548"), 1)
+        with self.assertRaisesRegex(ValueError, r"at most \$1\.00"):
+            queue_runner.issue_cap({**config, "cap_usd": 5}, "arii/boomtick#1548")

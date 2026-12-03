@@ -31,7 +31,8 @@ import uuid
 import zoneinfo
 
 
-MAX_ISSUE_CAP_USD = 5.0
+MAX_ISSUE_CAP_USD = 1.0
+OPENAI_PILOT_ISSUE = "arii/boomtick#1550"
 RELOAD_FACTORY_REVISION = object()
 ANSI_ESCAPE = re.compile(
     r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])"
@@ -222,6 +223,22 @@ def ceiling_text(cap, paid):
         Decimal("0.000000001"), rounding=ROUND_FLOOR
     )
     return str(headroom) if headroom > 0 else None
+
+
+def proven_amount(amount):
+    return (
+        type(amount) in (int, float)
+        and math.isfinite(amount)
+        and amount > 0
+        and f"{amount:.4f}" != "0.0000"
+    )
+
+
+def require_run_receipt(run_id, reconciliation, *, direct=False):
+    if run_id not in reconciliation["proven_run_ids"] and not (
+        direct and reconciliation["proven_direct_response_ids"]
+    ):
+        raise IssueReceiptStop("unproven run: no nonzero, settled receipt")
 
 
 def install_budget_guard(
@@ -536,6 +553,8 @@ def issue_cap(config, key):
     if config.get("issue_harnesses", {}).get(key):
         from backend.shared.openai_direct import PILOT_CAP
 
+        if key != OPENAI_PILOT_ISSUE:
+            raise ValueError(f"direct OpenAI is not authorized for {key}")
         return float(PILOT_CAP)
     return checked_cap(config["cap_usd"])
 
@@ -1274,7 +1293,7 @@ def coverage(state):
     from backend.shared import runs
     from backend.shared import twt_receipts
 
-    expected, local, receipts = set(), set(), {}
+    expected, local, receipts, trace_runs = set(), set(), {}, {}
     records, refresh = [], set()
     settled = twt_receipts._settled_trace_ids()
     sources = collections.defaultdict(set)
@@ -1288,6 +1307,7 @@ def coverage(state):
         expected.update(journal_ids)
         for row in entries:
             sources[(row["base_url"], row.get("uds"))].add(row["trace_id"])
+            trace_runs[row["trace_id"]] = row["run_id"]
         local.update(
             row["trace_id"] for row in entries if row.get("local_only") is True
         )
@@ -1372,6 +1392,11 @@ def coverage(state):
         if snapshots != record.get("receipts", []):
             record["receipts"] = snapshots
             write_json(settlement, record)
+    proven = {
+        trace
+        for trace, row in receipts.items()
+        if row.get("cost_complete") is True and proven_amount(row.get("cost_usd"))
+    }
     return {
         "reconciled": True,
         "trace_ids": sorted(expected),
@@ -1381,6 +1406,18 @@ def coverage(state):
             trace
             for trace, row in receipts.items()
             if row.get("cost_source") == "request_ceiling"
+        ),
+        "proven_run_ids": sorted({trace_runs[trace] for trace in proven}),
+        "unproven_trace_ids": sorted(expected - proven),
+        "proven_direct_response_ids": sorted(
+            response_id
+            for response_id, row in direct.items()
+            if proven_amount(row.get("cost_usd"))
+        ),
+        "unproven_direct_response_ids": sorted(
+            response_id
+            for response_id, row in direct.items()
+            if not proven_amount(row.get("cost_usd"))
         ),
         "unknown_costs": 0,
         "cost_usd": exact,
@@ -1450,6 +1487,10 @@ def sync_to_canonical_ledger(directory, summary):
                     "tier": summary.get("tier"),
                     "cost_usd": recon.get("cost_usd", 0.0),
                     "trace_ids": recon.get("trace_ids", []),
+                    "unproven_trace_ids": recon.get("unproven_trace_ids", []),
+                    "unproven_direct_response_ids": recon.get(
+                        "unproven_direct_response_ids", []
+                    ),
                     "submit_url": (summary.get("result") or {}).get("submit_url", ""),
                     "status": (summary.get("result") or {}).get("status", "DONE"),
                 }
@@ -1485,9 +1526,9 @@ def worker(job_dir):
     job = read_json(directory / "job.json")
     maximum = MAX_ISSUE_CAP_USD
     if job.get("harness"):
-        from backend.shared.openai_direct import PILOT_CAP
-
-        maximum = float(PILOT_CAP)
+        issue = job["issue"]
+        key = f"{issue['repo']}#{issue['number']}"
+        maximum = issue_cap({"issue_harnesses": {key: job["harness"]}}, key)
     cap = checked_cap(job["cap_usd"], maximum=maximum)
     owner = (directory.stat().st_uid, directory.stat().st_gid)
     repo = Path(job["checkout"]).resolve()
@@ -1558,7 +1599,17 @@ def worker(job_dir):
                             if receipt_stops:
                                 raise IssueReceiptStop(receipt_stops[0])
                             try:
-                                check_budget(twt_receipts.current.get(), cap)
+                                scope = twt_receipts.current.get()
+                                check_budget(scope, cap)
+                                if scope is not None:
+                                    scope.reconcile()
+                                proof = coverage(state)
+                                require_run_receipt(
+                                    job["attempt_id"],
+                                    proof,
+                                    direct=bool(job.get("harness")),
+                                )
+                                sync_to_canonical_ledger(directory, {})
                             except IssueReceiptStop as error:
                                 receipt_stops.append(str(error))
                                 raise
@@ -1671,6 +1722,15 @@ def worker(job_dir):
         result.update(status="RUNNER_ERROR", detail=fatal[-1])
     try:
         reconciliation = coverage(state)
+        if code == 0 and not stops:
+            try:
+                require_run_receipt(
+                    job["attempt_id"], reconciliation, direct=bool(job.get("harness"))
+                )
+            except IssueReceiptStop as error:
+                receipt_stops.append(str(error))
+                result.update(status="INTERRUPTED", detail=str(error))
+                code = 1
     except (IssueReceiptStop, ValueError, KeyError, TypeError) as error:
         reconciliation = {
             "reconciled": False,
@@ -1732,8 +1792,8 @@ def worker(job_dir):
     }
     if job.get("pipeline_revision") and factory_clarification(directory, summary):
         summary["factory_clarification_revision"] = job["pipeline_revision"]
-    save("summary.json", summary)
     sync_to_canonical_ledger(directory, summary)
+    save("summary.json", summary)
     print(json.dumps(summary, default=str), flush=True)
     return code
 
@@ -1800,6 +1860,7 @@ def recover(job_dir):
             if scope.error:
                 raise IssueReceiptStop(scope.error)
         result = coverage(state)
+        sync_to_canonical_ledger(directory, {})
     except (IssueReceiptStop, OSError, ValueError, KeyError, TypeError) as error:
         result = {"reconciled": False, "issue_receipt_stop": True, "error": str(error)}
     except Exception as error:
@@ -2203,8 +2264,13 @@ def review_worker(directory):
                 raise
             stopped = True
     try:
-        if not coverage(state)["reconciled"]:
-            raise IssueReceiptStop("PR review receipts did not reconcile")
+        proof = coverage(state)
+        repo, issue = request["key"].rsplit("#", 1)
+        sync_to_canonical_ledger(
+            directory, {"repo": repo, "issue": int(issue), "reconciliation": proof}
+        )
+        if unavailable is None and invalid is None and not stopped:
+            require_run_receipt(request["attempt_id"], proof)
     except (IssueReceiptStop, OSError, ValueError, KeyError, TypeError) as error:
         unavailable = IssueReceiptStop(str(error))
     if isinstance(unavailable, IssueReceiptStop):
@@ -4430,9 +4496,68 @@ def factory_revision(checkout):
     ).strip()
 
 
+def check_openai_tripwire(config, root, status_path, status):
+    if not config.get("openai_daily_tripwire"):
+        return False
+    import httpx
+    from backend.shared import twt_transport
+
+    env = config["environment"]
+    url = env["TWT_BASE_URL"].rstrip("/") + "/spend/openai"
+    with httpx.Client(
+        **twt_transport.client_kwargs(uds=env.get("TWT_UDS")), timeout=10
+    ) as client:
+        response = client.get(url)
+        response.raise_for_status()
+        report = response.json()
+    if report["blocked"] is False:
+        return False
+    traces = {row["trace_id"]: row for row in report["traces"]}
+    runs = {}
+    for journal in root.glob("*/state/receipts/*.jsonl"):
+        try:
+            for line in journal.read_text().splitlines():
+                if not line:
+                    continue
+                row = json.loads(line)
+                if trace := traces.get(row["trace_id"]):
+                    trace.update(
+                        issue_directory=journal.parents[2].name, run_id=row["run_id"]
+                    )
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(f"Tripwire attribution failed for {journal}: {error}", flush=True)
+    for trace in traces.values():
+        key = (trace.get("issue_directory"), trace.get("run_id"))
+        total = runs.setdefault(
+            key,
+            dict(issue_directory=key[0], run_id=key[1], cost_usd=0.0, trace_count=0),
+        )
+        total["trace_count"] += 1
+        if trace["cost_usd"] is None or total["cost_usd"] is None:
+            total["cost_usd"] = None
+        else:
+            total["cost_usd"] += trace["cost_usd"]
+    report["runs"] = list(runs.values())
+    status["openai_daily_blocker"] = report
+    reason = (
+        f"OpenAI daily spend tripwire: {report['day']} America/Los_Angeles; "
+        "see openai_daily_blocker for the per-run split"
+    )
+    halt_queue(
+        root,
+        status_path,
+        status,
+        reason,
+    )
+    print(f"BLOCKED: {reason}", flush=True)
+    return True
+
+
 def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
     config = read_json(config_path)
     checked_cap(config["cap_usd"])
+    for key in config.get("issue_harnesses", {}):
+        issue_cap(config, key)
     max_workers = config.get("max_issue_workers", 1)
     if type(max_workers) is not int or not 1 <= max_workers <= 3:
         raise ValueError("max_issue_workers must be 1, 2, or 3")
@@ -4622,6 +4747,10 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
 
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGINT, stop)
+        if not (root / "STOP").exists() and check_openai_tripwire(
+            config, root, status_path, status
+        ):
+            return 2
         run_verify_canaries(config, root, status, status_path, revision, source)
         if not stopping and not (root / "STOP").exists():
             reconcile_factory_clarifications(
@@ -4645,6 +4774,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 status.update(stopped=True, current=None)
                 write_json(status_path, status)
                 return 0
+            if check_openai_tripwire(config, root, status_path, status):
+                return 2
             if factory_revision(pipeline_checkout) != revision:
                 print(
                     "FACTORY REVISION changed; restarting at a drained boundary",
@@ -4957,6 +5088,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     )
                     if stopping or (root / "STOP").exists():
                         break
+                    if check_openai_tripwire(config, root, status_path, status):
+                        break
                     job = {
                         "attempt_id": uuid.uuid4().hex,
                         "issue": {
@@ -5030,11 +5163,15 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     batch_repos.add(issue["repo"])
                     batch.append((key, directory, runtime_directory, job, process))
             pause_after_batch = False
+
+            def reconcile_during_batch():
+                if not (root / "STOP").exists() and not check_openai_tripwire(
+                    config, root, status_path, status
+                ):
+                    ledger.reconcile_prs(config, only)
+
             for key, directory, runtime_directory, job, process in completed_workers(
-                batch,
-                lambda: (
-                    not (root / "STOP").exists() and ledger.reconcile_prs(config, only)
-                ),
+                batch, reconcile_during_batch
             ):
                 workers.remove(process)
                 audit_failures(config)
@@ -5325,10 +5462,8 @@ def print_queue_proof(config, issue_key=None, reader=None):
     job_path = issue_dir / "job.json"
     job = read_json(job_path) if job_path.exists() else {}
 
-    cap_usd = checked_cap(
-        job.get("cap_usd", issue_cap(config, issue_key)),
-        maximum=issue_cap(config, issue_key),
-    )
+    current_cap = issue_cap(config, issue_key)
+    cap_usd = checked_cap(job.get("cap_usd", current_cap), maximum=current_cap)
     recon = summary.get("reconciliation") or {}
     cost_usd = recon.get("cost_usd")
     if (
