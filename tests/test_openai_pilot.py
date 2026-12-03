@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from backend.shared import cli, openai_direct
+from backend.shared import cli, openai_direct, twt_receipts
 from scripts import openai_pilot_forwarder as forwarder, queue_runner
 
 
@@ -123,6 +123,24 @@ class DirectPilot(unittest.TestCase):
             with patch.dict(os.environ, {"EVAL_LEDGER": path}):
                 openai_direct.materialize(root)
                 openai_direct.materialize(root)
+                scope = SimpleNamespace(
+                    ids={"review-trace"},
+                    local_ids=set(),
+                    base_url="http://twt/v1",
+                    uds=None,
+                )
+                with patch.object(
+                    twt_receipts,
+                    "fetch",
+                    return_value=[
+                        {
+                            "trace_id": "review-trace",
+                            "cost_complete": True,
+                            "cost_usd": 0.01,
+                        }
+                    ],
+                ):
+                    self.assertAlmostEqual(queue_runner.refresh_spend(scope), 0.01042)
                 reconciled = queue_runner.coverage(state)
                 artifact = root / "direct-test-codex.jsonl"
                 artifact.write_text(

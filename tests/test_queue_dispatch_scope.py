@@ -25,6 +25,76 @@ from scripts import queue_runner
 
 
 class ReceiptTimeoutRecovery(unittest.TestCase):
+    def test_failed_reconciliation_process_blocks_only_its_issue(self):
+        key, unrelated = "owner/repo#1", "owner/other#2"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory = root / "owner_repo-1"
+            directory.mkdir()
+            status = {"active": {key: 1, unrelated: 2}}
+            recovery = {"reconciled": False, "error": "OSError: receipt is unreadable"}
+            with (
+                patch.object(queue_runner, "worker_command", return_value=["worker"]),
+                patch.object(queue_runner.subprocess, "Popen") as popen,
+            ):
+                process = popen.return_value
+                process.returncode = 2
+                process.communicate.side_effect = lambda _: queue_runner.write_json(
+                    directory / "recovery.json", recovery
+                )
+                with queue_runner.supervisor_lock(root, root / "status.json"):
+                    with queue_runner.issue_safety(status, root / "status.json", key):
+                        queue_runner.reconcile_job({}, "", directory, directory)
+            self.assertFalse((root / "STOP").exists())
+            self.assertEqual(queue_runner.active_claims(status), {unrelated: 2})
+            self.assertEqual(
+                status["receipt_retries"][key]["reason"], recovery["error"]
+            )
+
+    def test_missing_trace_discards_result_without_stopping_other_issues(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory = root / "owner_repo-1"
+            directory.mkdir()
+            journal = directory / "receipts.jsonl"
+            journal.write_text(json.dumps({"trace_id": "missing", "cost_ceiling": 0.1}))
+            scope = SimpleNamespace(ids={"missing"}, path=journal)
+            with patch.object(
+                queue_audit.subprocess,
+                "run",
+                side_effect=[
+                    subprocess.CompletedProcess([], 0),
+                    subprocess.CalledProcessError(
+                        1, [], stderr="Missing TwT audit trace: missing\n"
+                    ),
+                ],
+            ):
+                audit = QueueAudit(directory, "current", "unused")
+                with self.assertRaisesRegex(
+                    queue_audit.AuditUnavailable, "trace: missing"
+                ):
+                    audit.model(scope, set(), completed=True)
+            with self.assertRaises(queue_audit.AuditUnavailable):
+                audit.require_valid()
+            self.assertFalse((root / "STOP").exists())
+            self.assertFalse(audit.trace_ids)
+
+            reason = audit.audit_error
+            summary = {
+                "attempt_id": "current",
+                "exit_code": 2,
+                "halt_queue": True,
+                "halt_reasons": [
+                    "SafetyStop: automatic reconciliation failed: unsettled TwT receipts",
+                    reason,
+                ],
+                "result": {"status": "BLOCKED"},
+            }
+            queue_runner.discard_saved_audit_failure(directory, summary)
+            self.assertFalse(summary["halt_queue"])
+            self.assertEqual(summary["exit_code"], 2)
+            self.assertEqual(summary["result"]["status"], "INTERRUPTED")
+
     def test_only_blocked_issue_is_released_and_resumes_after_reconciliation(self):
         key, unrelated = "owner/repo#1", "owner/other#2"
         with tempfile.TemporaryDirectory() as tmp:
