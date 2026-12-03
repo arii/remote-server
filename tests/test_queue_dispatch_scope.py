@@ -25,7 +25,7 @@ from scripts import queue_runner
 
 
 class ReceiptTimeoutRecovery(unittest.TestCase):
-    def test_only_timed_out_issue_is_released_and_resumes_after_reconciliation(self):
+    def test_only_blocked_issue_is_released_and_resumes_after_reconciliation(self):
         key, unrelated = "owner/repo#1", "owner/other#2"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -49,7 +49,9 @@ class ReceiptTimeoutRecovery(unittest.TestCase):
                 patch.object(queue_runner, "drop_if_closed", return_value=False),
             ):
                 with queue_runner.issue_safety(status, path, key):
-                    raise queue_runner.ReceiptReconciliationTimeout("TwT timeout")
+                    raise queue_runner.ReceiptOwnershipStop(
+                        "conflicting receipt ownership"
+                    )
                 self.assertEqual(queue_runner.active_claims(status), {unrelated: 2})
                 ledger = Mock()
                 args = ({}, root, root, status, path, ledger, "", None)

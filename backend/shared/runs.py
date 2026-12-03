@@ -28,9 +28,6 @@ from backend.shared import cli
 from backend.shared import ledger
 from backend.shared import pricing
 
-LEDGER = os.environ.get("EVAL_LEDGER") or os.path.join(
-    ledger.state_dir(), "ledger.jsonl"
-)
 TRACES = os.path.join(ledger.state_dir(), "traces")
 RUN_RE = re.compile(r"^run-(\d+)$")
 
@@ -314,7 +311,7 @@ def list_runs(limit=50, ledger_path=None):
     except (TypeError, ValueError):
         limit = 50
     rows = []
-    for index, line in enumerate(_read_lines(ledger_path or LEDGER)):
+    for index, line in enumerate(_read_lines(ledger_path or ledger.current_path())):
         try:
             row = json.loads(line)
         except (json.JSONDecodeError, ValueError):
@@ -428,7 +425,7 @@ def search_turns(query, kind="", limit=5, ledger_path=None):
         except (TypeError, ValueError):
             want = SEARCH_MAX_ROWS
         kind = str(kind or "").strip().lower()
-        path = ledger_path or os.environ.get("EVAL_LEDGER") or LEDGER
+        path = ledger_path or ledger.current_path()
         lines, tail_only = _read_recent_lines(path, SEARCH_MAX_BYTES)
         hits = []
         for index in range(len(lines) - 1, -1, -1):
@@ -464,7 +461,7 @@ def get_run(run_id, ledger_path=None):
     match = RUN_RE.match(run_id or "")
     if not match:
         return None
-    lines = _read_lines(ledger_path or LEDGER)
+    lines = _read_lines(ledger_path or ledger.current_path())
     index = int(match.group(1))
     if index >= len(lines):
         return None
@@ -494,18 +491,21 @@ def delete_run(run_id, ledger_path=None):
     match = RUN_RE.match(run_id or "")
     if not match:
         return False
-    return _tombstone_lines({int(match.group(1))}, ledger_path or LEDGER) == 1
+    return (
+        _tombstone_lines({int(match.group(1))}, ledger_path or ledger.current_path())
+        == 1
+    )
 
 
 def clear_finished_runs(ledger_path=None):
     """Tombstone every live ledger row (all ledger rows are finished
     turns; in-flight runs live only in traces/). Returns the count."""
     try:
-        with open(ledger_path or LEDGER, encoding="utf-8") as f:
+        with open(ledger_path or ledger.current_path(), encoding="utf-8") as f:
             total = len(f.readlines())
     except OSError:
         return 0
-    return _tombstone_lines(set(range(total)), ledger_path or LEDGER)
+    return _tombstone_lines(set(range(total)), ledger_path or ledger.current_path())
 
 
 def _tombstone_lines(indexes, path):
@@ -641,7 +641,7 @@ def _needs_1121_backfill(row):
 
 def backfill_test_providers(ledger_path=None, dry_run=False):
     try:
-        with ledger.locked(ledger_path or LEDGER):
+        with ledger.locked(ledger_path or ledger.current_path()):
             return _backfill_test_providers_locked(ledger_path, dry_run)
     except OSError as exc:
         print(f"backfill: cannot lock ledger ({exc})", file=sys.stderr)
@@ -662,7 +662,7 @@ def _backfill_test_providers_locked(ledger_path=None, dry_run=False):
     stderr. Returns {"matched": [indexes], "rewritten": n}. Dry
     run changes nothing. Never raises.
     """
-    path = ledger_path or LEDGER
+    path = ledger_path or ledger.current_path()
     try:
         f = open(path, encoding="utf-8")
     except OSError as exc:
@@ -738,7 +738,7 @@ def total_metered_spend(ledger_path=None):
     spent = 0.0
     unknown = 0
     try:
-        lines = _read_lines(ledger_path or LEDGER)
+        lines = _read_lines(ledger_path or ledger.current_path())
     except Exception:
         return {"spent": 0.0, "unknown": 0}
     for line in lines:
@@ -844,7 +844,7 @@ def _ledger_trace_for_thread(ref, ledger_path, traces_dir):
     """Newest existing extra.trace path for ledger thread_id == ref,
     confined to the traces dir."""
     try:
-        with open(ledger_path or LEDGER, encoding="utf-8") as f:
+        with open(ledger_path or ledger.current_path(), encoding="utf-8") as f:
             lines = f.readlines()
     except OSError:
         return None

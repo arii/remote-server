@@ -168,7 +168,7 @@ def _owns_receipts(row):
 
 def merge_receipts(ids, receipts, run_id, started, *, local_ids=(), invalid_bounds=()):
     """Refresh only identified rows; add missing receipts, never a cost delta."""
-    path = Path(ledger.LEDGER)
+    path = Path(ledger.current_path())
     path.parent.mkdir(parents=True, exist_ok=True)
     with ledger.locked(path):
         return _merge_receipts_locked(
@@ -202,7 +202,7 @@ def receipt_cost(receipt):
 
 
 def _settled_rows():
-    path = Path(ledger.LEDGER)
+    path = Path(ledger.current_path())
     path.parent.mkdir(parents=True, exist_ok=True)
     settled = []
     with ledger.locked(path):
@@ -458,7 +458,7 @@ class ReceiptRun:
                             "run_id": self.run_id,
                             "base_url": self.base_url,
                             "started": self.started,
-                            "ledger_path": ledger.LEDGER,
+                            "ledger_path": ledger.current_path(),
                             "local_only": local_only,
                             "uds": self.uds,
                             "cost_ceiling": cost_ceiling,
@@ -633,7 +633,7 @@ def run(run_id):
 
 def main():
     entries = [json.loads(line) for line in Path(sys.argv[1]).read_text().splitlines()]
-    ledger.LEDGER = entries[0]["ledger_path"]
+    os.environ["EVAL_LEDGER"] = entries[0]["ledger_path"]
     scope = ReceiptRun(entries[0]["run_id"], entries[0]["base_url"])
     scope.path = Path(sys.argv[1])
     scope.started = entries[0]["started"]

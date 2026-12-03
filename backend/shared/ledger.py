@@ -29,13 +29,14 @@ def state_dir():
     return os.environ.get("DEEP_AGENT_STATE_DIR") or cli.deep_agent_dir()
 
 
-LEDGER = os.environ.get("EVAL_LEDGER") or os.path.join(state_dir(), "ledger.jsonl")
+def current_path():
+    return os.environ.get("EVAL_LEDGER") or os.path.join(state_dir(), "ledger.jsonl")
 
 
 @contextmanager
 def locked(path=None):
     """Serialize ledger mutations across atomic file replacements."""
-    path = os.fspath(path or LEDGER)
+    path = os.fspath(path or current_path())
     parent = os.path.dirname(path)
     if parent:
         os.makedirs(parent, exist_ok=True)
@@ -184,7 +185,7 @@ def _is_test_thread(thread_id):
     Opt-in by prefix, never by substring: harness threads MUST be
     named `test-*` (a substring rule would silently zero real
     production spend on threads like `latest-test-run`). Unit
-    tests that forget to redirect LEDGER write here; test traffic
+    tests that forget to redirect EVAL_LEDGER write here; test traffic
     must never fail-close the Nebius spend gate. Never raises.
     """
     try:
@@ -322,10 +323,11 @@ def record(
             "final_preview": final,
             "extra": extra,
         }
-        parent = os.path.dirname(LEDGER)
+        path = current_path()
+        parent = os.path.dirname(path)
         if parent:
             os.makedirs(parent, exist_ok=True)
-        with locked(), open(LEDGER, "a", encoding="utf-8") as f:
+        with locked(path), open(path, "a", encoding="utf-8") as f:
             # Matches runs._tombstone_lines: appends never interleave
             # with a delete/clear rewrite from another process.
             fcntl.flock(f.fileno(), fcntl.LOCK_EX)
@@ -344,10 +346,11 @@ def main() -> int:
         n = int(sys.argv[1]) if len(sys.argv) > 1 else 5
     except ValueError:
         return cli.usage_error("n must be an integer")
-    if not os.path.exists(LEDGER):
+    path = current_path()
+    if not os.path.exists(path):
         print("ledger empty")
         return 0
-    with open(LEDGER, encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         lines = f.readlines()
     shown = 0
     for line in lines[-n:] if n > 0 else []:
