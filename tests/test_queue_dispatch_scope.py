@@ -25,6 +25,50 @@ from scripts import queue_runner
 
 
 class ReceiptTimeoutRecovery(unittest.TestCase):
+    def test_missing_trace_discards_result_without_stopping_other_issues(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory = root / "owner_repo-1"
+            directory.mkdir()
+            journal = directory / "receipts.jsonl"
+            journal.write_text(json.dumps({"trace_id": "missing", "cost_ceiling": 0.1}))
+            scope = SimpleNamespace(ids={"missing"}, path=journal)
+            with patch.object(
+                queue_audit.subprocess,
+                "run",
+                side_effect=[
+                    subprocess.CompletedProcess([], 0),
+                    subprocess.CalledProcessError(
+                        1, [], stderr="Missing TwT audit trace: missing\n"
+                    ),
+                ],
+            ):
+                audit = QueueAudit(directory, "current", "unused")
+                with self.assertRaisesRegex(
+                    queue_audit.AuditUnavailable, "trace: missing"
+                ):
+                    audit.model(scope, set(), completed=True)
+            with self.assertRaises(queue_audit.AuditUnavailable):
+                audit.require_valid()
+            self.assertFalse((root / "STOP").exists())
+            self.assertFalse(audit.trace_ids)
+
+            reason = audit.audit_error
+            summary = {
+                "attempt_id": "current",
+                "exit_code": 2,
+                "halt_queue": True,
+                "halt_reasons": [
+                    "SafetyStop: automatic reconciliation failed: unsettled TwT receipts",
+                    reason,
+                ],
+                "result": {"status": "BLOCKED"},
+            }
+            queue_runner.discard_saved_audit_failure(directory, summary)
+            self.assertFalse(summary["halt_queue"])
+            self.assertEqual(summary["exit_code"], 2)
+            self.assertEqual(summary["result"]["status"], "INTERRUPTED")
+
     def test_only_blocked_issue_is_released_and_resumes_after_reconciliation(self):
         key, unrelated = "owner/repo#1", "owner/other#2"
         with tempfile.TemporaryDirectory() as tmp:

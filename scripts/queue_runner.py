@@ -166,7 +166,7 @@ def refresh_spend(scope):
             raise ReceiptReconciliationTimeout(
                 f"refresh TwT spend for {len(ids)} trace receipts: {error}"
             ) from error
-        except (OSError, ValueError) as error:
+        except ValueError as error:
             raise LedgerError(
                 f"refresh TwT spend for {len(ids)} trace receipts: {error}"
             ) from error
@@ -197,7 +197,7 @@ def refresh_spend(scope):
                 local_ids=local,
             )
             if missing:
-                raise SafetyStop("unsettled owned TwT receipts")
+                raise IssueReceiptStop("unsettled owned TwT receipts")
         unowned = ids - represented
         unowned_cost = receipt_total(
             unowned, local, [row for row in receipts if row["trace_id"] in unowned]
@@ -249,12 +249,16 @@ def install_budget_guard(
             raise SafetyStop(fatal[0])
         if receipt_stops:
             raise IssueReceiptStop(receipt_stops[0])
+        if audit is not None:
+            audit.require_valid()
         try:
             return check_budget(twt_receipts.current.get(), cap)
-        except IssueReceiptStop as error:
+        except LedgerError as error:
             if receipt_stops is not None:
                 receipt_stops.append(str(error))
-            raise
+            if isinstance(error, IssueReceiptStop):
+                raise
+            raise IssueReceiptStop(str(error)) from error
         except BudgetStop:
             if stops is not None:
                 stops.append("cap")
@@ -277,11 +281,12 @@ def install_budget_guard(
     def admit(model):
         with gate:
             if audit is not None and twt_receipts.current.get() is None:
-                audit.block("model dispatch has no TwT receipt journal")
+                audit.hold("model dispatch has no TwT receipt journal")
             if active:
                 error = "concurrent model calls are refused under the hard spend cap"
-                fatal.append(error)
-                raise SafetyStop(error)
+                if audit is not None:
+                    audit.hold(error)
+                raise IssueReceiptStop(error)
             first = [headroom()]
             active.append(model)
 
@@ -1282,7 +1287,7 @@ def coverage(state):
         ]
         journal_ids = {row["trace_id"] for row in entries}
         if len(journal_ids) != len(entries) or expected.intersection(journal_ids):
-            raise SafetyStop("duplicate receipt journal IDs")
+            raise ReceiptOwnershipStop("duplicate receipt journal IDs")
         expected.update(journal_ids)
         for row in entries:
             sources[(row["base_url"], row.get("uds"))].add(row["trace_id"])
@@ -1291,21 +1296,21 @@ def coverage(state):
         )
         settlement = journal.with_suffix(".settlement.json")
         if not settlement.exists():
-            raise SafetyStop("receipt journal has no automatic settlement")
+            raise IssueReceiptStop("receipt journal has no automatic settlement")
         record = read_json(settlement)
         if record.get("error") == "TimeoutError":
             raise ReceiptReconciliationTimeout("automatic TwT reconciliation timed out")
         if record.get("error") or record.get("missing"):
-            raise SafetyStop(
+            raise IssueReceiptStop(
                 "automatic reconciliation failed: "
                 + str(record.get("error") or record["missing"])
             )
         saved = {}
         for row in record.get("receipts", []):
             if row["trace_id"] not in journal_ids:
-                raise SafetyStop("settlement contains a foreign receipt")
+                raise ReceiptOwnershipStop("settlement contains a foreign receipt")
             if row["trace_id"] in saved:
-                raise SafetyStop("duplicate settlement receipt")
+                raise ReceiptOwnershipStop("duplicate settlement receipt")
             saved[row["trace_id"]] = row
         promoted = twt_receipts.ledger_receipts(journal_ids, saved)
         receipts.update(promoted)
@@ -1324,7 +1329,10 @@ def coverage(state):
                 fresh = twt_receipts.fetch(base_url, sorted(missing), uds=uds)
             except TimeoutError as error:
                 raise ReceiptReconciliationTimeout(str(error)) from error
-            receipt_total(missing, (), fresh)
+            try:
+                receipt_total(missing, (), fresh)
+            except LedgerError as error:
+                raise IssueReceiptStop(str(error)) from error
             receipts.update((row["trace_id"], row) for row in fresh)
     rows = []
     if Path(ledger.current_path()).exists():
@@ -1353,12 +1361,15 @@ def coverage(state):
         )
     totals = runs.total_metered_spend()
     if totals["unknown"]:
-        raise SafetyStop("issue ledger has unknown metered costs")
-    exact = receipt_total(expected, local, list(receipts.values())) + sum(
-        row["cost_usd"] for row in direct.values()
-    )
+        raise IssueReceiptStop("issue ledger has unknown metered costs")
+    try:
+        exact = receipt_total(expected, local, list(receipts.values())) + sum(
+            row["cost_usd"] for row in direct.values()
+        )
+    except LedgerError as error:
+        raise IssueReceiptStop(str(error)) from error
     if abs(totals["spent"] - exact) > 0.000002:
-        raise SafetyStop("verified receipts and issue ledger costs differ")
+        raise ReceiptOwnershipStop("verified receipts and issue ledger costs differ")
     for settlement, record, ids in records:
         snapshots = [receipts[trace] for trace in sorted(ids) if trace in receipts]
         if snapshots != record.get("receipts", []):
@@ -1546,6 +1557,7 @@ def worker(job_dir):
                     entry = {"stage": stage, "started_at": mark}
                     try:
                         if stage == "submit":
+                            audit.require_valid()
                             if receipt_stops:
                                 raise IssueReceiptStop(receipt_stops[0])
                             try:
@@ -1662,7 +1674,7 @@ def worker(job_dir):
         result.update(status="RUNNER_ERROR", detail=fatal[-1])
     try:
         reconciliation = coverage(state)
-    except IssueReceiptStop as error:
+    except (IssueReceiptStop, ValueError, KeyError, TypeError) as error:
         reconciliation = {
             "reconciled": False,
             "issue_receipt_stop": True,
@@ -1671,17 +1683,21 @@ def worker(job_dir):
     except BaseException as error:
         fatal.append(f"{type(error).__name__}: {error}")
         reconciliation = {"reconciled": False, "error": fatal[-1]}
-    if audit is not None and audit.halt_reason:
-        fatal.append(audit.halt_reason)
+    if audit is not None and audit.audit_error:
+        receipt_stops.append(audit.audit_error)
+        result.update(status="INTERRUPTED", detail=audit.audit_error)
+        code = 1
     if (
         "cap" in stops
         or is_spend_cap(result)
         or reconciliation.get("cost_usd", 0) >= cap
     ):
-        fatal.append(
-            f"issue budget cap reached ({cap:.2f} USD): {result.get('detail', '')}"
+        result.update(
+            status="HELD_ISSUE",
+            hold_reason=f"issue budget cap reached ({cap:.2f} USD): {result.get('detail', '')}",
         )
-    if not fatal and not stops:
+        code = 1
+    if not fatal and not stops and not (audit and audit.audit_error):
         if audit is not None and audit.hold_reason:
             result.update(status="HELD_ISSUE", hold_reason=audit.hold_reason)
         elif result.get("status") == "REVIEW_UNAVAILABLE":
@@ -1750,7 +1766,7 @@ def recover(job_dir):
                 Path(entry["ledger_path"]).resolve() != directory / "ledger.jsonl"
                 for entry in entries
             ):
-                raise SafetyStop(
+                raise ReceiptOwnershipStop(
                     "receipt journal has no entries or names a foreign ledger"
                 )
             first = entries[0]
@@ -1759,7 +1775,7 @@ def recover(job_dir):
                 != (first["run_id"], first["base_url"], first.get("uds"))
                 for entry in entries
             ):
-                raise SafetyStop("receipt journal mixes runs or endpoints")
+                raise ReceiptOwnershipStop("receipt journal mixes runs or endpoints")
             scope = twt_receipts.ReceiptRun(first["run_id"], first["base_url"])
             scope.path, scope.started, scope.uds = (
                 journal,
@@ -1779,15 +1795,15 @@ def recover(job_dir):
                     continue
                 bound = float(bound)
                 if not math.isfinite(bound) or bound < 0:
-                    raise SafetyStop("invalid saved TwT request ceiling")
+                    raise ReceiptOwnershipStop("invalid saved TwT request ceiling")
                 ceilings[entry["trace_id"]] = bound
             scope.reconcile(missing_ceiling=ceilings)
             if scope.error == "TimeoutError":
                 raise ReceiptReconciliationTimeout("TwT receipt recovery timed out")
             if scope.error:
-                raise SafetyStop(scope.error)
+                raise IssueReceiptStop(scope.error)
         result = coverage(state)
-    except IssueReceiptStop as error:
+    except (IssueReceiptStop, ValueError, KeyError, TypeError) as error:
         result = {"reconciled": False, "issue_receipt_stop": True, "error": str(error)}
     except Exception as error:
         result = {"reconciled": False, "error": f"{type(error).__name__}: {error}"}
@@ -2181,6 +2197,10 @@ def review_worker(directory):
             invalid = error
         except IssueReceiptStop as error:
             unavailable = error
+        except queue_audit.AuditUnavailable as error:
+            unavailable = IssueReceiptStop(str(error))
+        except queue_audit.IssueHold as error:
+            raise SafetyStop(str(error)) from error
         except BudgetStop:
             if not dispatch_stops or dispatch_stops[-1] != "stop":
                 raise
@@ -2341,10 +2361,43 @@ def reconcile_job(config, source, directory, runtime_directory):
         if summary.get("attempt_id") == read_json(directory / "job.json").get(
             "attempt_id"
         ):
+            discard_saved_audit_failure(directory, summary)
             summary["reconciliation"] = result
             sync_to_canonical_ledger(directory, summary)
             write_json(summary_path, summary)
     return result
+
+
+def discard_saved_audit_failure(directory, summary):
+    if not summary.get("halt_queue") or summary.get("result", {}).get("submit_url"):
+        return
+    path = directory / f"audit-{summary['attempt_id']}.jsonl"
+    if not path.is_file():
+        return
+    reasons = summary["halt_reasons"]
+    with path.open() as handle:
+        errors = [
+            row["error"]
+            for line in handle
+            if (row := json.loads(line))["type"] == "audit_error"
+            and row["error"] in reasons
+        ]
+    if not errors or any(
+        reason not in errors
+        and reason
+        != "SafetyStop: automatic reconciliation failed: unsettled TwT receipts"
+        for reason in reasons
+    ):
+        return
+    summary.update(
+        halt_queue=False,
+        acknowledged_halt_reasons=reasons,
+        halt_reasons=[],
+        result={
+            "status": "INTERRUPTED",
+            "detail": "discarded unaudited model turn after receipt reconciliation",
+        },
+    )
 
 
 def defer_receipts(status, status_path, key, reason, *, resume):
@@ -2352,6 +2405,7 @@ def defer_receipts(status, status_path, key, reason, *, resume):
     retries[key] = {
         "retry_at": review_retry_at(None),
         "resume": resume or retries.get(key, {}).get("resume", False),
+        "reason": reason,
     }
     update_claim(status, key)
     write_json(status_path, status)
@@ -2383,7 +2437,9 @@ def retry_receipts(
                 if not drop_if_closed(config, root, status, key):
                     if summary["halt_queue"]:
                         raise SafetyStop("; ".join(summary["halt_reasons"]))
-                    if summary["exit_code"] == 0:
+                    if record_issue_hold(status, key, job, summary):
+                        status["last"] = summary
+                    elif summary["exit_code"] == 0:
                         if ledger.complete_issue(config, root, key, summary):
                             if key not in status["completed"]:
                                 status["completed"].append(key)
@@ -2496,13 +2552,11 @@ def comment_review(config, key, view):
 
 def drop_closed_issue(config, root, status, key):
     update_claim(status, key)
-    drop_issue_job(config, root, status, key)
-    if key not in status["completed"]:
-        status["completed"].append(key)
     pending = status.setdefault("closed_cleanup_pending", {})
     try:
+        drop_issue_job(config, root, status, key)
         cleanup_closed_issue(config, key)
-    except SafetyStop as error:
+    except (SafetyStop, OSError, ValueError) as error:
         reason = ci_fetch_error(error)
         if pending.get(key) != reason:
             pending[key] = reason
@@ -2510,6 +2564,8 @@ def drop_closed_issue(config, root, status, key):
     else:
         pending.pop(key, None)
         print(f"CLOSED {key}: skipped", flush=True)
+    if key not in status["completed"]:
+        status["completed"].append(key)
 
 
 def drop_if_closed(config, root, status, key):
@@ -4974,7 +5030,6 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 workers.remove(process)
                 audit_failures(config)
                 if process.returncode == -signal.SIGTERM:
-                    (root / "STOP").touch(mode=0o600)
                     try:
                         recovery = reconcile_job(
                             config, source, directory, runtime_directory
@@ -5026,13 +5081,14 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                 if receipt_stop and not summary["halt_queue"]:
                     defer_receipts(status, status_path, key, receipt_stop, resume=True)
                     continue
-                if not reconciliation["reconciled"]:
+                if summary["halt_queue"] or not reconciliation["reconciled"]:
                     halt_queue(
                         root,
                         status_path,
                         status,
                         summary.get("halt_reasons")
-                        or summary["reconciliation"]["error"],
+                        or summary["reconciliation"].get("error")
+                        or "worker reconciliation failed",
                     )
                     ledger.result(
                         key, summary if is_spend_cap(summary["result"]) else None
@@ -5043,11 +5099,6 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     if drop_if_closed(config, root, status, key):
                         write_json(status_path, status)
                         continue
-                    if summary["halt_queue"]:
-                        raise SafetyStop(
-                            "; ".join(summary.get("halt_reasons") or [])
-                            or "worker stopped"
-                        )
                     completion_failed = summary[
                         "exit_code"
                     ] == 0 and not ledger.complete_issue(config, root, key, summary)

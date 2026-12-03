@@ -59,6 +59,10 @@ class IssueHold(RuntimeError):
     pass
 
 
+class AuditUnavailable(RuntimeError):
+    pass
+
+
 def result_excerpt(value):
     if len(value) <= 2000:
         return value
@@ -105,7 +109,6 @@ def brief_paths(brief):
 
 class QueueAudit:
     def __init__(self, directory, attempt_id, container):
-        self.stop = directory.parent / "STOP"
         self.log = directory / f"audit-{attempt_id}.jsonl"
         self.reader = [
             "docker",
@@ -121,7 +124,7 @@ class QueueAudit:
         self.reviewing = False
         self.tool_lock = threading.Lock()
         self.hold_reason = None
-        self.halt_reason = None
+        self.audit_error = None
         self.no_progress_turns = 0
         self.worktree = None
         self.worktree_state = None
@@ -212,11 +215,16 @@ class QueueAudit:
         )
         return {os.fsdecode(path) for path in changed.split(b"\0") if path} - allowed
 
-    def block(self, reason):
-        self.halt_reason = reason
-        self.stop.touch(mode=0o600)
-        self.emit("stop", reason=reason)
-        raise RuntimeError(reason)
+    def unavailable(self, reason):
+        self.audit_error = reason
+        self.emit("audit_error", error=reason)
+        raise AuditUnavailable(reason)
+
+    def require_valid(self):
+        if self.audit_error:
+            raise AuditUnavailable(self.audit_error)
+        if self.hold_reason:
+            raise IssueHold(self.hold_reason)
 
     def hold(self, reason):
         self.hold_reason = reason
@@ -389,7 +397,7 @@ class QueueAudit:
         expected = scope.ids - previous
         if not expected:
             if completed:
-                self.block("model returned without a TwT audit trace")
+                self.unavailable("model returned without a TwT audit trace")
             return
         try:
             entries = {
@@ -399,9 +407,13 @@ class QueueAudit:
             }
             if entries.keys() != expected:
                 raise ValueError("TwT audit is missing journal entries")
-            output = subprocess.check_output(
-                [*self.reader, *entries], text=True, timeout=10
-            )
+            output = subprocess.run(
+                [*self.reader, *entries],
+                capture_output=True,
+                check=True,
+                text=True,
+                timeout=10,
+            ).stdout
             rows = [json.loads(line) for line in output.splitlines()]
             if [row["trace_id"] for row in rows] != list(entries):
                 raise ValueError("TwT audit returned the wrong trace IDs")
@@ -409,11 +421,16 @@ class QueueAudit:
                 self.review(row, entries[row["trace_id"]])
         except IssueHold:
             raise
-        except Exception as error:
-            self.stop.touch(mode=0o600)
-            self.halt_reason = self.halt_reason or str(error)
-            self.emit("audit_error", error=str(error))
-            raise
+        except subprocess.CalledProcessError as error:
+            self.unavailable((error.stderr or str(error)).strip())
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            subprocess.TimeoutExpired,
+        ) as error:
+            self.unavailable(str(error))
 
     def review(self, row, ceiling):
         attempts = row["attempts"]
@@ -436,7 +453,7 @@ class QueueAudit:
         if row["model"] != "route:strong" or any(
             not a["strong_eligible"] for a in attempts
         ):
-            self.block("weak or excluded model on queue request")
+            self.hold("weak or excluded model on queue request")
         if any(
             not a["free"]
             or any((a[key] or 0) > 0 for key in ("cost_usd", "cost_upper_bound_usd"))
@@ -449,7 +466,7 @@ class QueueAudit:
                 or any(c is None or not math.isfinite(c) or c < 0 for c in charges)
                 or sum(charges) > limit
             ):
-                self.block(
+                self.hold(
                     "paid request exceeded or could not prove its request ceiling"
                 )
         if self.reviewing or not any(a["http_status"] == 200 for a in attempts):
@@ -483,10 +500,7 @@ class QueueAudit:
             limit = normalized.get("limit")
             if limit is None or (type(limit) is int and limit > 200):
                 normalized["limit"] = 200
-        if self.halt_reason:
-            raise RuntimeError(self.halt_reason)
-        if self.hold_reason:
-            raise IssueHold(self.hold_reason)
+        self.require_valid()
         state = self.fingerprint() if self.worktree else None
         if state != self.worktree_state:
             self.worktree_state = state
