@@ -342,7 +342,7 @@ def trace_middleware(recorder):
             status=getattr(result, "status", None),
         )
         if audit is not None:
-            from coder import is_file_mutation
+            from coder_tools import is_file_mutation
 
             audit.after_tool(
                 name,
