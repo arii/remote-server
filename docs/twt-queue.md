@@ -480,6 +480,8 @@ The standing S5 config expects TwT's **$4.00 non-pilot OpenAI cap** per
 America/Los_Angeles day. TwT reserves the worst-case cost before each
 OpenAI attempt, in addition to enforcing the request ceiling. Unknown
 costs retain their upper bounds. The supervisor checks `/v1/spend/openai`
-before dispatch: a cap mismatch or a blocked day stops the queue. The
-daily blocker records the per-issue and per-run split where trace ownership
-is known. The separately metered #1550 pilot still has its own $20 total cap.
+before dispatch: a cap mismatch stops the queue, but a blocked day only
+stops OpenAI admission at the gateway. Dispatch continues on other providers.
+The supervisor records the daily blocker once per Pacific day, with the
+per-issue and per-run split where trace ownership is known. The separately
+metered #1550 pilot still has its own $20 total cap.

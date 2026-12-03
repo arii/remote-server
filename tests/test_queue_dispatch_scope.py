@@ -25,6 +25,57 @@ from backend.shared.queue_audit import IssueHold, QueueAudit
 from scripts import queue_runner
 
 
+class OpenAIDailyTripwire(unittest.TestCase):
+    def test_blocked_day_is_recorded_once_without_stopping_dispatch(self):
+        with tempfile.TemporaryDirectory() as temp, patch("httpx.Client") as client:
+            root = Path(temp)
+            status_path = root / "status.json"
+            journal = root / "owner_repo-1/state/receipts/run.jsonl"
+            journal.parent.mkdir(parents=True)
+            journal.write_text('{"trace_id":"trace","run_id":"run"}\n')
+            config = {
+                "openai_daily_tripwire": True,
+                "openai_daily_cap_usd": 4.0,
+                "environment": {"TWT_BASE_URL": "http://twt/v1"},
+            }
+            status = {}
+            response = client.return_value.__enter__.return_value.get.return_value
+            response.json.return_value = {
+                "day": "2026-12-02",
+                "cap_usd": 4.0,
+                "blocked": True,
+                "traces": [{"trace_id": "trace", "cost_usd": 4.0}],
+            }
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertFalse(
+                    queue_runner.check_openai_tripwire(
+                        config, root, status_path, status
+                    )
+                )
+                saved = json.loads(status_path.read_text())
+                self.assertFalse(
+                    queue_runner.check_openai_tripwire(config, root, status_path, saved)
+                )
+            self.assertFalse((root / "STOP").exists())
+            self.assertEqual(output.getvalue().count("OPENAI BLOCKED:"), 1)
+            self.assertEqual(
+                saved["openai_daily_blocker"]["runs"],
+                [
+                    {
+                        "issue_directory": "owner_repo-1",
+                        "run_id": "run",
+                        "cost_usd": 4.0,
+                        "trace_count": 1,
+                    }
+                ],
+            )
+            response.json.return_value["cap_usd"] = 5.0
+            self.assertTrue(
+                queue_runner.check_openai_tripwire(config, root, status_path, saved)
+            )
+            self.assertTrue((root / "STOP").exists())
+
+
 class CanonicalLedgerIntegrity(unittest.TestCase):
     def test_recovery_requires_gateway_bound_instead_of_issue_headroom(self):
         with (

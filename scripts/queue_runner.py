@@ -4526,6 +4526,9 @@ def check_openai_tripwire(config, root, status_path, status):
         return True
     if report["blocked"] is False:
         return False
+    previous = status.get("openai_daily_blocker") or {}
+    if previous.get("day") == report["day"] and "runs" in previous:
+        return False
     traces = {row["trace_id"]: row for row in report["traces"]}
     runs = {}
     for journal in root.glob("*/state/receipts/*.jsonl"):
@@ -4558,14 +4561,9 @@ def check_openai_tripwire(config, root, status_path, status):
         f"{report['day']} America/Los_Angeles; "
         "see openai_daily_blocker for the per-run split"
     )
-    halt_queue(
-        root,
-        status_path,
-        status,
-        reason,
-    )
-    print(f"BLOCKED: {reason}", flush=True)
-    return True
+    write_json(status_path, status)
+    print(f"OPENAI BLOCKED: {reason}", flush=True)
+    return False
 
 
 def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
