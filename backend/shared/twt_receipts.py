@@ -185,7 +185,7 @@ def _known_cost(row):
 
 def receipt_cost(receipt):
     """Budget charge: authoritative cost or an explicitly bounded reservation."""
-    if not isinstance(receipt, dict):
+    if not isinstance(receipt, dict) or receipt.get("cost_source") == "request_ceiling":
         return None
     if receipt.get("cost_complete") is True:
         return receipt["cost_usd"] if _known_cost(receipt) else None
@@ -482,7 +482,6 @@ class ReceiptRun:
         timeout=200,
         clock=time.monotonic,
         sleep=time.sleep,
-        missing_ceiling=None,
     ):
         if fetch_fn is None:
 
@@ -510,15 +509,7 @@ class ReceiptRun:
                     or trace_id in invalid_bounds
                 ):
                     raise ValueError("Unexpected or duplicate saved TwT receipt ID")
-                if (
-                    missing_ceiling is not None
-                    and receipt.get("cost_source") == "request_ceiling"
-                    and (
-                        trace_id not in missing_ceiling
-                        or missing_ceiling[trace_id]
-                        != receipt.get("cost_upper_bound_usd")
-                    )
-                ):
+                if receipt.get("cost_source") == "request_ceiling":
                     invalid_bounds.add(trace_id)
                     continue
                 receipts[trace_id] = receipt
@@ -565,16 +556,6 @@ class ReceiptRun:
                 if receipt_cost(receipt) is not None
             }
             sleep(min(1, max(0, deadline - clock())))
-        if failure is None and missing_ceiling is not None:
-            for trace_id in missing_ceiling.keys() - receipts.keys() - self.local_ids:
-                bound = missing_ceiling[trace_id]
-                receipts[trace_id] = {
-                    "trace_id": trace_id,
-                    "cost_complete": False,
-                    "cost_basis": "upper_bound",
-                    "cost_source": "request_ceiling",
-                    "cost_upper_bound_usd": bound,
-                }
         try:
             missing = merge_receipts(
                 set(ids),
@@ -590,13 +571,6 @@ class ReceiptRun:
         self.error = None
         if missing:
             self.error = failure or "unsettled TwT receipts"
-            if failure is None and missing_ceiling is not None:
-                unbounded = sorted(set(missing) - receipts.keys() - self.local_ids)
-                if unbounded:
-                    self.error = (
-                        "missing TwT receipt and request ceiling: "
-                        + ", ".join(unbounded)
-                    )
         temporary = settlement.with_suffix(settlement.suffix + ".tmp")
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as handle:

@@ -1402,11 +1402,6 @@ def coverage(state):
         "trace_ids": sorted(expected),
         **({"direct_response_ids": sorted(direct)} if direct else {}),
         "missing": [],
-        "request_ceiling_trace_ids": sorted(
-            trace
-            for trace, row in receipts.items()
-            if row.get("cost_source") == "request_ceiling"
-        ),
         "proven_run_ids": sorted({trace_runs[trace] for trace in proven}),
         "unproven_trace_ids": sorted(expected - proven),
         "proven_direct_response_ids": sorted(
@@ -1863,16 +1858,7 @@ def recover(job_dir):
                 for entry in entries
                 if entry.get("local_only") is True
             }
-            ceilings = {}
-            for entry in entries:
-                bound = entry.get("cost_ceiling")
-                if bound is None:
-                    continue
-                bound = float(bound)
-                if not math.isfinite(bound) or bound < 0:
-                    raise ReceiptOwnershipStop("invalid saved TwT request ceiling")
-                ceilings[entry["trace_id"]] = bound
-            scope.reconcile(missing_ceiling=ceilings)
+            scope.reconcile()
             if scope.error == "TimeoutError":
                 raise ReceiptReconciliationTimeout("TwT receipt recovery timed out")
             if scope.error:

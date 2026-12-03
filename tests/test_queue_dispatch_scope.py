@@ -26,6 +26,56 @@ from scripts import queue_runner
 
 
 class CanonicalLedgerIntegrity(unittest.TestCase):
+    def test_recovery_requires_gateway_bound_instead_of_issue_headroom(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(
+                os.environ,
+                {"DEEP_AGENT_STATE_DIR": tmp, "EVAL_LEDGER": f"{tmp}/ledger.jsonl"},
+            ),
+        ):
+            scope = twt_receipts.ReceiptRun("run")
+            trace = scope.request(cost_ceiling="19.461950400")
+            settlement = scope.path.with_suffix(".settlement.json")
+            legacy = {
+                "trace_id": trace,
+                "cost_complete": False,
+                "cost_basis": "upper_bound",
+                "cost_source": "request_ceiling",
+                "cost_upper_bound_usd": 19.4619504,
+            }
+            settlement.write_text(json.dumps({"receipts": [legacy]}))
+            path = Path(ledger.current_path())
+            path.write_text(
+                json.dumps(
+                    {
+                        "usage": {"twt_trace_ids": [trace]},
+                        "extra": {"llm_call": True, "twt_receipt_reconciled": True},
+                        "cost_usd": 19.4619504,
+                        "cost_basis": "upper_bound",
+                    }
+                )
+                + "\n"
+            )
+
+            scope.reconcile(lambda *_: [], timeout=0)
+            self.assertEqual(scope.error, "unsettled TwT receipts")
+            self.assertEqual(json.loads(settlement.read_text())["missing"], [trace])
+            self.assertIsNone(json.loads(path.read_text())["cost_usd"])
+
+            bound = {
+                "trace_id": trace,
+                "cost_complete": False,
+                "cost_basis": "upper_bound",
+                "cost_upper_bound_usd": 0.05,
+            }
+            scope.reconcile(lambda *_: [bound])
+            self.assertIsNone(scope.error)
+            self.assertEqual(json.loads(settlement.read_text())["receipts"], [bound])
+            row = json.loads(path.read_text())
+            self.assertEqual(row["cost_usd"], 0.05)
+            self.assertEqual(row["cost_basis"], "upper_bound")
+
     def test_repair_preserves_valid_rows_and_quarantines_raw_bad_lines(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "ledger.jsonl"
