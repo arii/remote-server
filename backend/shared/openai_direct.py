@@ -131,10 +131,9 @@ def materialize(directory):
                     "direct ledger receipt disagrees with the audit"
                 )
             existing.add(rid)
-        with path.open("a", encoding="utf-8") as handle:
-            for rid, row in rows.items():
-                if rid not in existing:
-                    handle.write(json.dumps(row) + "\n")
+        ledger.append_rows_locked(
+            path, (row for rid, row in rows.items() if rid not in existing)
+        )
     return rows
 
 
