@@ -1,12 +1,13 @@
 """Integration coverage for the pilot's streaming receipt and queue ownership."""
 
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from backend.shared import ledger, openai_direct, runs
+from backend.shared import openai_direct
 from scripts import openai_pilot_forwarder as forwarder, queue_runner
 
 
@@ -68,16 +69,32 @@ class DirectPilot(unittest.TestCase):
                 "".join(json.dumps(row) + "\n" for row in tracked)
             )
             path = str(root / "ledger.jsonl")
-            with (
-                patch.object(ledger, "LEDGER", path),
-                patch.object(runs, "LEDGER", path),
-            ):
+            with patch.dict(os.environ, {"EVAL_LEDGER": path}):
                 openai_direct.materialize(root)
                 openai_direct.materialize(root)
                 reconciled = queue_runner.coverage(state)
+                artifact = root / "direct-test-codex.jsonl"
+                artifact.write_text(
+                    json.dumps(
+                        {
+                            "type": "turn.completed",
+                            "usage": {
+                                "input_tokens": 100,
+                                "cached_input_tokens": 50,
+                                "output_tokens": 10,
+                            },
+                        }
+                    )
+                    + "\n"
+                )
+                self.assertEqual(openai_direct.saved_run(root)[:2], (0, artifact))
+                with Path(path).open("a") as ledger_file:
+                    ledger_file.write(Path(path).read_text())
+                with self.assertRaises(queue_runner.ReceiptOwnershipStop):
+                    queue_runner.coverage(state)
             self.assertEqual(reconciled["direct_response_ids"], ["resp_test"])
             self.assertAlmostEqual(reconciled["cost_usd"], 0.00042)
-            self.assertTrue(json.loads(Path(path).read_text())["costs_api_unverified"])
+            self.assertTrue(openai_direct.events(Path(path))[0]["costs_api_unverified"])
 
     def test_refuses_request_whose_maximum_would_exceed_cap(self):
         budget = forwarder.Budget("test-model", 128000, "4", "0.4", "20")

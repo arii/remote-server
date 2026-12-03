@@ -120,23 +120,51 @@ def receipt_rows(directory):
 def materialize(directory):
     rows = receipt_rows(directory)
     with ledger.locked():
-        path = Path(ledger.LEDGER)
-        existing = (
-            {
-                row["thread_id"]: row
-                for row in events(path)
-                if row.get("source") == "openai-direct"
-            }
-            if path.is_file()
-            else {}
-        )
-        if any(rows.get(rid) != row for rid, row in existing.items()):
-            raise ValueError("direct ledger receipt disagrees with the audit")
+        path = Path(ledger.current_path())
+        existing = set()
+        for row in events(path) if path.is_file() else ():
+            if row.get("source") != "openai-direct":
+                continue
+            rid = row["thread_id"]
+            if rid in existing or rows.get(rid) != row:
+                raise ReceiptOwnershipError(
+                    "direct ledger receipt disagrees with the audit"
+                )
+            existing.add(rid)
         with path.open("a", encoding="utf-8") as handle:
             for rid, row in rows.items():
                 if rid not in existing:
                     handle.write(json.dumps(row) + "\n")
     return rows
+
+
+class ReceiptOwnershipError(ValueError):
+    pass
+
+
+def saved_run(directory):
+    paths = list(directory.glob("direct-*-pricing.json"))
+    if not paths:
+        return None
+    if len(paths) != 1:
+        raise ValueError("expected exactly one saved Codex run")
+    pricing_file = paths[0]
+    artifact = pricing_file.with_name(
+        pricing_file.name.removesuffix("-pricing.json") + "-codex.jsonl"
+    )
+    turns = [row for row in events(artifact) if row.get("type") == "turn.completed"]
+    receipts = receipt_rows(directory)
+    if (
+        len(turns) != 1
+        or not receipts
+        or any(
+            tokens(turns[0]["usage"][key])
+            != sum(row["usage"][key] for row in receipts.values())
+            for key in USAGE_KEYS
+        )
+    ):
+        raise ValueError("saved Codex turn and OpenAI receipts do not match")
+    return 0, artifact, json.loads(pricing_file.read_text())
 
 
 def run(worktree, directory, attempt, prompt, config, factory_checkout, *, spent):
