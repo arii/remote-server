@@ -16,12 +16,89 @@ from backend.pr_gates import evaluate_merge_gates
 from backend.shared import (
     done_review,
     github_app_push,
+    ledger,
     queue_audit,
     s5tools,
     twt_receipts,
 )
 from backend.shared.queue_audit import IssueHold, QueueAudit
 from scripts import queue_runner
+
+
+class CanonicalLedgerIntegrity(unittest.TestCase):
+    def test_repair_preserves_valid_rows_and_quarantines_raw_bad_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ledger.jsonl"
+            first = b'{"cost_usd":0.01}\n'
+            second = b'{"deleted":true}\n'
+            bad = b"original ledger evidence\n"
+            original = first + bad + second
+            path.write_bytes(original)
+            path.chmod(0o640)
+
+            count, quarantined, backup, sidecar = ledger.repair(path)
+
+            self.assertEqual((count, quarantined), (2, 1))
+            self.assertEqual(path.read_bytes(), first + second)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(Path(backup).read_bytes(), original)
+            self.assertEqual(Path(sidecar).read_bytes(), bad)
+            self.assertEqual(ledger.repair(path), (2, 0, None, None))
+
+    def test_failed_short_append_leaves_no_fragment_or_partial_batch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ledger.jsonl"
+            original = b'{"old":true}\n'
+            path.write_bytes(original)
+            write = os.write
+
+            def write_short(fd, data):
+                if b"second" in data:
+                    return write(fd, data[:3])
+                return write(fd, data)
+
+            with ledger.locked(path):
+                with patch.object(os, "write", side_effect=write_short):
+                    with self.assertRaisesRegex(OSError, "short write"):
+                        ledger.append_rows_locked(
+                            path, [{"first": True}, {"second": True}]
+                        )
+                self.assertEqual(path.read_bytes(), original)
+                ledger.append_rows_locked(path, [{"payload": "one\ntwo"}])
+            self.assertEqual(
+                [json.loads(line) for line in path.read_bytes().splitlines()],
+                [{"old": True}, {"payload": "one\ntwo"}],
+            )
+
+    def test_sync_refuses_non_json_and_refreshes_reconciled_cost_in_place(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "issue"
+            source.mkdir()
+            issue_ledger = source / "ledger.jsonl"
+            canonical = Path(tmp) / "canonical.jsonl"
+            old = {"thread_id": "run", "ts": 1, "cost_usd": None}
+            new = {
+                **old,
+                "cost_usd": 0.01,
+                "extra": {"llm_call": True, "twt_receipt_reconciled": True},
+                "usage": {"twt_trace_ids": ["actual-trace"]},
+            }
+            original = ledger.encode_row(old)
+            canonical.write_bytes(original)
+            with patch.dict(os.environ, {"CANONICAL_LEDGER_PATH": str(canonical)}):
+                issue_ledger.write_bytes(
+                    ledger.encode_row(new) + b"original ledger evidence\n"
+                )
+                with self.assertRaisesRegex(queue_runner.SafetyStop, "ledger.jsonl:2"):
+                    queue_runner.sync_to_canonical_ledger(source, {})
+                self.assertEqual(canonical.read_bytes(), original)
+
+                extra = {"thread_id": "another-run", "ts": 1, "cost_usd": 0.02}
+                expected = ledger.encode_row(new) + ledger.encode_row(extra)
+                issue_ledger.write_bytes(expected)
+                queue_runner.sync_to_canonical_ledger(source, {})
+                queue_runner.sync_to_canonical_ledger(source, {})
+                self.assertEqual(canonical.read_bytes(), expected)
 
 
 class ReceiptTimeoutRecovery(unittest.TestCase):

@@ -125,6 +125,7 @@
   "worker_python": "/opt/venvs/td/bin/python",
   "cap_usd": 1.0,
   "openai_daily_tripwire": true,
+  "openai_daily_cap_usd": 4.0,
   "inter_issue_delay_seconds": 60,
   "max_issue_workers": 3,
   "standing": true,

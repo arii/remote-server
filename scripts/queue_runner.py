@@ -1432,6 +1432,20 @@ def coverage(state):
     }
 
 
+def read_json_ledger_lines(path):
+    with path.open("rb") as handle:
+        for number, line in enumerate(handle, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise ValueError("expected a JSON object")
+            except (ValueError, UnicodeError) as error:
+                raise ValueError(f"{path}:{number}: {error}") from error
+            yield line, row
+
+
 def sync_to_canonical_ledger(directory, summary):
     """Mirror reconciled run records and settlement summary to canonical ledger."""
     canonical_str = os.environ.get(
@@ -1443,39 +1457,32 @@ def sync_to_canonical_ledger(directory, summary):
         return
     try:
         from backend.shared import ledger
+        from backend.shared import twt_receipts
 
-        lines = [
-            line.strip() for line in run_ledger.read_text().splitlines() if line.strip()
-        ]
-        if not lines:
-            return
-
-        with ledger.locked(str(canonical)):
-            canonical.parent.mkdir(parents=True, exist_ok=True)
-            existing = set()
-            if canonical.exists():
-                for line in canonical.read_text().splitlines():
-                    if line.strip():
-                        try:
-                            row = json.loads(line)
-                            tid = row.get("thread_id")
-                            ts = row.get("ts")
-                            if tid and ts:
-                                existing.add((tid, ts))
-                        except Exception:
-                            pass
-
+        with ledger.locked(canonical):
+            source = [row for _, row in read_json_ledger_lines(run_ledger)]
+            if not source:
+                return
+            existing = (
+                list(read_json_ledger_lines(canonical)) if canonical.exists() else []
+            )
+            positions = {
+                (row["thread_id"], row["ts"]): index
+                for index, (_, row) in enumerate(existing)
+                if row.get("thread_id") and row.get("ts")
+            }
+            replacements = {}
             to_append = []
-            for line in lines:
-                try:
-                    row = json.loads(line)
-                    tid = row.get("thread_id")
-                    ts = row.get("ts")
-                    if tid and ts and (tid, ts) in existing:
-                        continue
-                    to_append.append(line)
-                except Exception:
-                    to_append.append(line)
+            for row in source:
+                index = positions.get((row.get("thread_id"), row.get("ts")))
+                if index is None:
+                    to_append.append(row)
+                elif (
+                    row != existing[index][1]
+                    and twt_receipts._owns_receipts(row)
+                    and (row.get("extra") or {}).get("twt_receipt_reconciled") is True
+                ):
+                    replacements[index] = row
 
             recon = summary.get("reconciliation") or {}
             if recon.get("reconciled"):
@@ -1494,12 +1501,23 @@ def sync_to_canonical_ledger(directory, summary):
                     "submit_url": (summary.get("result") or {}).get("submit_url", ""),
                     "status": (summary.get("result") or {}).get("status", "DONE"),
                 }
-                to_append.append(json.dumps(settlement_row))
+                to_append.append(settlement_row)
 
-            if to_append:
-                with canonical.open("a", encoding="utf-8") as f:
-                    for item in to_append:
-                        f.write(item + "\n")
+            if replacements:
+                ledger.replace_lines_locked(
+                    canonical,
+                    [
+                        ledger.encode_row(replacements[index])
+                        if index in replacements
+                        else line
+                        if line.endswith(b"\n")
+                        else line + b"\n"
+                        for index, (line, _) in enumerate(existing)
+                    ]
+                    + [ledger.encode_row(row) for row in to_append],
+                )
+            else:
+                ledger.append_rows_locked(canonical, to_append)
     except Exception as error:
         raise SafetyStop(
             f"failed to sync canonical ledger {canonical}: {error}"
@@ -4510,6 +4528,16 @@ def check_openai_tripwire(config, root, status_path, status):
         response = client.get(url)
         response.raise_for_status()
         report = response.json()
+    expected = config["openai_daily_cap_usd"]
+    if report.get("cap_usd") != expected:
+        reason = (
+            f"OpenAI daily cap mismatch: queue expects ${expected:.2f}, "
+            f"gateway reported {report.get('cap_usd')!r}"
+        )
+        status["openai_daily_blocker"] = report
+        halt_queue(root, status_path, status, reason)
+        print(f"BLOCKED: {reason}", flush=True)
+        return True
     if report["blocked"] is False:
         return False
     traces = {row["trace_id"]: row for row in report["traces"]}
@@ -4540,7 +4568,8 @@ def check_openai_tripwire(config, root, status_path, status):
     report["runs"] = list(runs.values())
     status["openai_daily_blocker"] = report
     reason = (
-        f"OpenAI daily spend tripwire: {report['day']} America/Los_Angeles; "
+        f"OpenAI daily spend tripwire: ${expected:.2f} cap for "
+        f"{report['day']} America/Los_Angeles; "
         "see openai_daily_blocker for the per-run split"
     )
     halt_queue(

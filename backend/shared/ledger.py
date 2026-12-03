@@ -9,9 +9,12 @@ import fcntl
 import json
 import math
 import os
+import stat
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 from backend.shared import cli
 from backend.shared import pricing
@@ -47,6 +50,97 @@ def locked(path=None):
             yield
         finally:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def encode_row(row):
+    if not isinstance(row, dict):
+        raise ValueError("ledger rows must be JSON objects")
+    return (json.dumps(row, allow_nan=False) + "\n").encode("utf-8")
+
+
+def append_rows_locked(path, rows):
+    lines = [encode_row(row) for row in rows]
+    if not lines:
+        return
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        original_size = os.fstat(fd).st_size
+        if original_size and os.pread(fd, 1, original_size - 1) != b"\n":
+            raise ValueError(f"ledger {path} ends with an unterminated line")
+        try:
+            for line in lines:
+                if os.write(fd, line) != len(line):
+                    raise OSError(f"short write appending ledger {path}")
+            os.fsync(fd)
+        except OSError:
+            os.ftruncate(fd, original_size)
+            os.fsync(fd)
+            raise
+    finally:
+        os.close(fd)
+
+
+def replace_lines_locked(path, lines):
+    path = Path(path)
+    original = path.stat()
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=path.parent, prefix=f".{path.name}.", delete=False
+        ) as handle:
+            temporary = Path(handle.name)
+            owner = os.fstat(handle.fileno())
+            if (owner.st_uid, owner.st_gid) != (original.st_uid, original.st_gid):
+                os.fchown(handle.fileno(), original.st_uid, original.st_gid)
+            os.fchmod(handle.fileno(), stat.S_IMODE(original.st_mode))
+            handle.writelines(lines)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        sync_directory(path.parent)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def repair(path):
+    path = Path(path)
+    with locked(path):
+        valid, invalid = [], []
+        count = 0
+        with path.open("rb") as source:
+            original = source.readlines()
+        for line in original:
+            if line.strip():
+                try:
+                    json.loads(line)
+                except (ValueError, UnicodeError):
+                    invalid.append(line)
+                    continue
+                count += 1
+            valid.append(line if line.endswith(b"\n") else line + b"\n")
+        if not invalid and valid == original:
+            return count, 0, None, None
+        paths = []
+        for suffix, lines in (("backup", original), ("quarantine", invalid)):
+            with tempfile.NamedTemporaryFile(
+                dir=path.parent, prefix=f"{path.name}.{suffix}-", delete=False
+            ) as handle:
+                paths.append(handle.name)
+                handle.writelines(lines)
+                handle.flush()
+                os.fsync(handle.fileno())
+        sync_directory(path.parent)
+        replace_lines_locked(path, valid)
+        return count, len(invalid), *paths
 
 
 def _as_dict(obj):
@@ -324,17 +418,8 @@ def record(
             "extra": extra,
         }
         path = current_path()
-        parent = os.path.dirname(path)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        with locked(path), open(path, "a", encoding="utf-8") as f:
-            # Matches runs._tombstone_lines: appends never interleave
-            # with a delete/clear rewrite from another process.
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-            try:
-                f.write(json.dumps(entry) + "\n")
-            finally:
-                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+        with locked(path):
+            append_rows_locked(path, [entry])
         return entry
     except Exception as exc:  # noqa: BLE001 - ledger must never break a run
         print(f"ledger record failed: {exc}", file=sys.stderr)
@@ -342,6 +427,12 @@ def record(
 
 
 def main() -> int:
+    if sys.argv[1:] == ["--repair"]:
+        count, bad, backup, quarantine = repair(current_path())
+        print(f"valid_rows={count} quarantined_rows={bad}")
+        if backup is not None:
+            print(f"backup={backup}\nquarantine={quarantine}")
+        return 0
     try:
         n = int(sys.argv[1]) if len(sys.argv) > 1 else 5
     except ValueError:
