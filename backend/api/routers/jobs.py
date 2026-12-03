@@ -734,6 +734,34 @@ class ActionScheduleDeleted(BaseModel):
     ok: bool = True
 
 
+def _canonical_schedule_repo(repo: str) -> str:
+    """Resolve a checkout alias through the registry used by the repo picker.
+
+    ``list_repos`` gets ``full`` from each checkout's GitHub origin. Worktree
+    aliases can therefore share an origin with the canonical checkout; prefer
+    the registry name matching that origin's repository component.
+    """
+    from backend.core.git_helpers import list_repos
+    from backend.core.validation import validate_repo_name
+
+    requested = validate_repo_name(repo)
+    rows = [row for row in list_repos() if isinstance(row, dict)]
+    requested_row = next((row for row in rows if row.get("name") == requested), None)
+    if requested_row is None:
+        raise ValueError("unknown repo")
+    full = requested_row.get("full", "")
+    canonical = full.rsplit("/", 1)[-1] if isinstance(full, str) else ""
+    canonical_row = next(
+        (
+            row
+            for row in rows
+            if row.get("name") == canonical and row.get("full") == full
+        ),
+        None,
+    )
+    return canonical if canonical_row is not None else requested
+
+
 @router.post("/schedule", response_model=ActionScheduleResult)
 def create_action_schedule(body: ActionScheduleRequest) -> dict:
     cadence = (body.cadence or "").strip().lower()
@@ -776,6 +804,7 @@ def create_action_schedule(body: ActionScheduleRequest) -> dict:
     repo = (body.repo or "remote-server").strip() or "remote-server"
     if action in REPO_SCOPED_ACTIONS:
         try:
+            repo = _canonical_schedule_repo(repo)
             _repo_target(repo)
         except ValueError:
             raise HTTPException(status_code=400, detail="unknown repo")
@@ -805,7 +834,26 @@ def create_action_schedule(body: ActionScheduleRequest) -> dict:
 def list_action_schedules() -> dict:
     with action_schedule_lock:
         state = load_action_schedules()
-    return {"schedules": [{"id": sid, **state[sid]} for sid in sorted(state)]}
+        changed = False
+        rows = []
+        for sid in sorted(state):
+            sched = dict(state[sid])
+            if sched.get("action") in REPO_SCOPED_ACTIONS:
+                try:
+                    canonical = _canonical_schedule_repo(sched.get("repo", ""))
+                    _repo_target(canonical)
+                    if canonical != sched.get("repo"):
+                        sched["repo"] = canonical
+                        state[sid]["repo"] = canonical
+                        changed = True
+                except ValueError:
+                    result = dict(sched.get("last_result") or {})
+                    result.update({"ok": False, "error": "unknown repo"})
+                    sched["last_result"] = result
+            rows.append({"id": sid, **sched})
+        if changed:
+            save_action_schedules(state)
+    return {"schedules": rows}
 
 
 @router.delete("/schedule/{sid}", response_model=ActionScheduleDeleted)
@@ -932,8 +980,14 @@ def _notify_seed_repos() -> list:
     try:
         from backend.core.git_helpers import list_repos
 
-        for row in list_repos():
-            name = row.get("name") if isinstance(row, dict) else None
+        rows = [row for row in list_repos() if isinstance(row, dict)]
+        registry_names = {row.get("name") for row in rows}
+        for row in rows:
+            name = row.get("name")
+            full = row.get("full", "")
+            canonical = full.rsplit("/", 1)[-1] if isinstance(full, str) else ""
+            if canonical in registry_names:
+                name = canonical
             if name and name not in names:
                 names.append(name)
     except Exception:
