@@ -3,15 +3,66 @@
 import json
 import os
 from pathlib import Path
+import runpy
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from backend.shared import openai_direct
+from backend.shared import cli, openai_direct
 from scripts import openai_pilot_forwarder as forwarder, queue_runner
 
 
 class DirectPilot(unittest.TestCase):
+    def test_coder_identity_is_used_for_pre_submit_and_saved_for_exact_head_review(
+        self,
+    ):
+        pipeline = runpy.run_path(
+            str(Path(cli.repo_root()) / "deep-agent/pipeline.py")
+        )["Pipeline"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "audit-test.jsonl"
+            prior = ("nebius", "previous-coder")
+            audit = SimpleNamespace(
+                log=log,
+                coder_models={prior},
+                coder_paths=lambda _: {"README.md"},
+                git=lambda *_: "saved-head",
+                can_write=lambda _: True,
+                path=lambda value: value,
+            )
+
+            def emit(kind, **fields):
+                with log.open("a") as handle:
+                    handle.write(json.dumps({"type": kind, **fields}) + "\n")
+
+            audit.emit = emit
+            instance = SimpleNamespace(
+                submit_pr=True,
+                external_coder=(None, lambda: {"direct_response_ids": ["resp_test"]}),
+                _changed_files=lambda _: {"README.md"},
+                _coder_brief=lambda _: "Update README",
+                stage_code=lambda *_: (
+                    0,
+                    root / "codex.jsonl",
+                    {"model": "gpt-5.6-sol"},
+                ),
+                stage_submit=lambda: (True, "submitted"),
+            )
+            identity = ("openai-direct", "gpt-5.6-sol")
+
+            def verify(*_):
+                self.assertEqual(sorted(audit.coder_models), [prior, identity])
+                return True, "verified"
+
+            instance._verify_submission = verify
+            self.assertEqual(
+                pipeline._run_external_coder(instance, "arii/boomtick", audit, None),
+                ("APPROVED", "submitted"),
+            )
+            self.assertEqual(queue_runner.prior_coder_models(root), {identity})
+
     def test_stream_receipt_is_priced_once_and_reconciled_before_submission(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

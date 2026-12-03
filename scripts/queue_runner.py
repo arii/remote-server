@@ -4142,6 +4142,9 @@ def coder_models(log):
     with log.open() as handle:
         for line in handle:
             row = json.loads(line)
+            if row["type"] == "external_coder" and "model" in row:
+                provider, model = row["model"]
+                models.add((provider, model))
             if (
                 row["type"] == "model"
                 and row["model"] == "route:strong"

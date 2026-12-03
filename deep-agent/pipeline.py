@@ -1088,10 +1088,12 @@ class Pipeline:
             None,
         )
         reconciled = self.external_coder[1]()
-        audit.coder_models.add(f"openai:{pricing['model']}")
+        identity = ("openai-direct", pricing["model"])
+        audit.coder_models.add(identity)
         audit.emit(
             "external_coder",
             harness="codex",
+            model=identity,
             isolation="disposable Docker container",
             artifact=artifact.name,
             response_ids=reconciled.get("direct_response_ids", []),
