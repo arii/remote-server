@@ -4528,6 +4528,16 @@ def check_openai_tripwire(config, root, status_path, status):
         response = client.get(url)
         response.raise_for_status()
         report = response.json()
+    expected = config["openai_daily_cap_usd"]
+    if report.get("cap_usd") != expected:
+        reason = (
+            f"OpenAI daily cap mismatch: queue expects ${expected:.2f}, "
+            f"gateway reported {report.get('cap_usd')!r}"
+        )
+        status["openai_daily_blocker"] = report
+        halt_queue(root, status_path, status, reason)
+        print(f"BLOCKED: {reason}", flush=True)
+        return True
     if report["blocked"] is False:
         return False
     traces = {row["trace_id"]: row for row in report["traces"]}
@@ -4558,7 +4568,8 @@ def check_openai_tripwire(config, root, status_path, status):
     report["runs"] = list(runs.values())
     status["openai_daily_blocker"] = report
     reason = (
-        f"OpenAI daily spend tripwire: {report['day']} America/Los_Angeles; "
+        f"OpenAI daily spend tripwire: ${expected:.2f} cap for "
+        f"{report['day']} America/Los_Angeles; "
         "see openai_daily_blocker for the per-run split"
     )
     halt_queue(
