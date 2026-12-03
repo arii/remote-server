@@ -126,6 +126,21 @@ class TestCutoffDrill(unittest.TestCase):
         self.assertEqual(spec["provider"], "twt")
         self.assertEqual(spec["base_url"], model_router.DEFAULT_TWT_BASE_URL)
 
+    def test_keyless_ollama_resolution_does_not_require_a_catalog(self):
+        with (
+            mock.patch.dict(os.environ, {"OLLAMA_STRICT": "1"}, clear=True),
+            mock.patch.object(model_router, "ollama_reachable", return_value=True),
+            mock.patch.object(model_router, "_catalog_model") as catalog,
+        ):
+            for prefer in (None, "ollama"):
+                with self.subTest(prefer=prefer):
+                    spec = model_router.resolve_llm(prefer=prefer)
+                    self.assertEqual(spec["provider"], "ollama")
+                    self.assertEqual(
+                        spec["model"], model_router._default_ollama_model()
+                    )
+        catalog.assert_not_called()
+
     def test_proof_workflow_wires_drill(self):
         path = Path(".github/workflows/cutoff-proof.yml")
         self.assertTrue(path.is_file(), "cutoff-proof.yml missing")

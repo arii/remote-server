@@ -31,8 +31,8 @@ Env contract:
   NEBIUS_SPEND_CAP_USD (lifetime metered cap, default $5.00
   when unset; 0 blocks every metered call).
 
-Without a model override, explicit provider preferences are resolved from the
-TwT catalog. S5_LOCAL_ONLY retains the local adapter's configured model.
+Without a model override, hosted provider preferences are resolved from the
+TwT catalog. Ollama uses the local adapter's configured model.
 """
 
 import json
@@ -226,13 +226,7 @@ def ollama_reachable(base_url=None, timeout=5):
 
 
 def _ollama_spec():
-    model = _env("ASK_MODEL")
-    if not model:
-        model = (
-            _env("S5_TWT_OLLAMA_MODEL") or _default_ollama_model()
-            if local_only()
-            else _catalog_model("ollama")
-        )
+    model = _env("ASK_MODEL") or _env("S5_TWT_OLLAMA_MODEL") or _default_ollama_model()
     return {
         "provider": "ollama",
         "model": model,
