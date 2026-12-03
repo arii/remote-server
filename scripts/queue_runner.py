@@ -52,7 +52,15 @@ class ReceiptSafetyStop(SafetyStop):
     """Receipt accounting must be reconciled before the queue continues."""
 
 
-class ReceiptReconciliationTimeout(ReceiptSafetyStop, LedgerError):
+class IssueReceiptStop(ReceiptSafetyStop, LedgerError):
+    pass
+
+
+class ReceiptReconciliationTimeout(IssueReceiptStop):
+    pass
+
+
+class ReceiptOwnershipStop(IssueReceiptStop):
     pass
 
 
@@ -164,7 +172,7 @@ def refresh_spend(scope):
             ) from error
         receipt_total(ids, local, receipts)
         represented = set()
-        path = Path(ledger.LEDGER)
+        path = Path(ledger.current_path())
         with ledger.locked(path):
             rows = (
                 [json.loads(line) for line in path.read_text().splitlines() if line]
@@ -178,7 +186,7 @@ def refresh_spend(scope):
             if not owned.intersection(ids):
                 continue
             if not owned.issubset(ids) or represented.intersection(owned):
-                raise LedgerError("receipt ownership overlaps rows or runs")
+                raise ReceiptOwnershipStop("receipt ownership overlaps rows or runs")
             represented.update(owned)
         if represented:
             missing = twt_receipts.merge_receipts(
@@ -202,7 +210,7 @@ def refresh_spend(scope):
 
 def check_budget(scope, cap):
     paid = refresh_spend(scope)
-    if paid >= checked_cap(cap):
+    if paid >= cap:
         raise BudgetStop(f"recorded spend cap reached: ${paid:.8f} / ${cap:.2f}")
     return paid
 
@@ -215,7 +223,9 @@ def ceiling_text(cap, paid):
     return str(headroom) if headroom > 0 else None
 
 
-def install_budget_guard(cap, directory, fatal, stops=None, audit=None, timeouts=None):
+def install_budget_guard(
+    cap, directory, fatal, stops=None, audit=None, receipt_stops=None
+):
     """Per-issue cap: recorded spend plus each call's estimated worst case stays <= cap.
 
     The worst case is TwT's heuristic upper bound (catalog prices, one token per
@@ -237,13 +247,13 @@ def install_budget_guard(cap, directory, fatal, stops=None, audit=None, timeouts
             raise BudgetStop("queue stop requested before dispatch")
         if fatal:
             raise SafetyStop(fatal[0])
-        if timeouts:
-            raise ReceiptReconciliationTimeout(timeouts[0])
+        if receipt_stops:
+            raise IssueReceiptStop(receipt_stops[0])
         try:
             return check_budget(twt_receipts.current.get(), cap)
-        except ReceiptReconciliationTimeout as error:
-            if timeouts is not None:
-                timeouts.append(str(error))
+        except IssueReceiptStop as error:
+            if receipt_stops is not None:
+                receipt_stops.append(str(error))
             raise
         except BudgetStop:
             if stops is not None:
@@ -468,7 +478,7 @@ def update_claim(status, key, started_at=None):
 def issue_safety(status, status_path, key, *, park=True):
     try:
         yield
-    except ReceiptReconciliationTimeout as error:
+    except IssueReceiptStop as error:
         defer_receipts(status, status_path, key, str(error), resume=park)
     except ReceiptSafetyStop:
         raise
@@ -508,16 +518,24 @@ def only_issue_keys(value):
     return set(value)
 
 
-def checked_cap(value):
+def checked_cap(value, *, maximum=MAX_ISSUE_CAP_USD):
     if (
         type(value) not in (int, float)
         or not math.isfinite(value)
-        or not 0 < value <= MAX_ISSUE_CAP_USD
+        or not 0 < value <= maximum
     ):
         raise ValueError(
-            f"cap_usd must be finite, positive, and at most ${MAX_ISSUE_CAP_USD:.2f}"
+            f"cap_usd must be finite, positive, and at most ${maximum:.2f}"
         )
     return float(value)
+
+
+def issue_cap(config, key):
+    if config.get("issue_harnesses", {}).get(key):
+        from backend.shared.openai_direct import PILOT_CAP
+
+        return float(PILOT_CAP)
+    return checked_cap(config["cap_usd"])
 
 
 LEDGER_AGENT = "S5-Queue"
@@ -1250,6 +1268,7 @@ class QueueLedger:
 
 def coverage(state):
     from backend.shared import ledger
+    from backend.shared import openai_direct
     from backend.shared import runs
     from backend.shared import twt_receipts
 
@@ -1308,10 +1327,10 @@ def coverage(state):
             receipt_total(missing, (), fresh)
             receipts.update((row["trace_id"], row) for row in fresh)
     rows = []
-    if Path(ledger.LEDGER).exists():
+    if Path(ledger.current_path()).exists():
         rows = [
             json.loads(line)
-            for line in Path(ledger.LEDGER).read_text().splitlines()
+            for line in Path(ledger.current_path()).read_text().splitlines()
             if line
         ]
     owners = collections.Counter(
@@ -1321,13 +1340,25 @@ def coverage(state):
         for trace in row.get("usage", {}).get("twt_trace_ids", [])
     )
     if any(owners[trace] != 1 for trace in expected) or set(owners) - expected:
-        raise SafetyStop("receipt ownership does not match the issue ledger exactly")
+        raise ReceiptOwnershipStop(
+            "receipt ownership does not match the issue ledger exactly"
+        )
+    direct = openai_direct.receipt_rows(state.parent)
+    direct_ledger = [row for row in rows if row.get("source") == "openai-direct"]
+    if len(direct_ledger) != len(direct) or any(
+        direct.get(row.get("thread_id")) != row for row in direct_ledger
+    ):
+        raise ReceiptOwnershipStop(
+            "direct receipt ownership does not match the issue ledger"
+        )
     totals = runs.total_metered_spend()
     if totals["unknown"]:
         raise SafetyStop("issue ledger has unknown metered costs")
-    exact = receipt_total(expected, local, list(receipts.values()))
+    exact = receipt_total(expected, local, list(receipts.values())) + sum(
+        row["cost_usd"] for row in direct.values()
+    )
     if abs(totals["spent"] - exact) > 0.000002:
-        raise SafetyStop("TwT receipts and issue ledger costs differ")
+        raise SafetyStop("verified receipts and issue ledger costs differ")
     for settlement, record, ids in records:
         snapshots = [receipts[trace] for trace in sorted(ids) if trace in receipts]
         if snapshots != record.get("receipts", []):
@@ -1336,6 +1367,7 @@ def coverage(state):
     return {
         "reconciled": True,
         "trace_ids": sorted(expected),
+        **({"direct_response_ids": sorted(direct)} if direct else {}),
         "missing": [],
         "request_ceiling_trace_ids": sorted(
             trace
@@ -1443,7 +1475,12 @@ def configure_worker(directory, job):
 def worker(job_dir):
     directory = Path(job_dir).resolve()
     job = read_json(directory / "job.json")
-    cap = checked_cap(job["cap_usd"])
+    maximum = MAX_ISSUE_CAP_USD
+    if job.get("harness"):
+        from backend.shared.openai_direct import PILOT_CAP
+
+        maximum = float(PILOT_CAP)
+    cap = checked_cap(job["cap_usd"], maximum=maximum)
     owner = (directory.stat().st_uid, directory.stat().st_gid)
     repo = Path(job["checkout"]).resolve()
     state = configure_worker(directory, job)
@@ -1455,7 +1492,7 @@ def worker(job_dir):
     stops = []
     deferred_until = None
     resume_provider = False
-    receipt_timeouts = []
+    receipt_stops = []
     audit = None
     started = time.time()
 
@@ -1492,7 +1529,7 @@ def worker(job_dir):
                     "stalled_models": models,
                 }
             )
-        install_budget_guard(cap, directory, fatal, stops, audit, receipt_timeouts)
+        install_budget_guard(cap, directory, fatal, stops, audit, receipt_stops)
         print(
             f"tier={tier} reason={job.get('tier_reason', 'default')}",
             file=sys.stderr,
@@ -1509,12 +1546,12 @@ def worker(job_dir):
                     entry = {"stage": stage, "started_at": mark}
                     try:
                         if stage == "submit":
-                            if receipt_timeouts:
-                                raise ReceiptReconciliationTimeout(receipt_timeouts[0])
+                            if receipt_stops:
+                                raise IssueReceiptStop(receipt_stops[0])
                             try:
                                 check_budget(twt_receipts.current.get(), cap)
-                            except ReceiptReconciliationTimeout as error:
-                                receipt_timeouts.append(str(error))
+                            except IssueReceiptStop as error:
+                                receipt_stops.append(str(error))
                                 raise
                         output = original(instance, *args, **kwargs)
                         entry["outcome"] = output[0]
@@ -1556,6 +1593,36 @@ def worker(job_dir):
             instance.resume_review = job.get("resume_review", False)
             instance.reviewed_head = job.get("reviewed_head")
             instance.prior_coder_models = prior_coder_models(directory)
+            if job.get("harness"):
+                from backend.shared import openai_direct
+
+                def run_direct(worktree, prompt):
+                    if saved := openai_direct.saved_run(directory):
+                        return saved
+                    if (directory.parent / "STOP").exists():
+                        stops.append("stop")
+                        raise BudgetStop("queue stop requested before pilot dispatch")
+                    return openai_direct.run(
+                        worktree,
+                        directory,
+                        job["attempt_id"],
+                        prompt,
+                        job["harness"],
+                        job["pipeline_checkout"],
+                        spent=check_budget(twt_receipts.current.get(), cap),
+                    )
+
+                def reconcile_direct():
+                    try:
+                        openai_direct.materialize(directory)
+                    except openai_direct.ReceiptOwnershipError as error:
+                        receipt_stops.append(str(error))
+                        raise ReceiptOwnershipStop(str(error)) from error
+                    reconciliation = coverage(state)
+                    sync_to_canonical_ledger(directory, {})
+                    return reconciliation
+
+                instance.external_coder = run_direct, reconcile_direct
             value = original_run(instance)
             if "stop" in stops and not fatal:
                 resume_review = saved_review_pending(
@@ -1585,9 +1652,9 @@ def worker(job_dir):
             attempt_id=job["attempt_id"],
             issue_comments=issue.get("comments", []),
         )
-    except ReceiptReconciliationTimeout as error:
+    except IssueReceiptStop as error:
         code = 1
-        receipt_timeouts.append(str(error))
+        receipt_stops.append(str(error))
         result.update(status="RUNNER_ERROR", detail=str(error))
     except BaseException as error:
         code = 1
@@ -1595,10 +1662,10 @@ def worker(job_dir):
         result.update(status="RUNNER_ERROR", detail=fatal[-1])
     try:
         reconciliation = coverage(state)
-    except ReceiptReconciliationTimeout as error:
+    except IssueReceiptStop as error:
         reconciliation = {
             "reconciled": False,
-            "retryable_timeout": True,
+            "issue_receipt_stop": True,
             "error": str(error),
         }
     except BaseException as error:
@@ -1645,7 +1712,7 @@ def worker(job_dir):
         "result": result,
         "stages": stages,
         "reconciliation": reconciliation,
-        "receipt_timeout": next(iter(receipt_timeouts), None),
+        "receipt_stop": next(iter(receipt_stops), None),
         "halt_queue": bool(fatal),
         "halt_reasons": fatal,
         "elapsed_s": round(time.time() - started, 3),
@@ -1668,8 +1735,13 @@ def recover(job_dir):
     )
     owner = (directory.stat().st_uid, directory.stat().st_gid)
     try:
-        from backend.shared import twt_receipts
+        from backend.shared import openai_direct, twt_receipts
 
+        if any(directory.glob("direct-*-pricing.json")):
+            try:
+                openai_direct.materialize(directory)
+            except openai_direct.ReceiptOwnershipError as error:
+                raise ReceiptOwnershipStop(str(error)) from error
         for journal in (state / "receipts").glob("*.jsonl"):
             entries = [
                 json.loads(line) for line in journal.read_text().splitlines() if line
@@ -1715,8 +1787,8 @@ def recover(job_dir):
             if scope.error:
                 raise SafetyStop(scope.error)
         result = coverage(state)
-    except ReceiptReconciliationTimeout as error:
-        result = {"reconciled": False, "retryable_timeout": True, "error": str(error)}
+    except IssueReceiptStop as error:
+        result = {"reconciled": False, "issue_receipt_stop": True, "error": str(error)}
     except Exception as error:
         result = {"reconciled": False, "error": f"{type(error).__name__}: {error}"}
     write_json(directory / "recovery.json", result, owner)
@@ -2107,7 +2179,7 @@ def review_worker(directory):
             unavailable = error
         except done_review.InvalidReviewVerdict as error:
             invalid = error
-        except ReceiptReconciliationTimeout as error:
+        except IssueReceiptStop as error:
             unavailable = error
         except BudgetStop:
             if not dispatch_stops or dispatch_stops[-1] != "stop":
@@ -2116,11 +2188,11 @@ def review_worker(directory):
     try:
         if not coverage(state)["reconciled"]:
             raise SafetyStop("PR review receipts did not reconcile")
-    except ReceiptReconciliationTimeout as error:
+    except IssueReceiptStop as error:
         unavailable = error
-    if isinstance(unavailable, ReceiptReconciliationTimeout):
+    if isinstance(unavailable, IssueReceiptStop):
         write_json(
-            directory / "review-result.json", {"receipt_timeout": str(unavailable)}
+            directory / "review-result.json", {"issue_receipt_stop": str(unavailable)}
         )
         return 0
     if stopped:
@@ -2197,7 +2269,7 @@ def review_pr(config, key, entry, view):
             "attempt_id": "review-" + uuid.uuid4().hex,
             "key": key,
             "checkout": config["repo_paths"][repo],
-            "cap_usd": checked_cap(config["cap_usd"]),
+            "cap_usd": issue_cap(config, key),
             "environment": repo_environment(config, repo),
             "head": view["headRefOid"],
             "base": view["baseRefOid"],
@@ -2241,8 +2313,8 @@ def review_pr(config, key, entry, view):
         )
         raise SafetyStop(f"PR review failed for {key}; see {directory / 'review.log'}")
     result = read_json(output)
-    if result.get("receipt_timeout"):
-        raise ReceiptReconciliationTimeout(result["receipt_timeout"])
+    if result.get("issue_receipt_stop"):
+        raise IssueReceiptStop(result["issue_receipt_stop"])
     return result
 
 
@@ -2259,8 +2331,8 @@ def reconcile_job(config, source, directory, runtime_directory):
         )
         process.communicate(source)
     result = read_json(recovery) if recovery.exists() else {}
-    if process.returncode == 2 and result.get("retryable_timeout") is True:
-        raise ReceiptReconciliationTimeout(result["error"])
+    if process.returncode == 2 and result.get("issue_receipt_stop") is True:
+        raise IssueReceiptStop(result["error"])
     if process.returncode != 0 or result.get("reconciled") is not True:
         raise ReceiptSafetyStop("startup receipt reconciliation failed")
     summary_path = directory / "summary.json"
@@ -2298,7 +2370,7 @@ def retry_receipts(
         directory = root / name
         try:
             recovery = reconcile_job(config, source, directory, runtime_root / name)
-        except ReceiptReconciliationTimeout as error:
+        except IssueReceiptStop as error:
             defer_receipts(status, status_path, key, str(error), resume=retry["resume"])
             continue
         if retry["resume"]:
@@ -3072,7 +3144,6 @@ def retry_issues(config_path, keys):
     for key in keys:
         only_issue_keys([key])
     config = read_json(config_path)
-    cap = checked_cap(config["cap_usd"])
     root = Path(config["state_dir"]).resolve()
     with (root / "queue.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -3105,7 +3176,14 @@ def retry_issues(config_path, keys):
             summary = read_json(directory / "summary.json")
             require_retryable(config, summary, job)
             recovery = reconcile_job(config, source, directory, runtime / name)
-            queue_retry(status_path, status, key, recovery, cap, resume=len(keys) > 1)
+            queue_retry(
+                status_path,
+                status,
+                key,
+                recovery,
+                issue_cap(config, key),
+                resume=len(keys) > 1,
+            )
     return 0
 
 
@@ -4064,6 +4142,9 @@ def coder_models(log):
     with log.open() as handle:
         for line in handle:
             row = json.loads(line)
+            if row["type"] == "external_coder" and "model" in row:
+                provider, model = row["model"]
+                models.add((provider, model))
             if (
                 row["type"] == "model"
                 and row["model"] == "route:strong"
@@ -4292,7 +4373,7 @@ def factory_revision(checkout):
 
 def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
     config = read_json(config_path)
-    cap = checked_cap(config["cap_usd"])
+    checked_cap(config["cap_usd"])
     max_workers = config.get("max_issue_workers", 1)
     if type(max_workers) is not int or not 1 <= max_workers <= 3:
         raise ValueError("max_issue_workers must be 1, 2, or 3")
@@ -4377,7 +4458,19 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     )
                 ):
                     summary = record_interruption(directory, job, recovery)
-                if summary.get("halt_queue") and clear_halt and retry:
+                recovered_ownership = (
+                    summary.get("halt_reasons")
+                    == [
+                        "SafetyStop: receipt ownership does not match the issue ledger exactly"
+                    ]
+                    and job.get("harness")
+                    and recovery.get("direct_response_ids")
+                )
+                if (
+                    summary.get("halt_queue")
+                    and clear_halt
+                    and (retry or recovered_ownership)
+                ):
                     summary.update(
                         halt_queue=False,
                         acknowledged_halt_reasons=summary.get("halt_reasons", []),
@@ -4385,6 +4478,10 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         halt_acknowledged_at=time.time(),
                     )
                     write_json(summary_path, summary)
+                    if recovered_ownership and current not in status.setdefault(
+                        "resume", []
+                    ):
+                        status["resume"].append(current)
                 update_claim(status, current)
                 status["last_recovery"] = recovery
                 with issue_safety(status, status_path, current):
@@ -4422,7 +4519,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     ):
                         finish_clarification(status, current, summary)
                         write_json(status_path, status)
-            except ReceiptReconciliationTimeout as error:
+            except IssueReceiptStop as error:
                 if retry:
                     raise
                 defer_receipts(status, status_path, current, str(error), resume=True)
@@ -4439,7 +4536,13 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
             status.update(halted=False, reason=None, halt_acknowledged_at=time.time())
             if retry:
                 try:
-                    queue_retry(status_path, status, current, recovery, cap)
+                    queue_retry(
+                        status_path,
+                        status,
+                        current,
+                        recovery,
+                        issue_cap(config, current),
+                    )
                 except BudgetStop as error:
                     write_json(status_path, status)
                     print(str(error), file=sys.stderr)
@@ -4553,8 +4656,10 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
             )
             issues.sort(
                 key=lambda issue: (
-                    f"{issue['repo']}#{issue['number']}" != status.get("retry")
-                )
+                    (key := f"{issue['repo']}#{issue['number']}")
+                    != status.get("retry"),
+                    key not in config.get("issue_harnesses", {}),
+                ),
             )
             if only is not None:
                 issues = [i for i in issues if f"{i['repo']}#{i['number']}" in only]
@@ -4796,7 +4901,8 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                             "body": fresh.get("body") or "",
                             "comments": comments,
                         },
-                        "cap_usd": cap,
+                        "cap_usd": issue_cap(config, key),
+                        "harness": config.get("issue_harnesses", {}).get(key),
                         "checkout": config["repo_paths"][issue["repo"]],
                         "pipeline_checkout": config["pipeline_checkout"],
                         "pipeline_revision": revision,
@@ -4873,7 +4979,7 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                         recovery = reconcile_job(
                             config, source, directory, runtime_directory
                         )
-                    except ReceiptReconciliationTimeout as error:
+                    except IssueReceiptStop as error:
                         defer_receipts(
                             status, status_path, key, str(error), resume=True
                         )
@@ -4912,13 +5018,13 @@ def _supervise(config_path, *, clear_halt=False, only=None, retry=False):
                     ledger.result(key, None)
                     return 2
                 reconciliation = summary["reconciliation"]
-                timeout = summary.get("receipt_timeout") or (
+                receipt_stop = summary.get("receipt_stop") or (
                     reconciliation.get("error")
-                    if reconciliation.get("retryable_timeout") is True
+                    if reconciliation.get("issue_receipt_stop") is True
                     else None
                 )
-                if timeout and not summary["halt_queue"]:
-                    defer_receipts(status, status_path, key, timeout, resume=True)
+                if receipt_stop and not summary["halt_queue"]:
+                    defer_receipts(status, status_path, key, receipt_stop, resume=True)
                     continue
                 if not reconciliation["reconciled"]:
                     halt_queue(
@@ -5159,7 +5265,10 @@ def print_queue_proof(config, issue_key=None, reader=None):
     job_path = issue_dir / "job.json"
     job = read_json(job_path) if job_path.exists() else {}
 
-    cap_usd = checked_cap(job.get("cap_usd", config["cap_usd"]))
+    cap_usd = checked_cap(
+        job.get("cap_usd", issue_cap(config, issue_key)),
+        maximum=issue_cap(config, issue_key),
+    )
     recon = summary.get("reconciliation") or {}
     cost_usd = recon.get("cost_usd")
     if (
