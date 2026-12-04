@@ -189,6 +189,11 @@ test.describe('responsive console layout', () => {
     for (const view of ['chat', 'now', 'history', 'browser', 'review', 'jobs', 'queue', 'briefing']) {
       await page.getByTestId(`nav-${view}`).click();
       await expect(page.getByTestId(`nav-${view}`)).toHaveAttribute('aria-current', 'page');
+      if (view === 'queue') {
+        const queue = page.getByTestId('queue-view');
+        await expect(queue.getByRole('heading', { name: 'Lane queue history' })).toBeVisible();
+        await expect(queue.getByRole('button')).toHaveText(['Refresh']);
+      }
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
       await closeTriageDrawer(page);
     }

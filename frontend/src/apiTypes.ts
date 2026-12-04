@@ -72,14 +72,6 @@ export interface DispatchQueueResponse {
   items: DispatchItem[];
 }
 
-export interface DispatchGatesResponse {
-  repo: string;
-  issue: number;
-  ready: boolean;
-  reasons: string[];
-  gates: Record<string, unknown>;
-}
-
 export interface LedgerEntry {
   kind: string;
   repo?: string;

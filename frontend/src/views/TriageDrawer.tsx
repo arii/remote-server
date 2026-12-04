@@ -107,7 +107,7 @@ export default function TriageDrawer({
           />
         )
       )}
-      {section === 'queue' && <QueueView repo={repo} />}
+      {section === 'queue' && <QueueView />}
       {section === 'ledger' && <LedgerTriageView />}
       {section === 'briefing' && (
         isRollupRepo(repo) ? (
