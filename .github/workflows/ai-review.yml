@@ -43,7 +43,7 @@ jobs:
         run: command -v td
 
       - name: Automated AI Code Review
-        uses: arii/boomtick@3f7dfe961e258901f561c217c6bbcb0899dbb365
+        uses: arii/boomtick@d025bf4dad2fc5225754bfe4f8f4e51f97086966
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         with:
