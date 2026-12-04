@@ -19,7 +19,7 @@ updates:
       actions:
         patterns:
           - "*"
-  # Python pins (issue #536): backend + deep-agent requirements are ==
+  # Python pins (issue #536): backend + console-agent requirements are ==
   # pinned; these entries make bumps arrive as reviewed PRs. Batched
   # into one PR per cycle (issue #1081).
   - package-ecosystem: "pip"
@@ -31,7 +31,7 @@ updates:
         patterns:
           - "*"
   - package-ecosystem: "pip"
-    directory: "/deep-agent"
+    directory: "/backend/agents"
     schedule:
       interval: "weekly"
     groups:

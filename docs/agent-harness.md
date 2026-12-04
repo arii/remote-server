@@ -1,9 +1,6 @@
 # Agent harness (active path)
 
-**Status:** the deep-agent lane is the active harness. (History: a
-2026-10-22 evaluation compared Pi/OpenClaw/LangChain/etc. and Pi was
-activated 2026-10-27; that evaluation is superseded — the Pi surface
-is being removed and all agent work flows through `deep-agent/`.)
+**Status:** The console agent handles chat and review. Approved issue coding uses the [cross-repo CLI runbook](xrepo-lane-runbook.md).
 
 **Hardware:** TRIGKEY S5 — Ryzen 7 PRO 5850U (8C/16T Zen 3, no
 AVX-512), 32 GB DDR4, no dGPU. CPU-only Ollama inference.
@@ -13,19 +10,8 @@ mode — a qwen3 thinking trace costs 15+ min per prompt on this box.
 
 ## Architecture
 
-- Investigate: `deep-agent/ask_investigator.py` (Ask) and
-  `deep-agent/deep_chat.py` (chat turns) run read-only tools against
-  the repo, then answer. Tools: `read_repo_file`, `grep_repo`,
-  `list_dir`, `search_docs`, `pr_state` — all deterministic-first
-  over `td`/`gh`/subprocess JSON, local Ollama for judgment.
-- Propose: when the work needs writes, the agent calls
-  `propose_action` once (kind `issue` or one allowlisted `td`
-  command) and stops. It cannot run, change, or deploy anything.
-- Approve: Ari approves or rejects from the phone. Approval
-  dispatches execution; rejection ends the turn.
-- Execute (bridge under construction): an approved proposal opens a
-  BoomTick `agent_dispatch` worktree session that implements,
-  tests, and opens the PR.
+- Investigate: `backend/agents/deep_chat.py` uses read-only repository tools.
+- Propose: GitHub issues, allowlisted `td` commands, and PR comments or reviews require operator approval.
 - Review: the executor never reviews its own work. Review stays
   GitHub-native (PR comments, request-changes round-trips, bounded
   rounds, then escalate to Ari).
@@ -51,33 +37,26 @@ API-token LLM. Encoded in `backend/shared/model_router.py`:
 ## Observability
 
 Every run is ledgered (`backend/shared/ledger.py`) and traced
-(`deep-agent/observe.py` → `traces/*.jsonl`). Read runs with
+(`backend/agents/observe.py` → `traces/*.jsonl`). Read runs with
 `backend/shared/runs.py`, render traces with
-`deep-agent/trace_view.py` (phone text or self-contained HTML).
-See `deep-agent/OBSERVABILITY.md`; the wire contract is
-`deep-agent/API_CONTRACT_PROPOSAL.md`, and the SPA wiring recipe
-is `docs/agent-integration-guide.md`.
+`backend/agents/trace_view.py` (phone text or self-contained HTML).
+See [the integration guide](agent-integration-guide.md) for the streaming contract.
 
 ## Eval gate
 
-`deep-agent/eval_ask.py` + `deep-agent/eval_chat.py`: 5 gating
-cases (docs-howto, code-locate, pr-state, propose-issue,
-propose-td) plus non-gating probes, passing on local Ollama.
-The gate covers read-only chat; write-mode cases (proposal
-validation, dispatch round-trip, repair convergence) are next
-and promote to gating once green on both Ollama and cloud.
+`backend/agents/eval_chat.py` exercises chat and approval behavior.
 
 ## RAG index
 
 Two paths exist — know which one you are debugging:
 
 - **Forward path (agents use this):** `td rag query` reads the repo
-  vector index at `<repo>/.td_rag/chroma_db`; `deep-agent/retrieval.py`
+  vector index at `<repo>/.td_rag/chroma_db`; `backend/agents/retrieval.py`
   (`query_td_repo` / `search_td`) shells to it, and the `search_docs`
   agent tool goes through the same path. Build/update by commit SHA
   via `td rag index` (markdown-aware chunking); `td init` refreshes
   it as part of worktree provisioning. Coverage: repo docs plus
-  Python/TS/TSX sources (`backend/`, tracked `deep-agent/` files,
+  Python/TS/TSX sources (`backend/`,
   `frontend/src/`; tests, fixtures, venvs, `node_modules/`, `dist/`,
   `.td_rag/`, and `.worktrees/` are skipped). The index is a local
   runtime artifact: gitignored, never baked into images.

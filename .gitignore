@@ -37,42 +37,8 @@ node_modules/
 
 # Deep Agents: track only reusable tools + requirements. Spikes, env,
 # index, and logs stay on disk, out of git.
-deep-agent/*
-!deep-agent/requirements.txt
-!deep-agent/triage_fanout.py
-!deep-agent/triage_common.py
-!deep-agent/resolve_conflicts.py
-!deep-agent/retrieval.py
-!deep-agent/chat_agent.py
-!deep-agent/issue_generator.py
-!deep-agent/coder_prompts.py
-!deep-agent/coder_tools.py
-!deep-agent/coder_verification.py
-!deep-agent/observe.py
-!deep-agent/trace_view.py
-!deep-agent/OBSERVABILITY.md
-!deep-agent/tests/
-!deep-agent/EXECUTOR_PROMPT.md
-!deep-agent/deep_chat.py
-!deep-agent/API_CONTRACT_PROPOSAL.md
-!deep-agent/eval_lib.py
-!deep-agent/eval_chat.py
-!deep-agent/tracing.py
-!deep-agent/intent.py
-!deep-agent/skills.py
-!deep-agent/agent_skills/
-!deep-agent/decisions.py
-!deep-agent/impact.py
-!deep-agent/ux_audit.py
-!deep-agent/auditor.py
-!deep-agent/cli_fallback.py
-!deep-agent/pipeline.py
-!deep-agent/eval_pipeline.py
-!deep-agent/skills_registry.py
-!deep-agent/skills/
-!deep-agent/skills_lock.py
-!deep-agent/skills-lock.json
-!deep-agent/cobrowse_handoff.py
+/deep-agent/
+/backend/agents/.venv/
 
 # Agent skills (Untracked) — provisioned per-machine, never committed.
 # Present on disk (host bind mount, safe across container recreates),
@@ -83,6 +49,7 @@ deep-agent/*
 .agents/
 skills-lock.json
 !skills-lock.json
+!/backend/agents/skills-lock.json
 
 # Agent harnesses & runtime caches (Untracked) — local coding-agent
 # workspaces (Muse, AGY, LangGraph API) must never dirty git status.

@@ -281,7 +281,7 @@ SPEC_TASK_MARKERS = (
 )
 # Root-relative: every entry point runs with cwd=repo root (server /app,
 # tests, run_check worktrees). No __file__ climbing (see scripts gating).
-SPEC_SKILL_PATH = os.path.join("deep-agent", "skills", "write_spec_issue.md")
+SPEC_SKILL_PATH = os.path.join("backend", "agents", "skills", "write_spec_issue.md")
 
 
 def is_spec_task(prompt: str) -> bool:

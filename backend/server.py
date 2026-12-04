@@ -37,7 +37,7 @@ from backend.api.routers import (
 async def _lifespan(app):
     """Start the shared schedule tick on boot (#822).
 
-    Repair/action/digest/budget jobs all ride one 60s ticker, which
+    Action/digest/budget jobs all ride one 60s ticker, which
     used to start lazily on the first schedule creation — so a fresh
     server (or one that only ever consumed defaults) never fired
     anything, including the notify seeds. Starting it here makes the
@@ -59,7 +59,7 @@ async def _lifespan(app):
     except Exception:
         pass
     try:
-        import skills_lock
+        from backend.agents import skills_lock
 
         skill_problems = skills_lock.verify_skills()
     except Exception as exc:
@@ -120,7 +120,7 @@ def _index_state() -> str:
     """RAG index readiness for /health. Never raises: 'unknown' when the
     deep-agent tree is unavailable (partial checkouts)."""
     try:
-        import retrieval
+        from backend.agents import retrieval
 
         return retrieval.index_status()
     except Exception:
@@ -131,7 +131,7 @@ def _index_chunks():
     """Embedding row count for /health. Never raises: None when the
     deep-agent tree is unavailable or the sqlite is unreadable."""
     try:
-        import retrieval
+        from backend.agents import retrieval
 
         return retrieval.index_chunks()
     except Exception:

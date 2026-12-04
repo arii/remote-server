@@ -4,10 +4,10 @@ Last verified: 2026-11-21 on `main` at #1521, Python 3.11, Node 22, no Docker, n
 
 | Component | Status | Evidence |
 | --- | --- | --- |
-| backend (`backend/`) | working | Unit suites removed from CI ([#1827](https://github.com/arii/remote-server/issues/1827)); gated by compile-check, ruff, config validation, and console-e2e. The modules the backend shares with deep-agent (`cli`, `runs`, `pricing`, `model_router`, `s5tools`, `ledger`, `twt_*`) live in `backend/shared/` ([#1508](https://github.com/arii/remote-server/issues/1508)). |
+| backend (`backend/`) | working | Unit suites removed from CI ([#1827](https://github.com/arii/remote-server/issues/1827)); gated by compile-check, ruff, config validation, and console-e2e. The modules the backend shares with console agents (`cli`, `runs`, `pricing`, `model_router`, `s5tools`, `ledger`, `twt_*`) live in `backend/shared/` ([#1508](https://github.com/arii/remote-server/issues/1508)). |
 | frontend (`frontend/`) | working | Unit suite removed from CI ([#1827](https://github.com/arii/remote-server/issues/1827)); gated by `pnpm --filter frontend lint` (tsc, knip, oxlint, 0 errors), `pnpm --filter frontend build`, and console-e2e. |
-| Deep-coder (`deep-agent/`) | launch frozen | Issue coding uses an approved CLI runner and the [cross-repo runbook](docs/xrepo-lane-runbook.md). The runtime and independent product agents remain in place. Runtime removal follows the approved pilot. |
-| TwT issue queue (`scripts/queue_runner.py`) | launch frozen | Supervisor, worker, retries and the direct OpenAI pilot no longer start. Console launch endpoints return HTTP 410; history, receipt recovery and TwT itself remain available. |
+| Deep-coder | removed | Issue coding uses an approved CLI runner and the [cross-repo runbook](docs/xrepo-lane-runbook.md). Independent console agents live under `backend/agents/`. |
+| Retired issue queue | history only | Supervisor, worker, retry and direct pilot code are removed. Existing Queue and run history stay readable; TwT is unchanged. |
 | terminal (`terminal/`) | unverified | Image build needs Docker. CI builds it, this sandbox cannot. |
 | caddy (`caddy/`) | unverified | Needs Docker and the S5 host. |
 | docker-compose stack | unverified | No Docker in the sandbox. Compose validation runs in CI only. The `/var/lib/buttons` named-volume contract and a read-only check (`scripts/buttons-volume-check.sh`) are documented in `docs/buttons.md`; the check has not been run against the live S5 volume: [#1517](https://github.com/arii/remote-server/issues/1517). |

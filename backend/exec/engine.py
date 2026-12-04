@@ -157,7 +157,9 @@ def stack_dir() -> str:
 def deep_agent_dir() -> str:
     """deep-agent checkout dir. Same DEEP_AGENT_DIR override the
     chat router uses, so jobs and chat resolve one venv."""
-    return os.environ.get("DEEP_AGENT_DIR", os.path.join(ENGINE_ROOT, "deep-agent"))
+    return os.environ.get(
+        "DEEP_AGENT_DIR", os.path.join(ENGINE_ROOT, "backend", "agents")
+    )
 
 
 def deep_agent_python() -> str:

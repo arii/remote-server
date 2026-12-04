@@ -5,12 +5,9 @@ Rule: no first-party module may mutate sys.path at import time, and no
 module may climb from __file__ to the repo root, except the canonical
 places that own those jobs:
 
-- backend/shared/cli.py::bootstrap() — adds deep-agent/ for its flat
-  sibling modules.
 - backend/shared/cli.py::repo_root() — the one checkout-root derivation
   (#540 per-checkout hermeticity: .env, chroma_db).
-- backend/shared/cli.py::deep_agent_dir() — the deep-agent/ source dir
-  (run-ledger default state dir, bootstrap target), same location rule.
+- backend/shared/cli.py::deep_agent_dir() — the historical local run-ledger directory.
 - backend/api/routers/chat.py::_repo_root() — spawn paths for the
   deep_chat child (env-overridable via DEEP_AGENT_DIR).
 (Root-derivation test oracles were removed with the unit suites,
@@ -35,12 +32,12 @@ import ast
 import os
 import sys
 
-FIRST_PARTY = ("backend", "deep-agent", "tests", "scripts")
+FIRST_PARTY = ("backend", "tests", "scripts")
 
 SYS_PATH_MUTATORS = {"append", "insert", "extend", "remove", "pop", "clear"}
 
 # (relpath, function-or-None) pairs that own the two canonical jobs above.
-ALLOW_PATH_MUTATION = {("backend/shared/cli.py", "bootstrap")}
+ALLOW_PATH_MUTATION = set()
 ALLOW_ROOT_CLIMB = {
     ("backend/shared/cli.py", "repo_root"),
     ("backend/shared/cli.py", "deep_agent_dir"),

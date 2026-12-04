@@ -1,4 +1,4 @@
-"""issues router: issue read/write + repair worker endpoints.
+"""issues router: issue read/write + verify preview.
 
 Ports of the buttons/server.py handlers, same verbs under the
 backend's /api prefix convention (buttons serves /buttons/api/*;
@@ -10,26 +10,19 @@ this backend serves /api/* like its sibling routers):
 - POST /api/issue-draft           build a structured issue draft
 - GET  /api/labels?repo=           repo label names (typeahead source)
 - POST /api/issue-label            add/remove one label on an issue
-- POST /api/repair/dispatch       retired (410)
-- GET  /api/repair/status         repair worker state (+ schedules)
-- POST /api/repair/abort          abort the in-flight repair worker
 - GET  /api/repair/verify-command parsed verify cmd + allowlist verdict
-- POST /api/repair/schedule       retired (410)
 """
 
 from __future__ import annotations
 
 import logging
-import os
 import re
-import subprocess
 import threading
 import time
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from backend.exec.engine import stack_dir
 from backend.gh import repo_gh, run_gh, run_gh_json
 from backend.parse_task_spec import parse_task_spec
 from backend.verify_allowlist import (
@@ -42,36 +35,8 @@ router = APIRouter(prefix="/api", tags=["issues"])
 logger = logging.getLogger(__name__)
 
 ISSUE_LIST_FIELDS = "number,title,state,assignees,labels,updatedAt,url,body"
-MAX_OUTPUT = 200_000
-
-REPAIR_WORKER_TIMEOUT = int(
-    os.environ.get("REPAIR_WORKER_TIMEOUT", "7200")
-)  # seconds of wall clock for one repair
-# run (stdout drain + wait). The worker's own steps already bound
-# themselves (Ollama 300s/query, verify 300s); a run holding the
-# single-flight slot past this is stuck: it is terminated, then
-# killed, and records failed — never running forever.
-
-repair_state = {
-    "status": "idle",
-    "timestamp": None,
-    "log_buffer": "",
-    "issue": None,
-    "repo": None,
-    "exit_code": None,
-    # Titled failure lifted from the worker log (the
-    # repair-unscaffolded marker, #908); None when the run
-    # succeeded or failed without a titled reason.
-    "failure_reason": None,
-}
-repair_state_lock = threading.Lock()
-
-_repair_runner = None
-# In-flight worker proc + abort flag, guarded by repair_state_lock.
-_repair_proc = None
-_repair_abort = False
 SCHEDULE_TICK_SECONDS = 60
-repair_schedules: dict = {}
+_schedule_lock = threading.Lock()
 _schedule_ticker = None
 
 
@@ -166,243 +131,6 @@ def parse_label_name(val) -> str | None:
     return name
 
 
-class RepairDispatchRequest(BaseModel):
-    issue: object = None
-    # Repo scoping (#435): basename or arii/ path. The branch
-    # check, verify preview, and worker gh calls all target it.
-    repo: str = "remote-server"
-    # Explicit branch for the dispatch (#708): validated against
-    # the scoped repo checkout when present; blank behaves as today.
-    branch: str = ""
-    # Group focus (#850): a task-spec markdown override for one
-    # finding group (from the UX audit groups endpoint). Passed
-    # to the worker as --body so the session fixes this group
-    # only; blank dispatches the whole issue as today.
-    focus: str = ""
-    # Confirm tap, same shape as pr-action: intent must be
-    # "repair-dispatch" with confirmed True.
-    intent: str = ""
-    confirmed: bool = False
-
-
-class RepairDispatchResult(BaseModel):
-    ok: bool = True
-    issue: int = 0
-    status: str = "running"
-    repo: str = "remote-server"
-
-
-class RepairStatus(BaseModel):
-    status: str = "idle"
-    timestamp: float | None = None
-    log_buffer: str = ""
-    issue: int | None = None
-    repo: str | None = None
-    exit_code: int | None = None
-    failure_reason: str | None = None
-    schedules: list = Field(default_factory=list)
-
-
-class RepairSchedule(BaseModel):
-    issue: int = 0
-    cadence: str = ""
-    next_run: float = 0.0
-    last_run: float | None = None
-
-
-class RepairScheduleRequest(BaseModel):
-    issue: object = None
-    cadence: str = ""
-
-
-class RepairScheduleResult(BaseModel):
-    ok: bool = True
-    schedule: RepairSchedule | None = None
-
-
-# Group-focus cap (#850): group specs run 2-4KB; 8KB bounds
-# the worker argv while leaving headroom.
-REPAIR_FOCUS_MAX = 8000
-
-
-def _extract_failure_reason(log_buffer: str) -> str | None:
-    """Titled worker failure from the merged log, if any.
-
-    The repair worker prints one `repair-unscaffolded: <reason>`
-    line when the issue lacks the scaffold (#908); the last such
-    line is the queue-row detail. None when the log carries no
-    titled reason (plain exit-code detail, as before). Capped so
-    a hostile worker line cannot bloat the queue snapshot.
-    """
-    reason = None
-    for line in (log_buffer or "").splitlines():
-        stripped = line.strip()
-        if stripped.startswith("repair-unscaffolded:"):
-            reason = stripped.partition(":")[2].strip()[:300]
-    return reason or None
-
-
-def _repair_worker_thread(
-    issue_number: int,
-    repo: str = "remote-server",
-    focus: str = "",
-    branch: str = "",
-    mode: str = "fresh",
-) -> None:
-    """Run the repo-scoped repair worker and record state and logs.
-
-    Single-flight: dispatch claims the slot before spawning, and the
-    same values are re-written here (idempotent); schedules rely on
-    _claim_due_schedule. One deadline (REPAIR_WORKER_TIMEOUT) bounds
-    both blocking points — the stdout drain and the wait — so a
-    stuck run is killed and records failed. Never raises out.
-    """
-    global _repair_proc, _repair_abort
-    with repair_state_lock:
-        repair_state["status"] = "running"
-        repair_state["timestamp"] = time.time()
-        repair_state["issue"] = issue_number
-        repair_state["repo"] = repo
-        repair_state["log_buffer"] = (
-            f"Dispatched repair worker for issue #{issue_number} "
-            f"({repo})" + (" [group focus]\n" if focus else "\n")
-        )
-        repair_state["exit_code"] = None
-        repair_state["failure_reason"] = None
-        _repair_proc = None
-        _repair_abort = False
-    run = _repair_runner or subprocess
-    cmd = [
-        "python3",
-        "-m",
-        "backend.repair_worker",
-        "--issue",
-        str(issue_number),
-        "--repo",
-        repo,
-    ]
-    if focus:
-        cmd += ["--body", focus]
-    if branch:
-        cmd += ["--branch", branch]
-    if mode and mode != "fresh":
-        cmd += ["--mode", mode]
-    try:
-        # cwd = live checkout: the worker path is repo-relative and the
-        # image workdir (/app) has no scripts/ dir.
-        proc = run.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            cwd=stack_dir(),
-        )
-        with repair_state_lock:
-            _repair_proc = proc
-            spawned_aborted = _repair_abort
-        if spawned_aborted:
-            # Abort landed during spawn: stop immediately.
-            try:
-                proc.terminate()
-            except Exception:
-                pass
-        started = time.monotonic()
-        timed_out = False
-
-        def _fire_timeout():
-            # Watchdog for a stdout-drain stuck on a silent worker:
-            # killing the proc drives the pipe to EOF so the drain
-            # ends and wait() returns. Escalates terminate -> kill
-            # like repair_abort (a SIGTERM-ignoring spewer must not
-            # hold the drain past the deadline).
-            nonlocal timed_out
-            with repair_state_lock:
-                if repair_state["status"] != "running":
-                    return
-                timed_out = True
-            try:
-                proc.terminate()
-                proc.wait(5)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-
-        timer = threading.Timer(REPAIR_WORKER_TIMEOUT, _fire_timeout)
-        timer.daemon = True
-        timer.start()
-        try:
-            if proc.stdout:
-                for line in proc.stdout:
-                    with repair_state_lock:
-                        repair_state["log_buffer"] += line
-                        if len(repair_state["log_buffer"]) > MAX_OUTPUT:
-                            repair_state["log_buffer"] = repair_state["log_buffer"][
-                                -MAX_OUTPUT:
-                            ]
-            budget = REPAIR_WORKER_TIMEOUT - (time.monotonic() - started)
-            try:
-                code = proc.wait(timeout=max(1, budget))
-            except subprocess.TimeoutExpired:
-                # Wait-blocked past the deadline (the drain already
-                # ended): the watchdog may still be in its grace
-                # sleep, so kill here and reap.
-                timed_out = True
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-                try:
-                    code = proc.wait()
-                except Exception:
-                    code = -9
-        finally:
-            timer.cancel()
-        with repair_state_lock:
-            _repair_proc = None
-            if _repair_abort and code is not None and code < 0:
-                # Abort only counts when it killed the proc (signal
-                # exit); a natural exit after a late abort stays done.
-                repair_state["status"] = "aborted"
-                repair_state["exit_code"] = None
-                repair_state["log_buffer"] += "\nAborted by user.\n"
-            elif timed_out and code != 0:
-                # Timeout only counts when it killed the proc; a
-                # natural exit at the deadline stays done, same rule
-                # as the abort above.
-                repair_state["status"] = "failed"
-                repair_state["exit_code"] = code
-                repair_state["failure_reason"] = _extract_failure_reason(
-                    repair_state["log_buffer"]
-                )
-                repair_state["log_buffer"] += (
-                    "\nRepair worker timed out after "
-                    f"{REPAIR_WORKER_TIMEOUT}s and was killed.\n"
-                )
-            else:
-                repair_state["status"] = "done" if code == 0 else "failed"
-                repair_state["exit_code"] = code
-                repair_state["failure_reason"] = (
-                    _extract_failure_reason(repair_state["log_buffer"])
-                    if code != 0
-                    else None
-                )
-                repair_state["log_buffer"] += f"\nProcess exited with code {code}\n"
-    except Exception as exc:
-        with repair_state_lock:
-            _repair_proc = None
-            repair_state["status"] = "failed"
-            repair_state["exit_code"] = 1
-            repair_state["log_buffer"] += f"\nFailed to spawn repair worker: {exc}\n"
-
-
-class RepairAbortResult(BaseModel):
-    ok: bool = True
-    killed: bool = False
-
-
 class RepairVerifyPreview(BaseModel):
     ok: bool = True
     issue: int = 0
@@ -416,9 +144,7 @@ def _repair_verify_preview(
 ) -> dict:
     """Parsed verification command + allowlist verdict for an issue.
 
-    Shared by the preview endpoint (the confirmer sees the command)
-    and dispatch (refuse to spawn rejected commands). Scoped to the
-    given repo; schedules pass the default (stack repo).
+    Scoped to the issue's repository.
     """
     try:
         gh = repo_gh(repo)
@@ -468,7 +194,7 @@ def _schedule_tick_loop() -> None:
     while True:
         time.sleep(SCHEDULE_TICK_SECONDS)
         # Shared tick (see #636): scheduled digests ride this loop
-        # rather than running a second ticker. Repair-owned loop.
+        # rather than running a second ticker.
         # Read off the package (not the defining submodule): the import
         # re-runs every tick so schedule tests can patch
         # backend.notify.fire_due_digest and have it land here.
@@ -508,7 +234,7 @@ def _schedule_tick_loop() -> None:
 
 def _ensure_schedule_ticker() -> None:
     global _schedule_ticker
-    with repair_state_lock:
+    with _schedule_lock:
         if _schedule_ticker is not None:
             return
         _schedule_ticker = threading.Thread(target=_schedule_tick_loop, daemon=True)
@@ -793,58 +519,3 @@ def repair_verify_command(issue: str = "", repo: str = "remote-server") -> dict:
     if issue_number is None:
         raise HTTPException(status_code=400, detail="invalid issue number or url")
     return _repair_verify_preview(issue_number, repo)
-
-
-@router.post("/repair/dispatch")
-@router.post("/repair/schedule")
-def retired_repair() -> None:
-    from backend.lane_dispatch import DISPATCH_RETIRED
-
-    raise HTTPException(status_code=410, detail=DISPATCH_RETIRED)
-
-
-@router.get("/repair/status", response_model=RepairStatus)
-def repair_status() -> dict:
-    with repair_state_lock:
-        out = dict(repair_state)
-        out["schedules"] = [
-            {"issue": n, **repair_schedules[n]} for n in sorted(repair_schedules)
-        ]
-        return out
-
-
-def abort_in_flight_repair() -> dict:
-    """Abort the in-flight repair worker, if any. Mirrors the agent
-    turn abort: flag first (the worker records "aborted", not an
-    error), then terminate with a kill fallback."""
-    global _repair_abort
-    with repair_state_lock:
-        if repair_state["status"] != "running":
-            return {"ok": True, "killed": False}
-        _repair_abort = True
-        proc = _repair_proc
-    if proc is None:
-        return {"ok": True, "killed": False}
-    try:
-        if proc.poll() is not None:
-            # Already exited on its own: nothing to kill, so clear the
-            # flag set above instead of poisoning the status write.
-            with repair_state_lock:
-                _repair_abort = False
-            return {"ok": True, "killed": False}
-    except Exception:
-        return {"ok": True, "killed": False}
-    try:
-        proc.terminate()
-        proc.wait(5)
-    except Exception:
-        try:
-            proc.kill()
-        except Exception:
-            pass
-    return {"ok": True, "killed": True}
-
-
-@router.post("/repair/abort", response_model=RepairAbortResult)
-def repair_abort() -> dict:
-    return abort_in_flight_repair()

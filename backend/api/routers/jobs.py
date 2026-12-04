@@ -474,7 +474,7 @@ def _ux_audit_module():
     this works without the venv; same seam style as the review
     module's s5tools import). Raises ImportError when the
     deep-agent tree is missing."""
-    import ux_audit
+    from backend.agents import ux_audit
 
     return ux_audit
 

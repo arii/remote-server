@@ -218,14 +218,6 @@ def parse_task_spec(markdown_body: str) -> Dict[str, Any]:
     }
 
 
-try:
-    from issue_generator import evidence_cites_repo_file
-except ImportError:
-    try:
-        from deep_agent.issue_generator import evidence_cites_repo_file
-    except ImportError:
-        evidence_cites_repo_file = None
-
 _REPO_FILE_RE = re.compile(r"(?<![\w/])([\w./-]+\.\w+)(?::\d+(?:,\d+)*)?")
 
 
@@ -242,14 +234,6 @@ def extract_target_files(body: str, repo_root: str | Path) -> list[str]:
         return []
 
     hits: list[str] = []
-    if evidence_cites_repo_file is not None:
-        try:
-            for rel in evidence_cites_repo_file(body, str(repo_path)):
-                if validate_target_path(rel) and rel not in hits:
-                    hits.append(rel)
-        except Exception:
-            pass
-
     raw_candidates: list[str] = []
     for match in _REPO_FILE_RE.finditer(body):
         raw_candidates.append(match.group(1))

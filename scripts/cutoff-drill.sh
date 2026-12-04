@@ -152,8 +152,7 @@ from backend.shared import model_router
 failures = []
 for mod in (
     "backend/shared/model_router.py",
-    "deep-agent/ask_investigator.py",
-    "deep-agent/deep_chat.py",
+    "backend/agents/deep_chat.py",
 ):
     with open(mod, encoding="utf-8") as fh:
         for n, line in enumerate(fh, 1):
@@ -169,7 +168,7 @@ for bad in ("muse", "Muse"):
         pass
 for f in failures:
     print("FAIL:" + f)
-print("checked:4")
+print("checked:3")
 EOF
 )"
 if grep -q "^FAIL:" <<<"$ASK_STATIC"; then
@@ -249,31 +248,28 @@ fi
 
 # --- surface 4: eval gate ---
 EVAL_STATIC="$(python3 - <<'EOF'
-import sys
-sys.path.insert(0, "deep-agent")
+from backend.agents import eval_chat, eval_lib
+
 failures = []
-for mod in ("eval_lib.py", "eval_ask.py", "eval_chat.py"):
-    with open(f"deep-agent/{mod}", encoding="utf-8") as fh:
+for mod in ("eval_lib.py", "eval_chat.py"):
+    with open(f"backend/agents/{mod}", encoding="utf-8") as fh:
         for n, line in enumerate(fh, 1):
             if "muse" in line.lower():
                 failures.append(f"{mod}:{n}: {line.strip()[:100]}")
-import eval_ask
-import eval_chat  # noqa: F401  (import proves it loads masked)
-import eval_lib
-if not eval_ask.PROMPTS:
-    failures.append("eval_ask.PROMPTS empty")
-exe = eval_lib.resolve_exe("deep-agent")
+if not eval_chat.PROMPTS:
+    failures.append("eval_chat.PROMPTS empty")
+exe = eval_lib.resolve_exe("backend/agents")
 if not exe:
     failures.append("eval_lib.resolve_exe empty")
 for f in failures:
     print("FAIL:" + f)
-print(f"cases:{len(eval_ask.PROMPTS)}")
+print(f"cases:{len(eval_chat.PROMPTS)}")
 EOF
 )"
 if grep -q "^FAIL:" <<<"$EVAL_STATIC"; then
   fail eval-gate "$(grep "^FAIL:" <<<"$EVAL_STATIC" | head -n 1)"
 else
-  ok eval-gate "muse-free; $(grep "^cases:" <<<"$EVAL_STATIC" | cut -d: -f2-) ask cases load masked (live gate is manual, see runbook)"
+  ok eval-gate "muse-free; $(grep "^cases:" <<<"$EVAL_STATIC" | cut -d: -f2-) chat cases load masked (live gate is manual, see runbook)"
 fi
 
 # --- tripwire verdict ---

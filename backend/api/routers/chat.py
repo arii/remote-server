@@ -28,12 +28,11 @@ action_requests, proposals}) and sets ``approval_pending`` on
 ``done``; the client decides via POST /api/chat/resume
 ({session_id, approval_id, decision, message?}) -> 202 {resumed, text, exit,
 approval?, executions?}. An approve decision also executes the
-validated proposals server-side (#823: issue filed / td run /
-dispatch started, exactly once, ledgered as "proposal executed")
+validated proposals server-side (#823: issue, td and PR actions, exactly once, ledgered as "proposal executed")
 and appends the outcome to text. Errors: 400 bad shape, 404
 unknown session, 409 no pending approval / turn in progress.
 
-Chat turns spawn deep-agent/deep_chat.py (exit 0 done, 1 failed
+Chat turns spawn backend/agents/deep_chat.py (exit 0 done, 1 failed
 with Sorry line on stdout, 2 server bug, 3 approval needed).
 
 Chat start/finish/abort are ledger entries, exactly like the
@@ -131,21 +130,15 @@ def _repo_root() -> str:
 
 
 def deep_agent_dir() -> str:
-    return os.environ.get("DEEP_AGENT_DIR", os.path.join(_repo_root(), "deep-agent"))
+    return os.environ.get(
+        "DEEP_AGENT_DIR", os.path.join(_repo_root(), "backend", "agents")
+    )
 
 
 def deep_agent_env() -> dict:
     """Child env for deep_chat spawns: our tree first, ambient behind."""
-    path = (
-        _repo_root()
-        + os.pathsep
-        + deep_agent_dir()
-        + (
-            os.pathsep + os.environ["PYTHONPATH"]
-            if os.environ.get("PYTHONPATH")
-            else ""
-        )
-    )
+    inherited = os.environ.get("PYTHONPATH")
+    path = _repo_root() + (os.pathsep + inherited if inherited else "")
     return {**os.environ, "PYTHONPATH": path}
 
 
@@ -510,7 +503,9 @@ def _approval_checkpoint(session_id, interrupt):
 
 
 def _approval_db():
-    root = os.environ.get("DEEP_AGENT_STATE_DIR") or deep_agent_dir()
+    root = os.environ.get("DEEP_AGENT_STATE_DIR") or os.path.join(
+        _repo_root(), "deep-agent"
+    )
     os.makedirs(root, mode=0o700, exist_ok=True)
     conn = sqlite3.connect(os.path.join(root, "pending-approvals.db"), timeout=5)
     conn.execute(

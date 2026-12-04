@@ -2,7 +2,7 @@
 
 Atomic state transitions (RUNNING <-> PAUSED_BY_USER) backed by a
 shared JSON state file, so FastAPI and CLI worker processes
-(deep-agent/pipeline.py) read and write the same lock. Compose sets
+read and write the same lock. Compose sets
 AGENT_CONTROL_STATE_FILE to /var/lib/buttons/agent_control_state.json
 on buttons and terminal (shared buttons-data volume); /tmp is
 per-container and would split-brain the pause (#1104).

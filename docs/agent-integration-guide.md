@@ -9,7 +9,7 @@ with the unit suites, issue #1827); update refs when renaming.
 New contract only — no Pi/legacy endorsement.
 
 Agent contract source of truth:
-`deep-agent/API_CONTRACT_PROPOSAL.md`
+`backend/api/routers/chat.py`
 (§5 process protocol, §9 trace shapes).
 
 ## 1. What the peer has today
@@ -72,7 +72,7 @@ surface is the backend routers + frontend above.
 ## 2. Wiring recipe
 
 Paths: venv python at
-`deep-agent/.venv/bin/python`.
+`backend/agents/.venv/bin/python`.
 Repo argv is `owner/repo`
 (`s5tools`: `arii/remote-server` → `/srv/remote-server`,
 else `/srv/repos/<name>`).
@@ -124,7 +124,7 @@ Before rendering Approve, pre-validate each
 no venv needed):
 
 ```sh
-python3 deep-agent/deep_chat.py --validate-proposal <b64-json>
+python3 backend/agents/deep_chat.py --validate-proposal <b64-json>
 # stdout: {"ok": true, "text": "PROPOSE td\nCOMMAND: ...\nEND PROPOSE"}
 ```
 
@@ -209,7 +209,7 @@ for line in follow(trace_path):  # ledger extra.trace points here
     emit("trace", json.loads(line))
 ```
 
-Shapes (`API_CONTRACT_PROPOSAL.md` §9,
+Shapes (`backend/agents/observe.py`,
 `observe.py` `TraceRecorder`): every event carries `ts`.
 
 - `run_start {script, thread, model}`
@@ -222,42 +222,6 @@ Previews capped at 2000 chars.
 The recorder never raises — a missing
 trace file means "no observability",
 never a failed run.
-
-### Step 6 — Ask flow via `ask_investigator` (PROPOSE protocol)
-
-Keep the `ask_investigator.py` spawn shape
-(`buttons/server.py` deleted in `1464844`; no production
-spawn site remains — only the manual `deep-agent/eval_ask.py`
-gate drives it):
-
-```sh
-.venv/bin/python ask_investigator.py owner/repo <b64-instruction>
-```
-
-Parse stdout: progress lines, then `REPORT`
-(authoritative tool-result lines, 160-char cap),
-then `FINAL: <reply>`.
-A write the user asked for comes back as:
-
-```text
-PROPOSE issue
-TITLE: <one line>
-BODY:
-<markdown>
-END PROPOSE
-```
-
-or `PROPOSE td` / `COMMAND:` / `END PROPOSE`.
-Reuse `deep_chat.py`'s `validate_proposal`
-for the td shape check (step 2).
-Execution stays server-side behind the
-validated run-td / create-issue endpoints —
-the agent never executes writes.
-
-Backend gap: the `run_pi_pipeline` stub is gone
-(removed in #548 with its endpoints); re-adding an
-ask flow means spawning `ask_investigator.py` directly.
-Needs the venv path (open question 5).
 
 ## 3. Gap list (dependency order)
 
@@ -298,9 +262,6 @@ Needs the venv path (open question 5).
    - pr-details `gh pr view`
      → `pr-view`. Map files/stats/author/draft
      from the new keys.
-   (The deep-agent lane's own `pr_state` switch
-   in `ask_investigator.py` `pr_state` is handled
-   separately — not the peer's job.)
    Also grep while there: the list view,
    the update-branch PUT.
 9. `chat.db` under `deep-agent/.chat_threads/`

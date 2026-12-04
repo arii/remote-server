@@ -193,6 +193,12 @@ test.describe('responsive console layout', () => {
         const queue = page.getByTestId('queue-view');
         await expect(queue.getByRole('heading', { name: 'Lane queue history' })).toBeVisible();
         await expect(queue.getByRole('button')).toHaveText(['Refresh']);
+        const artifact = queue.locator('a[href="https://github.com/arii/remote-server/pull/57"]');
+        await expect(artifact).toContainText('Archived queue run');
+        for (const path of ['dispatch/start', 'dispatch/enqueue', 'dispatch/retry', 'repair/dispatch', 'repair/schedule']) {
+          const response = await page.request.post(`/api/${path}`, { data: { issue: 56 } });
+          expect([404, 405], path).toContain(response.status());
+        }
       }
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
       await closeTriageDrawer(page);

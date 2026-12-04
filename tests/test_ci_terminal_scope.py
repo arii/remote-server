@@ -26,7 +26,7 @@ class TerminalScopeTests(unittest.TestCase):
             [b"terminal/Dockerfile"],
             [b".env.example"],
             [b".dockerignore"],
-            [b"deep-agent/requirements.txt"],
+            [b"backend/agents/requirements.txt"],
             [b".github/workflows/ci.yml"],
             [b"docs/app.js"],
             [b"docs/a.md", b"src/x.py"],
