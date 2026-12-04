@@ -630,7 +630,7 @@ def run(run_id):
 def main():
     entries = [json.loads(line) for line in Path(sys.argv[1]).read_text().splitlines()]
     if any(row.get("queue_owner") for row in entries):
-        raise SystemExit("Recover queue receipts through queue_runner --recover.")
+        raise SystemExit("Queue-owned receipts are historical and read-only.")
     os.environ["EVAL_LEDGER"] = entries[0]["ledger_path"]
     scope = ReceiptRun(entries[0]["run_id"], entries[0]["base_url"])
     scope.path = Path(sys.argv[1])
