@@ -11,6 +11,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from backend.shared import (
+    cli,
     done_review,
     github_app_push,
     ledger,
@@ -1150,6 +1151,9 @@ class Pipeline:
         return (APPROVED if ok else BLOCKED), detail
 
     def run(self):
+        raise RuntimeError(cli.DEEP_CODER_RETIRED)
+
+    def _retired_run(self):
         started = time.time()
         cleaned = False
         try:

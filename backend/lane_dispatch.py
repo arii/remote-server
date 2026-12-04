@@ -6,9 +6,7 @@ by (repo, issue) so any discovered console repo flows
 queue -> dispatch -> branch/PR/CI -> green -> merge from one view.
 
 Reuse, not fork:
-- execution goes through the repo-scoped repair worker
-  (issues.trigger_repair), the same branch/PR flow the console
-  already runs — never a second worker;
+- execution through the repo-scoped repair worker is retired;
 - issue parsing, verify-allowlist preview, and the worker
   single-flight guard are imported from the issues router;
 - repo validation, checkout reads, and discovery come from
@@ -65,6 +63,11 @@ DISPATCH_QUEUE_MAX_ITEMS = 200
 RESTART_DETAIL = (
     "console restarted while this item was running; "
     "outcome unknown — check the issue before retrying"
+)
+
+
+DISPATCH_RETIRED = (
+    "Issue dispatch is retired. Use the BoomTick issue-coder skill for approved work."
 )
 
 
@@ -789,12 +792,11 @@ def dispatch(
     reason) and changes nothing. Returns (item, None) once the
     worker is launched and the monitor watches it.
 
-    ``launcher`` defaults to issues.trigger_repair; ``monitor``
-    defaults to a daemon thread running _monitor_item. ``gate_seams``
-    pass through to readiness (tests).
+    There is no production launcher. ``monitor`` defaults to a daemon
+    thread running _monitor_item. ``gate_seams`` pass to readiness.
     """
     if launcher is None:
-        from backend.api.routers.issues import trigger_repair as launcher
+        return None, DISPATCH_RETIRED
     item, err = enqueue(repo, issue)
     if err is not None or item is None:
         return None, err or "invalid item"

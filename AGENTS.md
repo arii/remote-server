@@ -48,6 +48,8 @@ Why: cruft from earlier agent sessions (generated assets, unused pins, duplicate
 
 ## Agent lanes
 
+- For explicitly approved implementation, use the [canonical BoomTick issue-coder skill](https://github.com/arii/boomtick/blob/main/.agents/skills/issue-coder/SKILL.md) and the [cross-repo issue coding runbook](docs/xrepo-lane-runbook.md). Do not enqueue or dispatch an issue through the retired queue.
+
 - Multi-session lane work is coordinated through memory file `lanes/registry.md` (personal_project scope): role → session-name roster. Read it to find the orchestrator/coders/auditors; never guess session names.
 - Lane skills live in `.agents/skills/` (force-added; the directory is otherwise ignored). Imported/upstream skills stay ignored as re-fetchable.
 - `.agents/skills/` is the single skill source of truth; `.claude/skills/` holds only symlinks into it (CI-guarded by `scripts/check-no-shadow-skills.sh`).

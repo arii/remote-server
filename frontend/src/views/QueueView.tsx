@@ -48,7 +48,10 @@ export function QueueHeader({
     <>
       <header className="page-head">
         <div>
-          <h3>Lane queue</h3>
+          <h3>Lane queue history</h3>
+          <p className="row-meta">
+            Issue dispatch is retired. Use the BoomTick issue-coder skill for approved work.
+          </p>
           <p className="row-meta">
             {count} item{count === 1 ? '' : 's'}
             {count > 0 ? ` · ${dispatchable.length} ready to dispatch` : ''}
@@ -697,7 +700,7 @@ export default function QueueView({ repo }: { repo: string }) {
       {groups.length === 0 ? (
         <div data-testid="queue-empty">
           <h3>No lane items</h3>
-          <p className="row-meta">Queue an issue above to dispatch it from here.</p>
+          <p className="row-meta">No historical queue items to show.</p>
         </div>
       ) : (
         groups.map((group) => (

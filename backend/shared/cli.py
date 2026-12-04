@@ -9,7 +9,6 @@ stay plain `-> int` and directly testable.
 """
 
 import base64
-import json
 import os
 import sys
 
@@ -32,8 +31,7 @@ def bootstrap():
 
     Idempotent. The shared modules live in backend/shared and import
     through the `backend` package (repo root on the path); the
-    deep-agent scripts still import each other flat, and cli.main()
-    lazily imports pipeline/eval_pipeline from there. Call it before
+    deep-agent scripts still import each other flat. Call it before
     importing those siblings.
     """
     here = deep_agent_dir()
@@ -91,90 +89,11 @@ def b64decode(raw):
         return None
 
 
-def _flag(argv, *names):
-    """Pop the first matching --flag from argv; returns (found, rest)."""
-    rest = list(argv)
-    for name in names:
-        if name in rest:
-            rest.remove(name)
-            return True, rest
-    return False, rest
-
-
-def _option(argv, *names):
-    """Pop --opt <value> from argv; returns (value-or-None, rest)."""
-    rest = list(argv)
-    for name in names:
-        if name in rest:
-            idx = rest.index(name)
-            if idx + 1 >= len(rest):
-                return None, rest
-            value = rest[idx + 1]
-            del rest[idx : idx + 2]
-            return value, rest
-    return None, rest
+DEEP_CODER_RETIRED = "Deep-coder execution is retired. Use the BoomTick issue-coder skill for approved work."
 
 
 def main(argv=None, *, task_id=None, attempt_id=None, issue_comments=()):
-    """Run the issue pipeline. Returns exit code."""
-    args = list(argv if argv is not None else sys.argv[1:])
-    if not args:
-        return usage_error(
-            "usage: python3 -m backend.shared.cli run-pipeline --intent <text> --repo <path>",
-            "                                              [--issue <id>] [--submit-pr] [--local-only]",
-            "                                              [--keep-worktree] [--qna-file PATH]",
-        )
-    command, args = args[0], args[1:]
-    if command != "run-pipeline":
-        return usage_error(f"unknown command: {command}", "want: run-pipeline")
-    intent, args = _option(args, "--intent")
-    repo, args = _option(args, "--repo")
-    issue, args = _option(args, "--issue")
-    submit, args = _flag(args, "--submit-pr")
-    local, args = _flag(args, "--local-only")
-    keep, args = _flag(args, "--keep-worktree")
-    qna_file, args = _option(args, "--qna-file")
-    if not intent or not repo or args:
-        return usage_error(
-            "usage: python3 -m backend.shared.cli run-pipeline --intent <text> --repo <path>",
-            "                                              [--issue <id>] [--submit-pr] [--local-only]",
-            "                                              [--keep-worktree] [--qna-file PATH]",
-        )
-    try:
-        issue_id = int(issue) if issue else None
-    except ValueError:
-        return usage_error(f"bad --issue: {issue!r}")
-    answers = {}
-    if qna_file:
-        try:
-            with open(qna_file, encoding="utf-8") as handle:
-                answers = json.load(handle)
-        except (OSError, ValueError) as exc:
-            return usage_error(f"cannot read Q&A file: {exc}")
-        if not isinstance(answers, dict):
-            return usage_error("Q&A file must contain a JSON object")
-    if local:
-        os.environ["S5_LOCAL_ONLY"] = "1"
-    import pipeline as pipeline_mod
-
-    pipe = pipeline_mod.Pipeline(
-        repo,
-        intent,
-        issue_id=issue_id,
-        submit_pr=submit,
-        answers=answers,
-        keep_worktree=keep,
-        task_id=task_id,
-        thread_id=attempt_id,
-        issue_comments=issue_comments,
-    )
-    result = pipe.run()
-    print(json_dumps(result))
-    return (
-        0
-        if result["status"] in {pipeline_mod.APPROVED, pipeline_mod.NO_CHANGES_NEEDED}
-        else 1
-    )
+    return usage_error(DEEP_CODER_RETIRED)
 
 
 def json_dumps(payload):
