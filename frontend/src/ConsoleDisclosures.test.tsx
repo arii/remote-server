@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import NowComposer from './components/NowComposer';
 import { BriefingBody } from './views/BriefingView';
 import JobsView from './views/JobsView';
-import { QueueHeader } from './views/QueueView';
 import TdCommands from './views/TdCommands';
 import { loadBriefing, loadPrDetails } from './views/mockViews';
 import { PrDetails } from './views/ReviewView';
@@ -91,10 +90,7 @@ describe('audit disclosures (#1317)', () => {
     expect(past.textContent).toContain('No stored prompt for this run.');
   });
 
-  it('shows static disabled reasons adjacent to queue and PR-command controls', () => {
-    const queue = dom(renderToStaticMarkup(<QueueHeader count={0} live dispatchable={[]} onRefresh={noop} onDispatchAll={noop} />));
-    expect(queue.querySelector<HTMLButtonElement>('[data-testid="queue-dispatch-all"]')!.disabled).toBe(true);
-    expect(queue.textContent).toContain('Nothing queued to dispatch.');
+  it('shows static disabled reasons adjacent to PR-command controls', () => {
     const commands = dom(renderToStaticMarkup(<TdCommands pr="" prOk={false} prStateCurrent={null} conflictBlock={null} onPrChange={noop} onDispatch={noop} repo="r" />));
     expect(commands.textContent).toContain('Enter a valid PR number');
     expect(commands.textContent).toContain('Enter an issue number');

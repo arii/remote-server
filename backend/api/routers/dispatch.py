@@ -1,17 +1,4 @@
-"""dispatch router: cross-repo lane queue (issue #853).
-
-- GET  /api/dispatch/health   liveness
-- GET  /api/dispatch/queue    every queued item, oldest first
-- GET  /api/dispatch/gates    live per-repo readiness for one item
-- POST /api/dispatch/enqueue  queue (repo, issue)
-- POST /api/dispatch/start    dispatch one item (confirmed tap)
-- POST /api/dispatch/cancel   drop a queued/terminal item
-
-Dispatch executes through the repo-scoped repair worker (same
-branch/PR flow as the single-repo console); this router only queues,
-gates, and watches. remote-server dispatches exactly as before —
-it is repo #1 of N, not a special case.
-"""
+"""Read and cancel historical lane items; reject retired launch operations."""
 
 from __future__ import annotations
 
@@ -22,9 +9,7 @@ from backend import lane_dispatch
 
 router = APIRouter(prefix="/api/dispatch", tags=["dispatch"])
 
-START_INTENT = "dispatch-start"
 CANCEL_INTENT = "dispatch-cancel"
-RETRY_INTENT = "dispatch-retry"
 
 
 class DispatchHealth(BaseModel):
@@ -129,38 +114,11 @@ def gates(repo: str = "remote-server", issue: str = "") -> dict:
     return {"repo": name, "issue": number, **ready}
 
 
-@router.post("/enqueue", response_model=DispatchItem)
-def enqueue(body: EnqueueRequest) -> dict:
-    item, err = lane_dispatch.enqueue(body.repo, body.issue, title=body.title or "")
-    if err is not None or item is None:
-        raise HTTPException(status_code=400, detail=err or "bad item")
-    return item
-
-
-@router.post("/start", response_model=StartResult)
-def start(body: StartRequest) -> dict:
-    from backend.core.validation import require_confirm
-
-    require_confirm(body, START_INTENT)
-    from backend.api.routers.issues import parse_issue_number
-    from backend.core.validation import validate_repo_name
-
-    try:
-        name = validate_repo_name(body.repo)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="invalid repo")
-    number = parse_issue_number(body.issue)
-    if number is None:
-        raise HTTPException(status_code=400, detail="invalid issue")
-    item, err = lane_dispatch.dispatch(name, number)
-    if err is not None or item is None:
-        raise HTTPException(status_code=409, detail=err or "blocked")
-    return {
-        "ok": True,
-        "repo": item["repo"],
-        "issue": item["issue"],
-        "status": "running",
-    }
+@router.post("/enqueue")
+@router.post("/start")
+@router.post("/retry")
+def retired_dispatch() -> None:
+    raise HTTPException(status_code=410, detail=lane_dispatch.DISPATCH_RETIRED)
 
 
 @router.post("/cancel", response_model=CancelResult)
@@ -201,35 +159,3 @@ def cancel(body: CancelRequest) -> dict:
     if err is not None:
         raise HTTPException(status_code=404, detail=err)
     return {"ok": True, "removed": removed}
-
-
-@router.post("/retry", response_model=RetryResult)
-def retry(body: RetryRequest) -> dict:
-    from backend.core.validation import require_confirm
-
-    require_confirm(body, RETRY_INTENT)
-    from backend.api.routers.issues import parse_issue_number
-    from backend.core.validation import validate_repo_name
-
-    try:
-        name = validate_repo_name(body.repo)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="invalid repo")
-    number = parse_issue_number(body.issue)
-    if number is None:
-        raise HTTPException(status_code=400, detail="invalid issue")
-    if body.mode not in ("fresh", "resume"):
-        raise HTTPException(status_code=400, detail="invalid mode")
-    item, err = lane_dispatch.retry(name, number, mode=body.mode)
-    if err is not None:
-        if err == "unknown item":
-            raise HTTPException(status_code=404, detail=err)
-        raise HTTPException(status_code=400, detail=err)
-    if item is None:
-        raise HTTPException(status_code=404, detail="unknown item")
-    return {
-        "ok": True,
-        "repo": item["repo"],
-        "issue": item["issue"],
-        "status": item["state"],
-    }

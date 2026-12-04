@@ -2,11 +2,10 @@
 
 import http.client
 import json
-import os
 import threading
 import time
 from decimal import Decimal
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 
 TERMINAL_EVENTS = {"response.completed", "response.incomplete", "response.failed"}
@@ -248,19 +247,7 @@ class Forwarder(BaseHTTPRequestHandler):
 
 
 def main():
-    budget = Budget(
-        os.environ["PILOT_MODEL"],
-        int(os.environ["PILOT_MAX_OUTPUT"]),
-        os.environ["PILOT_INPUT_RATE"],
-        os.environ["PILOT_CACHED_RATE"],
-        os.environ["PILOT_OUTPUT_RATE"],
-        spent=os.environ["PILOT_PRIOR_SPEND"],
-    )
-    with ThreadingHTTPServer(("0.0.0.0", 8080), Forwarder) as server:
-        server.budget = budget
-        server.key = os.environ["OPENAI_API_KEY"]
-        emit("ready")
-        server.serve_forever()
+    raise SystemExit("The direct OpenAI issue pilot is retired.")
 
 
 if __name__ == "__main__":

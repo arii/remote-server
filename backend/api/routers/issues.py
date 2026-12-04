@@ -10,19 +10,11 @@ this backend serves /api/* like its sibling routers):
 - POST /api/issue-draft           build a structured issue draft
 - GET  /api/labels?repo=           repo label names (typeahead source)
 - POST /api/issue-label            add/remove one label on an issue
-- POST /api/repair/dispatch       start the repair worker for an issue
+- POST /api/repair/dispatch       retired (410)
 - GET  /api/repair/status         repair worker state (+ schedules)
 - POST /api/repair/abort          abort the in-flight repair worker
 - GET  /api/repair/verify-command parsed verify cmd + allowlist verdict
-- POST /api/repair/schedule       set/clear a daily/weekly repair schedule
-
-Repair runs the worker like the legacy handler does (python3 -m
-backend.repair_worker --issue N --repo R). Dispatch is a confirmed
-(intent repair-dispatch + confirmed), single-flight (409 when a
-worker runs), repo-scoped action; a run holding the slot past
-REPAIR_WORKER_TIMEOUT is killed and records failed, never running
-forever. No labeled-event wiring here (later follow-up, and
-no notify.py changes in this port).
+- POST /api/repair/schedule       retired (410)
 """
 
 from __future__ import annotations
@@ -78,14 +70,6 @@ _repair_runner = None
 # In-flight worker proc + abort flag, guarded by repair_state_lock.
 _repair_proc = None
 _repair_abort = False
-_repair_thread = None
-
-# Per-issue repair schedules: {issue_number: {"cadence": "daily"|"weekly",
-# "next_run": epoch_seconds, "last_run": epoch_seconds|None}}.
-# In-memory only (no new infra): schedules do not survive restarts.
-# Guarded by repair_state_lock. A daemon ticker fires due schedules
-# when the worker is idle; repair_status() also picks up due ones.
-SCHEDULE_INTERVALS = {"daily": 24 * 3600, "weekly": 7 * 24 * 3600}
 SCHEDULE_TICK_SECONDS = 60
 repair_schedules: dict = {}
 _schedule_ticker = None
@@ -480,74 +464,9 @@ def _repair_verify_preview(
     }
 
 
-def trigger_repair(
-    issue_number: int,
-    repo: str = "remote-server",
-    focus: str = "",
-    branch: str = "",
-    mode: str = "fresh",
-):
-    global _repair_thread
-    t = threading.Thread(
-        target=_repair_worker_thread,
-        args=(issue_number, repo, focus, branch, mode),
-        daemon=True,
-    )
-    _repair_thread = t
-    t.start()
-    return t
-
-
-def _ensure_repair_idle() -> None:
-    """Single-flight guard: 409 when a worker holds the slot."""
-    with repair_state_lock:
-        if repair_state["status"] == "running":
-            raise HTTPException(status_code=409, detail="repair worker busy")
-
-
-def _claim_due_schedule(now: float) -> int | None:
-    """Claim one due schedule when the worker is idle.
-
-    Advances the claimed schedule's next_run before returning so a
-    firing is never double-claimed. Returns the issue number, or
-    None when nothing is due or the worker is busy.
-    """
-    with repair_state_lock:
-        if repair_state["status"] == "running":
-            return None
-        for issue_number in sorted(repair_schedules):
-            sched = repair_schedules[issue_number]
-            if sched["next_run"] <= now:
-                sched["last_run"] = now
-                sched["next_run"] = now + SCHEDULE_INTERVALS[sched["cadence"]]
-                return issue_number
-    return None
-
-
-def fire_due_schedules(now: float | None = None) -> int | None:
-    """Fire one due schedule through the same gate as one-shot
-    dispatch. Never raises out of the ticker. Returns the fired
-    issue number, or None."""
-    claimed = _claim_due_schedule(now if now is not None else time.time())
-    if claimed is None:
-        return None
-    try:
-        preview = _repair_verify_preview(claimed)
-    except Exception:
-        return None
-    if not preview["allowlisted"]:
-        return None
-    trigger_repair(claimed)
-    return claimed
-
-
 def _schedule_tick_loop() -> None:
     while True:
         time.sleep(SCHEDULE_TICK_SECONDS)
-        try:
-            fire_due_schedules()
-        except Exception as exc:
-            logger.warning("schedule tick: fire_due_schedules failed: %s", exc)
         # Shared tick (see #636): scheduled digests ride this loop
         # rather than running a second ticker. Repair-owned loop.
         # Read off the package (not the defining submodule): the import
@@ -876,93 +795,16 @@ def repair_verify_command(issue: str = "", repo: str = "remote-server") -> dict:
     return _repair_verify_preview(issue_number, repo)
 
 
-@router.post("/repair/dispatch", response_model=RepairDispatchResult)
-def repair_dispatch(body: RepairDispatchRequest) -> dict:
-    global _repair_proc, _repair_abort
-    from backend.core.validation import require_confirm
+@router.post("/repair/dispatch")
+@router.post("/repair/schedule")
+def retired_repair() -> None:
+    from backend.lane_dispatch import DISPATCH_RETIRED
 
-    require_confirm(body, "repair-dispatch")
-    issue_number = parse_issue_number(body.issue)
-    if issue_number is None:
-        raise HTTPException(status_code=400, detail="invalid issue number or url")
-    focus = body.focus if isinstance(body.focus, str) else ""
-    if len(focus) > REPAIR_FOCUS_MAX:
-        raise HTTPException(status_code=400, detail="focus too large")
-    try:
-        gh = repo_gh(body.repo)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    repo_name = gh.partition("/")[2]
-    from backend.core.git_helpers import validate_action_branch
-
-    try:
-        validate_action_branch(repo_name, body.branch)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    _ensure_repair_idle()
-    preview = _repair_verify_preview(issue_number, repo_name)
-    if not preview["allowlisted"]:
-        raise HTTPException(
-            status_code=400, detail=preview["error"] or "verification command rejected"
-        )
-    with repair_state_lock:
-        # Atomic claim: a second dispatch landing between the idle
-        # check above and the worker thread's own running-write
-        # still 409s, so back-to-back double dispatch is safe. The
-        # thread re-writes the same values on start (idempotent).
-        if repair_state["status"] == "running":
-            raise HTTPException(status_code=409, detail="repair worker busy")
-        repair_state["status"] = "running"
-        repair_state["timestamp"] = time.time()
-        repair_state["issue"] = issue_number
-        repair_state["repo"] = repo_name
-        repair_state["log_buffer"] = (
-            f"Dispatched repair worker for issue #{issue_number} "
-            f"({repo_name})" + (" [group focus]\n" if focus else "\n")
-        )
-        repair_state["exit_code"] = None
-        repair_state["failure_reason"] = None
-        _repair_proc = None
-        _repair_abort = False
-    # Focus rides positionally only when set: the bare two-arg call
-    # is the long-standing whole-issue shape.
-    if focus:
-        trigger_repair(issue_number, repo_name, focus)
-    else:
-        trigger_repair(issue_number, repo_name)
-    return {"ok": True, "issue": issue_number, "status": "running", "repo": repo_name}
-
-
-@router.post("/repair/schedule", response_model=RepairScheduleResult)
-def repair_schedule(body: RepairScheduleRequest) -> dict:
-    issue_number = parse_issue_number(body.issue)
-    if issue_number is None:
-        raise HTTPException(status_code=400, detail="invalid issue number or url")
-    cadence = (body.cadence or "").strip().lower()
-    if cadence == "off":
-        with repair_state_lock:
-            repair_schedules.pop(issue_number, None)
-        return {"ok": True, "schedule": None}
-    if cadence not in SCHEDULE_INTERVALS:
-        raise HTTPException(
-            status_code=400, detail="cadence must be daily, weekly, or off"
-        )
-    now = time.time()
-    with repair_state_lock:
-        prev = repair_schedules.get(issue_number, {})
-        sched = {
-            "cadence": cadence,
-            "next_run": now + SCHEDULE_INTERVALS[cadence],
-            "last_run": prev.get("last_run"),
-        }
-        repair_schedules[issue_number] = sched
-    _ensure_schedule_ticker()
-    return {"ok": True, "schedule": {"issue": issue_number, **sched}}
+    raise HTTPException(status_code=410, detail=DISPATCH_RETIRED)
 
 
 @router.get("/repair/status", response_model=RepairStatus)
 def repair_status() -> dict:
-    fire_due_schedules()
     with repair_state_lock:
         out = dict(repair_state)
         out["schedules"] = [

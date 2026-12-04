@@ -7,7 +7,6 @@ AST validation, test verification, failure feedback loop with compiler/test stde
 and automated PR creation.
 """
 
-import argparse
 import json
 import logging
 import os
@@ -1135,49 +1134,9 @@ def run_repair(
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(
-        description="Deterministic Autonomous Repair Worker"
-    )
-    parser.add_argument(
-        "--issue", type=int, required=True, help="GitHub issue number to repair"
-    )
-    parser.add_argument(
-        "--body", type=str, default="", help="Optional task specification markdown body"
-    )
-    parser.add_argument(
-        "--repo",
-        type=str,
-        default=DEFAULT_REPO,
-        help="Repo basename (boomtick) or full path (arii/boomtick); "
-        "scopes the gh issue/PR calls",
-    )
-    parser.add_argument(
-        "--branch",
-        type=str,
-        default="",
-        help="Optional existing branch name to resume",
-    )
-    parser.add_argument(
-        "--mode",
-        type=str,
-        default="fresh",
-        choices=["fresh", "resume"],
-        help="Retry mode: fresh or resume",
-    )
-    args = parser.parse_args(argv)
+    from backend.lane_dispatch import DISPATCH_RETIRED
 
-    try:
-        repo = normalize_repo(args.repo)
-    except ValueError as exc:
-        parser.error(str(exc))
-    success = run_repair(
-        issue_number=args.issue,
-        issue_body=args.body or None,
-        repo=repo,
-        branch=args.branch,
-        mode=args.mode,
-    )
-    sys.exit(0 if success else 1)
+    sys.exit(DISPATCH_RETIRED)
 
 
 if __name__ == "__main__":

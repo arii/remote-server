@@ -1,5 +1,7 @@
 # Durable TwT issue queue
 
+**Retired.** Launch, retry and queue review worker commands below are historical and are blocked. Use the [cross-repo issue coding runbook](xrepo-lane-runbook.md) for new work. Queue status, stop, proof and receipt reconciliation commands remain available.
+
 `scripts/queue_runner.py` supervises the existing
 `python3 -m backend.shared.cli run-pipeline --submit-pr --keep-worktree` path, one issue at a
 time. It requires the merged bounded-receipt contract in `twt_receipts.py` and a

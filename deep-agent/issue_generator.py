@@ -1032,6 +1032,12 @@ class IssueGeneratorGraph:
 
 
 def main(argv=None):
+    from backend.shared import cli
+
+    return cli.usage_error(cli.DEEP_CODER_RETIRED)
+
+
+def _retired_main(argv=None):
     """CLI: --spec-file <path|-> [--out PATH] [--qna-file PATH] [--max-loops N]."""
     from backend.shared import cli as cli_helpers
 

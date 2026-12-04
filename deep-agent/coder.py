@@ -1443,6 +1443,10 @@ def _cmd_resume(
 
 
 def main(argv=None) -> int:
+    return cli.usage_error(cli.DEEP_CODER_RETIRED)
+
+
+def _retired_main(argv=None) -> int:
     args = parse_args(argv if argv is not None else sys.argv[1:])
     if args.resume:
         if not args.thread:
@@ -1898,6 +1902,9 @@ class InitCoderGraph:
         return builder.compile(checkpointer=self._checkpointer)
 
     def run(self, resume=None):
+        raise RuntimeError(cli.DEEP_CODER_RETIRED)
+
+    def _retired_run(self, resume=None):
         """Invoke to completion (or interrupt); resume via Command."""
         from langgraph.types import Command
 

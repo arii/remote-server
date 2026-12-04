@@ -32,6 +32,9 @@ import zoneinfo
 
 
 MAX_ISSUE_CAP_USD = 1.0
+QUEUE_RETIRED = (
+    "The issue queue is retired. Use the BoomTick issue-coder skill for approved work."
+)
 OPENAI_PILOT_ISSUE = "arii/boomtick#1550"
 RELOAD_FACTORY_REVISION = object()
 ANSI_ESCAPE = re.compile(
@@ -5657,7 +5660,7 @@ def print_queue_proof(config, issue_key=None, reader=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=QUEUE_RETIRED)
     default_config = os.environ.get("QUEUE_CONFIG")
     group = parser.add_mutually_exclusive_group(required=not default_config)
     group.add_argument(
@@ -5671,7 +5674,7 @@ def main():
         "--retry",
         action="append",
         metavar="REPO#ISSUE",
-        help="resume a failed run or a submitted PR with failed head CI; queue must be idle",
+        help="retired",
     )
     parser.add_argument(
         "--status",
@@ -5686,7 +5689,7 @@ def main():
     parser.add_argument(
         "--only-issue",
         metavar="REPO#ISSUE",
-        help="run exactly one bounded issue pass without editing configuration file",
+        help="retired",
     )
     parser.add_argument(
         "--proof",
@@ -5698,13 +5701,19 @@ def main():
     parser.add_argument(
         "--clear-halt",
         action="store_true",
-        help="acknowledge saved halts after successful reconciliation and resume",
+        help="retired",
     )
     args = parser.parse_args()
-    if args.canary:
-        return canary_worker(args.canary)
-    if args.review:
-        return review_worker(args.review)
+    if (
+        args.worker
+        or args.review
+        or args.canary
+        or args.retry
+        or args.only_issue
+        or args.clear_halt
+        or not (args.stop or args.status or args.proof is not None or args.reconcile)
+    ):
+        parser.error(QUEUE_RETIRED)
     if args.stop:
         if (
             args.worker
@@ -5737,50 +5746,10 @@ def main():
             parser.error("--proof requires supervisor configuration only")
         target_issue = None if args.proof == "LAST" else args.proof
         return print_queue_proof(read_json(args.config), target_issue)
-    if args.only_issue:
-        if (
-            args.worker
-            or args.reconcile
-            or args.retry
-            or args.stop
-            or args.status
-            or args.proof
-        ):
-            parser.error("--only-issue requires supervisor configuration only")
-        only_issue_keys([args.only_issue])
-        cfg = read_json(args.config)
-        root = Path(cfg["state_dir"]).resolve()
-        (root / "STOP").unlink(missing_ok=True)
-        return supervise(
-            args.config, clear_halt=args.clear_halt, only_issue=args.only_issue
-        )
-    if args.retry:
-        if args.worker or args.reconcile or args.only_issue:
-            parser.error("--retry requires supervisor configuration")
-        if args.clear_halt:
-            if len(args.retry) != 1:
-                parser.error("--clear-halt requires a single --retry issue")
-            return supervise(
-                args.config, clear_halt=True, only_issue=args.retry[0], retry=True
-            )
-        return retry_issues(args.config, args.retry)
-    directory = args.worker or args.reconcile
-    if directory:
-        if args.clear_halt or args.only_issue:
-            parser.error(
-                "--worker/--reconcile cannot be combined with supervisor options"
-            )
-        with (directory / "worker.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return worker(directory) if args.worker else recover(directory)
-    return supervise(args.config, clear_halt=args.clear_halt)
+    with (args.reconcile / "worker.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return recover(args.reconcile)
 
 
 if __name__ == "__main__":
-    result = main()
-    if result is RELOAD_FACTORY_REVISION:
-        os.execv(
-            sys.executable,
-            [arg for arg in sys.orig_argv if arg != "--clear-halt"],
-        )
-    sys.exit(result)
+    sys.exit(main())

@@ -1,7 +1,5 @@
 import type {
   BriefingResponse,
-  DispatchGatesResponse,
-  DispatchItem,
   DispatchQueueResponse,
   JobRecord,
   JobsResponse,
@@ -1411,7 +1409,7 @@ export function fetchIssues(repo: string): Promise<IssueListResponse> {
 
 // Cross-repo open-issue discovery (issue #882): one tagged list
 // across every checkout, no picker switching.
-export function fetchAllIssues(): Promise<IssueListResponse> {
+function fetchAllIssues(): Promise<IssueListResponse> {
   const path = 'api/issues?repo=all';
   return cachedViewFetch<IssueListResponse>(
     path,
@@ -1420,72 +1418,12 @@ export function fetchAllIssues(): Promise<IssueListResponse> {
   );
 }
 
-// Cross-repo lane dispatch queue (issue #853). Reads are plain
-// GETs; mutations ride the outbox like other console taps.
+// Cross-repo lane queue history.
 export function fetchDispatchQueue(): Promise<DispatchQueueResponse> {
   const path = 'api/dispatch/queue';
   return cachedViewFetch<DispatchQueueResponse>(path, VIEW_CACHE_SHORT_TTL_MS, () =>
     getJson<DispatchQueueResponse>(path),
   );
-}
-
-export function fetchDispatchGates(repo: string, issue: number): Promise<DispatchGatesResponse> {
-  return getJson<DispatchGatesResponse>(
-    `api/dispatch/gates?repo=${encodeURIComponent(repo)}&issue=${issue}`,
-  );
-}
-
-export function enqueueDispatch(
-  repo: string,
-  issue: string,
-  title?: string,
-): Promise<DispatchItem> {
-  return postJson<DispatchItem>('api/dispatch/enqueue', { repo, issue, title: title ?? '' }).then((r) => {
-    invalidateViewCaches();
-    return r;
-  });
-}
-
-export function startDispatch(
-  repo: string,
-  issue: number,
-): Promise<{ ok: boolean; repo: string; issue: number; status: string }> {
-  return postJson<{ ok: boolean; repo: string; issue: number; status: string }>(
-    'api/dispatch/start',
-    { repo, issue, intent: 'dispatch-start', confirmed: true },
-  ).then((r) => {
-    invalidateViewCaches();
-    return r;
-  });
-}
-
-export function cancelDispatch(
-  repo: string,
-  issue: number,
-  options?: { intent?: string; confirmed?: boolean; disposition?: string },
-): Promise<{ ok: boolean; removed: boolean }> {
-  return postJson<{ ok: boolean; removed: boolean }>('api/dispatch/cancel', {
-    repo,
-    issue,
-    ...options,
-  }).then((r) => {
-    invalidateViewCaches();
-    return r;
-  });
-}
-
-export function retryDispatch(
-  repo: string,
-  issue: number,
-  mode: 'fresh' | 'resume' = 'fresh',
-): Promise<{ ok: boolean; repo: string; issue: number; status: string }> {
-  return postJson<{ ok: boolean; repo: string; issue: number; status: string }>(
-    'api/dispatch/retry',
-    { repo, issue, mode, intent: 'dispatch-retry', confirmed: true },
-  ).then((r) => {
-    invalidateViewCaches();
-    return r;
-  });
 }
 
 async function deleteJson<T>(path: string, body: unknown, timeoutMs: number = API_TIMEOUT_MS): Promise<T> {

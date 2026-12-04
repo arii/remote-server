@@ -11,11 +11,9 @@ stamp daemon (config key `ledger_stamp_heartbeat`).
 
 """
 
-import argparse
 import datetime
 import time
 import traceback
-from pathlib import Path
 
 from scripts import queue_runner
 
@@ -97,13 +95,7 @@ def run_forever(runner, repos, stamps, heartbeat, log, sleep=time.sleep, cycles=
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, required=True)
-    config = queue_runner.read_json(parser.parse_args().config)
-    heartbeat = Path(config["ledger_stamp_heartbeat"])
-    stamps = heartbeat.parent / "ledger-ok"
-    stamps.mkdir(parents=True, exist_ok=True)
-    run_forever(queue_runner, config["repo_paths"], stamps, heartbeat, log_stamp)
+    raise SystemExit(queue_runner.QUEUE_RETIRED)
 
 
 if __name__ == "__main__":

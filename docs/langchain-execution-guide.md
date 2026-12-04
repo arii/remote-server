@@ -8,13 +8,8 @@ what, why, status) alongside this file (how, gates, verification).
 
 - Read skills in order: `ecosystem-primer` first, then the layer skill it
   points to. Do not write agent code from training knowledge — the APIs move.
-- Terminal dispatch uses `/opt/venvs/td/bin/python`. The terminal image
-  installs `terminal/requirements.txt`, which includes the canonical
-  `deep-agent/requirements.txt` pins. Dispatch the coder with
-  `PYTHONPATH=<repo root> /opt/venvs/td/bin/python deep-agent/coder.py ...` from the worktree.
-  When requirements change, use the updated terminal image before dispatch;
-  dispatch performs no package installs. Image build and publication run in
-  `.github/workflows/ci.yml`.
+- Deep-coder dispatch is retired. For issue implementation, see the
+  [cross-repo issue coding runbook](xrepo-lane-runbook.md).
 - Outside the terminal image, use a Python 3.11+ environment built from
   `deep-agent/requirements.txt` (Python 3.12 is supported). Run agent code
   and its tests with that environment's interpreter.
