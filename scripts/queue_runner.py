@@ -579,7 +579,7 @@ def ledger_write(agent, note, status, link):
 
 def ledger_rows():
     reader = ledger_module("ledger_read")
-    return reader.read_ledger(
+    return reader.read_bookkeeping(
         os.environ.get("AGENT_LEDGER_SHEET_ID", reader.DEFAULT_SHEET_ID),
         os.environ.get("GOOGLE_TOKEN_FILE", reader.DEFAULT_TOKEN_PATH),
     )
@@ -5599,7 +5599,7 @@ def print_queue_proof(config, issue_key=None, reader=None):
         "GOOGLE_TOKEN_FILE", getattr(reader, "DEFAULT_TOKEN_PATH", None)
     )
     try:
-        raw_rows = reader.read_ledger(sheet_id, token_file)
+        raw_rows = reader.read_bookkeeping(sheet_id, token_file)
     except Exception as error:
         print(f"PROOF FAILED: could not read Agent Ledger: {error}", file=sys.stderr)
         return 1

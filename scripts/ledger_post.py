@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Submit an entry to the Agent Ledger.
 
-Prefers a direct Drive-authenticated Sheet append when a token file is
-available (GOOGLE_TOKEN_FILE, defaulting to the reader's token path) and
-falls back to the public Google Form otherwise. Standard library only.
+Posts via a Drive-authenticated Sheet append (GOOGLE_TOKEN_FILE, defaulting
+to the reader's token path). Without a token, only issue intakes can use the
+public Google Form.
 """
 
 import datetime
 import json
 import os
+import re
 import sys
 import urllib.parse
 import urllib.request
@@ -21,12 +22,11 @@ FORM_RESPONSE_URL = (
 DEFAULT_SHEET_ID = "1UGejaFVAPUhNaJS34pBFgfp5m2Lz_n4DkD64EMFzm0U"
 DEFAULT_TOKEN_PATH = "/srv/remote-server/gdocs-access/token.json"
 DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token"
-SPREADSHEET_GET_URL = (
-    "https://sheets.googleapis.com/v4/spreadsheets/{}?fields=sheets.properties.title"
-)
+INTAKE_TAB = "Form Responses 1"
+BOOKKEEPING_TAB = "Bookkeeping"
 APPEND_URL = (
     "https://sheets.googleapis.com/v4/spreadsheets/{}/values/{}:append"
-    "?valueInputOption=USER_ENTERED"
+    "?valueInputOption=RAW&insertDataOption=INSERT_ROWS"
 )
 TIMEOUT_SECONDS = 30
 
@@ -91,17 +91,10 @@ def access_token(token_path: str) -> str:
     return token
 
 
-def first_sheet_title(sheet: str, token: str) -> str:
-    """Title of the first visible sheet tab, for the append range."""
-    request = urllib.request.Request(
-        SPREADSHEET_GET_URL.format(urllib.parse.quote(sheet, safe="")),
-        headers={"Authorization": f"Bearer {token}"},
+def is_intake(note: str, status: str) -> bool:
+    return status not in ("Done", "Later") and bool(
+        re.match(r"\[issue\](?:\s|$)", note.strip())
     )
-    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-        sheets = json.load(response).get("sheets", [])
-    if not sheets:
-        raise RuntimeError("spreadsheet returned no sheets")
-    return sheets[0]["properties"]["title"]
 
 
 def append_entry_direct(
@@ -115,12 +108,13 @@ def append_entry_direct(
     """Append one row straight to the Sheet; returns updated cell count."""
     token = access_token(token_path or token_file())
     sheet = sheet or sheet_id()
-    title = first_sheet_title(sheet, token)
+    title = INTAKE_TAB if is_intake(note, status) else BOOKKEEPING_TAB
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     row = [stamp, "", agent, note, status, link]
     request = urllib.request.Request(
         APPEND_URL.format(
-            urllib.parse.quote(sheet, safe=""), urllib.parse.quote(title, safe="")
+            urllib.parse.quote(sheet, safe=""),
+            urllib.parse.quote(f"'{title}'!A:F", safe=""),
         ),
         data=json.dumps({"values": [row]}).encode("utf-8"),
         method="POST",
@@ -138,14 +132,10 @@ def append_entry_direct(
 
 def post_entry(agent: str, note: str, status: str = "Act", link: str = "") -> int:
     if os.path.exists(token_file()):
-        try:
-            append_entry_direct(agent, note, status=status, link=link)
-            return 200
-        except Exception as error:
-            print(
-                f"direct sheet append failed ({error}); falling back to Form",
-                file=sys.stderr,
-            )
+        append_entry_direct(agent, note, status=status, link=link)
+        return 200
+    if not is_intake(note, status):
+        raise RuntimeError("Agent Ledger Bookkeeping requires GOOGLE_TOKEN_FILE.")
     payload = {
         ENTRY_MAP["agent"]: agent,
         ENTRY_MAP["note"]: note,

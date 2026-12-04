@@ -59,8 +59,6 @@ class AppendDirect(unittest.TestCase):
             url = request.full_url
             if "oauth2.googleapis.com" in url:
                 return _FakeResponse({"access_token": "tok"})
-            if "/v4/spreadsheets/" in url and ":append" not in url:
-                return _FakeResponse({"sheets": [{"properties": {"title": "Ledger"}}]})
             return _FakeResponse({"updates": {"updatedCells": 6}})
 
         with mock.patch.object(
@@ -76,7 +74,9 @@ class AppendDirect(unittest.TestCase):
             )
         self.assertEqual(cells, 6)
         append = calls[-1]
-        self.assertIn(":append?valueInputOption=USER_ENTERED", append.full_url)
+        self.assertIn(
+            "%27Bookkeeping%27%21A%3AF:append?valueInputOption=RAW", append.full_url
+        )
         self.assertIn("SHEETID", append.full_url)
         self.assertEqual(append.get_header("Authorization"), "Bearer tok")
         row = json.loads(append.data)["values"][0]
@@ -88,14 +88,14 @@ class AppendDirect(unittest.TestCase):
         self.assertEqual(row[5], "https://github.com/arii/remote-server/issues/1")
         self.assertTrue(row[0])  # Timestamp filled, not blank
 
-    def test_empty_sheet_list_fails_closed(self):
+    def test_append_without_updated_cells_fails_closed(self):
         token_path = _token_file()
         self.addCleanup(os.unlink, token_path)
 
         def fake_urlopen(request, timeout=None):
             if "oauth2.googleapis.com" in request.full_url:
                 return _FakeResponse({"access_token": "tok"})
-            return _FakeResponse({"sheets": []})
+            return _FakeResponse({"updates": {}})
 
         with mock.patch.object(
             ledger_post.urllib.request, "urlopen", side_effect=fake_urlopen
@@ -105,19 +105,21 @@ class AppendDirect(unittest.TestCase):
                     "S5-Queue", "note", sheet="SHEETID", token_path=token_path
                 )
 
-    def test_missing_token_file_goes_straight_to_form(self):
+    def test_missing_token_file_sends_only_intakes_to_form(self):
         with mock.patch.dict(os.environ, {"GOOGLE_TOKEN_FILE": "/nonexistent/t.json"}):
             with mock.patch.object(
                 ledger_post.urllib.request,
                 "urlopen",
                 return_value=_FakeResponse("recorded", status=200),
             ) as opened:
-                code = ledger_post.post_entry("A", "note", status="Later", link="L")
+                with self.assertRaisesRegex(RuntimeError, "Bookkeeping requires"):
+                    ledger_post.post_entry("A", "note", status="Later", link="L")
+                code = ledger_post.post_entry("A", "[issue] remote-server: Intake")
         self.assertEqual(code, 200)
         (request,), _ = opened.call_args
         self.assertIn("docs.google.com/forms", request.full_url)
 
-    def test_failed_direct_append_falls_back_to_form(self):
+    def test_failed_direct_append_does_not_pollute_intake_form(self):
         token_path = _token_file()
         self.addCleanup(os.unlink, token_path)
 
@@ -130,10 +132,11 @@ class AppendDirect(unittest.TestCase):
 
         with mock.patch.object(
             ledger_post.urllib.request, "urlopen", side_effect=fake_urlopen
-        ):
+        ) as opened:
             with mock.patch.dict(os.environ, {"GOOGLE_TOKEN_FILE": token_path}):
-                code = ledger_post.post_entry("A", "note")
-        self.assertEqual(code, 200)
+                with self.assertRaisesRegex(OSError, "network down"):
+                    ledger_post.post_entry("A", "note")
+        self.assertEqual(opened.call_count, 2)
 
 
 class Helpers(unittest.TestCase):
