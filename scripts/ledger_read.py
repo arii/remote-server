@@ -22,6 +22,11 @@ import sys
 import urllib.parse
 import urllib.request
 
+if __package__:
+    from .ledger_post import BOOKKEEPING_TAB
+else:
+    from ledger_post import BOOKKEEPING_TAB
+
 DEFAULT_SHEET_ID = "1UGejaFVAPUhNaJS34pBFgfp5m2Lz_n4DkD64EMFzm0U"
 DEFAULT_TOKEN_PATH = "/srv/remote-server/gdocs-access/token.json"
 DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token"
@@ -59,6 +64,28 @@ def read_ledger(sheet_id: str, token_path: str):
     with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
         csv_text = response.read().decode("utf-8")
     return list(csv.DictReader(io.StringIO(csv_text)))
+
+
+def read_bookkeeping(sheet_id: str, token_path: str):
+    tab = urllib.parse.quote(f"'{BOOKKEEPING_TAB}'!A:F", safe="")
+    sheet = urllib.parse.quote(sheet_id, safe="")
+    request = urllib.request.Request(
+        f"https://sheets.googleapis.com/v4/spreadsheets/{sheet}/values/{tab}",
+        headers={"Authorization": f"Bearer {access_token(token_path)}"},
+    )
+    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+        values = json.load(response).get("values", [])
+    if not values or values[0] != [
+        "Timestamp",
+        "Email Address",
+        "Agent / Source",
+        "Item / Note",
+        "Status",
+        "Link",
+    ]:
+        raise RuntimeError("unexpected Agent Ledger Bookkeeping headers")
+    header, *rows = values
+    return [dict(zip(header, row)) for row in rows]
 
 
 def fold_latest_per_key(rows):
