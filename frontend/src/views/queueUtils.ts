@@ -43,9 +43,3 @@ export function queueRowMeta(item: DispatchItem): string {
   if (item.detail) return `${item.state} · ${item.detail}`;
   return item.state;
 }
-
-// Normalize a numeric issue reference for the Jobs view.
-export function parseIssueNumber(raw: string): string | null {
-  const n = raw.trim().replace(/^#+/, '');
-  return /^\d+$/.test(n) ? n : null;
-}

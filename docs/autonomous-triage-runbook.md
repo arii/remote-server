@@ -9,10 +9,7 @@ full version (`git log -- docs/autonomous-triage-runbook.md`).
 
 What to use instead:
 
-- Execution backend: the repair worker — `POST
-  /api/repair/dispatch` with `{"issue": N, "repo": R,
-  "intent": "repair-dispatch", "confirmed": true}` (#103).
-  Dispatch from the Jobs view; poll `GET /api/repair/status`.
+- Issue execution: use the approved CLI runner in the [cross-repo runbook](xrepo-lane-runbook.md).
 - Repo state: `GET /api/briefing?repo=` for the needs-attention
   list, PR rows, CI health, and conflicts.
 - Merges: `gh pr merge` after the CI rollup is green (no

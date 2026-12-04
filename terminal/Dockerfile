@@ -50,7 +50,7 @@ COPY terminal/muse-install.sh /tmp/muse-install.sh
 # sha256 before installing; VERSION is pinned via KIRO_CLI_VERSION above.
 COPY terminal/kiro-install.sh /tmp/kiro-install.sh
 COPY terminal/requirements.txt /tmp/terminal/requirements.txt
-COPY deep-agent/requirements.txt /tmp/deep-agent/requirements.txt
+COPY backend/agents/requirements.txt /tmp/backend/agents/requirements.txt
 # pnpm store cache mount: the vendored boomtick install below
 # reuses package content across terminal image rebuilds.
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store apt-get update \
@@ -96,7 +96,7 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store apt-get update \
  && python3 -m venv /opt/venvs/td \
  && /opt/venvs/td/bin/pip install --no-cache-dir "git+https://github.com/arii/boomtick.git@${BOOMTICK_CLI_REF}#subdirectory=cli" \
  && /opt/venvs/td/bin/pip install --no-cache-dir -r /tmp/terminal/requirements.txt \
- && rm -rf /tmp/terminal /tmp/deep-agent \
+ && rm -rf /tmp/terminal /tmp/backend/agents \
  && /opt/venvs/td/bin/td --help > /dev/null \
  && git init /tmp/boomtick \
  && git -C /tmp/boomtick remote add origin https://github.com/arii/boomtick.git \

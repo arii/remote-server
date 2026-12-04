@@ -160,7 +160,7 @@ def toolchain_errors(checks):
 
 def _load_impact():
     """deep-agent impact helpers, imported as-is."""
-    import impact
+    from backend.agents import impact
 
     return impact
 

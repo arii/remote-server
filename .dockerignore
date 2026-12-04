@@ -6,8 +6,6 @@
 !pnpm-workspace.yaml
 !backend/
 !backend/**
-!deep-agent/
-!deep-agent/**
 !frontend/
 !frontend/**
 !core_cli/
@@ -20,11 +18,6 @@
 # Build inputs excluded even from the above.
 backend/tests/
 backend/**/__pycache__/
-deep-agent/.venv/
-deep-agent/chroma_db/
-deep-agent/traces/
-deep-agent/.chat_threads/
-deep-agent/ledger.jsonl
-deep-agent/tests/
+backend/agents/.venv/
 frontend/node_modules/
 frontend/dist/

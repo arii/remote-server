@@ -250,7 +250,7 @@ def gather_context(repo, paths, limit=CONTEXT_CAP):
 
 def _default_model_factory(prefer):
     """(model, spec) via deep_chat.build_model. Venv-only at call time."""
-    import deep_chat
+    from backend.agents import deep_chat
 
     return deep_chat.build_model(prefer=prefer)
 

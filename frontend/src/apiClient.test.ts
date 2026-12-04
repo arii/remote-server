@@ -11,8 +11,8 @@ import {
   __clearOutbox,
   __clearPrCaches,
   abortAgentSession,
-  abortRepair,
   apiUrl,
+  requestTakeover,
   browserTaskShotUrl,
   cancelBrowserTask,
   createBrowserTask,
@@ -22,7 +22,6 @@ import {
   approvePr,
   clearOutbox,
   createIssue,
-  dispatchRepair,
   fetchAgentProviders,
   fetchAttention,
   fetchBriefing,
@@ -142,15 +141,6 @@ describe('apiClient (fetch with inline shapes)', () => {
     expect(fetch).toHaveBeenCalledWith(
       '/api/repair/verify-command?issue=9&repo=boomtick',
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
-    );
-  });
-
-  it('posts repair aborts', async () => {
-    vi.stubGlobal('fetch', mockFetchJson({ ok: true, killed: true }));
-    expect(await abortRepair()).toEqual({ ok: true, killed: true });
-    expect(fetch).toHaveBeenCalledWith(
-      '/api/repair/abort',
-      expect.objectContaining({ method: 'POST' }),
     );
   });
 
@@ -1174,37 +1164,7 @@ describe('explicit action branch (issue #708)', () => {
     });
   });
 
-  it('sends the branch with repair dispatch, omits when blank', async () => {
-    vi.stubGlobal('fetch', mockFetchJson({ ok: true, issue: 9, status: 'running', repo: 'remote-server' }));
-    await dispatchRepair('9', 'main');
-    expect(fetch).toHaveBeenCalledWith('/api/repair/dispatch', {
-      ...postHeaders,
-      body: JSON.stringify({ issue: '9', intent: 'repair-dispatch', confirmed: true, branch: 'main' }),
-      signal: expect.any(AbortSignal),
-    });
-    await dispatchRepair('9', '');
-    expect(fetch).toHaveBeenCalledWith('/api/repair/dispatch', {
-      ...postHeaders,
-      body: JSON.stringify({ issue: '9', intent: 'repair-dispatch', confirmed: true }),
-      signal: expect.any(AbortSignal),
-    });
-  });
 
-  it('scopes repair dispatch to the repo (issue #435)', async () => {
-    vi.stubGlobal('fetch', mockFetchJson({ ok: true, issue: 5, status: 'running', repo: 'boomtick' }));
-    await dispatchRepair('5', 'main', 'boomtick');
-    expect(fetch).toHaveBeenCalledWith('/api/repair/dispatch', {
-      ...postHeaders,
-      body: JSON.stringify({
-        issue: '5',
-        repo: 'boomtick',
-        intent: 'repair-dispatch',
-        confirmed: true,
-        branch: 'main',
-      }),
-      signal: expect.any(AbortSignal),
-    });
-  });
 });
 
 describe('run compare (issue #657)', () => {
@@ -1551,7 +1511,7 @@ describe('request timeouts (issue #460)', () => {
     vi.useFakeTimers();
     try {
       vi.stubGlobal('fetch', mockHungFetch());
-      const pending = abortRepair();
+      const pending = requestTakeover();
       const assertion = expect(pending).rejects.toBeInstanceOf(RequestTimeoutError);
       await vi.advanceTimersByTimeAsync(API_TIMEOUT_MS);
       await assertion;

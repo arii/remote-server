@@ -11,7 +11,7 @@ per file, or per failing check.
   the same tag.
 - `skills-lock.json`: repinned via `bash scripts/verify-skills.sh
   --repin`, then verified with the CI skills-lock job.
-- `deep-agent/requirements.txt`: `==` pins stay exact; LangChain on
+- `backend/agents/requirements.txt`: `==` pins stay exact; LangChain on
   the 1.0 LTS line or newer with `langchain-core` pinned explicitly.
   Bumps arrive as reviewed Dependabot diffs (grouped per cycle).
 

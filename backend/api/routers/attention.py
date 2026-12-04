@@ -374,9 +374,7 @@ def list_skipped_webhooks() -> list:
 def list_terminal_dispatches() -> list:
     """Injectable seam: terminal lane-dispatch items (done/failed).
 
-    A terminal row surfaces until the operator removes it from the
-    queue — completion is never silent, and clearing the row acks
-    the item. Empty on any read failure (attention degrades).
+    Terminal rows are read from the frozen snapshot.
     """
     try:
         rows = lane_dispatch.queue_list()

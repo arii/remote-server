@@ -64,9 +64,8 @@ Routes by router (verbs + paths; see router files for shapes):
   (merge / update / approve / request-changes, server re-checks
   fresh PR state at tap time; fix-ci retired, #428).
 - `issues.py` — `GET /api/issues|labels`, `POST /api/create-issue`,
-  `POST /api/issue-draft|issue-label`, repair worker
-  (`POST /api/repair/dispatch|abort|schedule`,
-  `GET /api/repair/status|verify-command`).
+  `POST /api/issue-draft|issue-label`, `GET /api/repair/verify-command`.
+- `dispatch.py` — `GET /api/dispatch/queue` (read-only lane history).
 - `jobs.py` (`RunRegistry` in `backend/exec/engine.py`) —
   `GET /api/jobs`, `GET /api/jobs/stream` (SSE),
   `POST /api/jobs/run|run-td|run-plan|clear`,

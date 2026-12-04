@@ -1609,62 +1609,6 @@ export function requestTakeover(): Promise<{ ok: boolean; matched: boolean; outp
   });
 }
 
-export interface RepairSchedule {
-  issue: number;
-  cadence: string;
-  next_run: number;
-  last_run: number | null;
-}
-
-export interface RepairStatusResponse {
-  status: string;
-  timestamp: number | null;
-  log_buffer: string;
-  issue: number | null;
-  exit_code: number | null;
-  repo?: string | null;
-  schedules?: RepairSchedule[];
-}
-
-export function dispatchRepair(
-  issue: string,
-  branch?: string,
-  repo?: string,
-  focus?: string,
-): Promise<{ ok: boolean; issue: number; status: string; repo: string }> {
-  return postJson<{ ok: boolean; issue: number; status: string; repo: string }>(
-    'api/repair/dispatch',
-    withBranch(
-      {
-        issue,
-        ...(repo?.trim() ? { repo: repo.trim() } : {}),
-        ...(focus ? { focus } : {}),
-        intent: 'repair-dispatch',
-        confirmed: true,
-      },
-      branch,
-    ),
-  );
-}
-
-export function fetchRepairStatus(): Promise<RepairStatusResponse> {
-  return getJson<RepairStatusResponse>('api/repair/status');
-}
-
-export function abortRepair(): Promise<{ ok: boolean; killed: boolean }> {
-  return postJson<{ ok: boolean; killed: boolean }>('api/repair/abort', {});
-}
-
-export function setRepairSchedule(
-  issue: string,
-  cadence: string,
-): Promise<{ ok: boolean; schedule: RepairSchedule | null }> {
-  return postJson<{ ok: boolean; schedule: RepairSchedule | null }>('api/repair/schedule', {
-    issue,
-    cadence,
-  });
-}
-
 export interface RepairVerifyPreview {
   ok: boolean;
   issue: number;

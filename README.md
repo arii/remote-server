@@ -16,7 +16,7 @@ Open `/buttons/` for the React console (`frontend/`) backed by FastAPI
 Review, Jobs, Queue and Briefing sections. Reads gather repository state;
 writes use validated backend actions and approval gates.
 
-- **Chat:** `/api/chat/stream` starts `deep-agent/deep_chat.py` and streams
+- **Chat:** `/api/chat/stream` starts `backend/agents/deep_chat.py` and streams
   a turn over SSE. Approval requests resume through `/api/chat/resume`.
   The frontend uses `/buttons/api/*`; Caddy strips `/buttons` before
   forwarding to FastAPI.
@@ -27,9 +27,6 @@ writes use validated backend actions and approval gates.
   contract; do not infer the deployed route from this README.
 - **Provider CLI turns:** the separate `/api/agent/turn` path in
   `backend/exec/agent_turn.py` allows Muse and agy. It does not run Pi.
-- **Repair work:** issue dispatch uses `/api/repair/dispatch`; jobs and
-  their results are exposed through `/api/jobs/*`. See
-  [Buttons](docs/buttons.md) and the implementation for endpoint contracts.
 
 Pi is not the Buttons chat/session backend. The terminal Dockerfile still
 installs Pi and seeds `terminal/pi-config/`, so those files remain relevant
@@ -88,16 +85,10 @@ The terminal image defaults to the published
 `.env.example` for pinning or local builds. Pulling an image alone does not
 replace a running container.
 
-## Durable issue queue
+## Issue coding and queue history
 
-[`scripts/queue_runner.py`](scripts/queue_runner.py) implements the
-sequential, restart-safe TwT queue inside the terminal container, with a
-[manifest](scripts/config/twt-queue-issues.json), per-issue state and ledgers.
-Configure paths/runtimes through `--config` or `QUEUE_CONFIG`. Bounded
-reservations count toward its maximum $0.50 recorded-spend cap; unknown
-unbounded spend halts. Installing this repository does not start the queue.
-See [the queue runbook](docs/twt-queue.md) before enabling or recovering it.
-The runbook also covers the [optional post-run S5 failure audit](docs/twt-queue.md#post-run-s5-failure-audit).
+Use the [cross-repo runbook](docs/xrepo-lane-runbook.md) to run approved issue coding with a CLI agent.
+The console Queue view reads existing history; it cannot enqueue or launch work.
 
 ## CI and local checks
 
@@ -126,11 +117,11 @@ not establish host deployment or live-service health.
 - `frontend/src/App.tsx`: console navigation and sections.
 - `backend/server.py`, `backend/api/routers/`: API assembly and contracts.
 - `backend/exec/`: allowlisted jobs, provider turns and execution helpers.
-- `deep-agent/`: chat and repair implementation. Model routing and run ledger live in `backend/shared/`.
+- `backend/agents/`: console chat, review helpers, and analysis agents. Model routing and run ledger live in `backend/shared/`.
 - `terminal/`: terminal image, zellij configuration, CLI tools and retained
   Pi configuration; `docker-compose.yml`: services, mounts and environment.
 - `chrome-extension/`, `buttons-pair/`: browser pairing and control.
-- `scripts/`: host setup, verification, queue and maintenance scripts.
+- `scripts/`: host setup, verification and maintenance scripts.
 - [Access and threat model](docs/remote-access.md),
   [durability](docs/durability.md), [browser setup](docs/browser-setup.md),
   [repo previews](docs/repo-previews.md),

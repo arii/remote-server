@@ -11,7 +11,7 @@ what, why, status) alongside this file (how, gates, verification).
 - Deep-coder dispatch is retired. For issue implementation, see the
   [cross-repo issue coding runbook](xrepo-lane-runbook.md).
 - Outside the terminal image, use a Python 3.11+ environment built from
-  `deep-agent/requirements.txt` (Python 3.12 is supported). Run agent code
+  `backend/agents/requirements.txt` (Python 3.12 is supported). Run agent code
   and its tests with that environment's interpreter.
 - Layer choice per the primer: no-LLM logic = plain LangChain tools/chains;
   single-purpose agents = `create_agent`; conditional orchestration =
@@ -32,7 +32,7 @@ already hardened for small-model quirks; reuse them verbatim.
 
 ## 2. Implement the slice
 
-- One script per slice in `deep-agent/`, mirroring `ask_investigator.py`:
+- Console agent code lives in `backend/agents/`:
   strict argv validation, repo allowlist + checkout sandboxing (reject path
   escapes), timeouts on every subprocess, `ledger.record(...)` every run.
 - Model routing: use `backend/shared/model_router.py` (`resolve_llm()` +
@@ -49,7 +49,7 @@ already hardened for small-model quirks; reuse them verbatim.
   new code reads validators from `s5tools`, not from slice scripts.
 - No reimplementation: if a slice needs a capability that belongs in
   boomtick-mcp/td (new gh/td command, new MCP tool), file an issue in the
-  BoomTick repo and wait — do not rebuild it inside `deep-agent/`. Check
+  BoomTick repo and wait — do not rebuild it inside the console agent runtime. Check
   `/srv/repos/boomtick/mcp/.mcp/schemas` and `td --help` first; the
   ALLOWED_TD_COMMANDS list in `buttons/server.py` is the contract of what
   already exists.

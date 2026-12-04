@@ -185,18 +185,7 @@ export function repairVerifyBlocksDispatch(preview: {
 }
 
 // Auditable sites for the dispatched UX audit agent (#850).
-// The backend runner owns the crawl/file registry; this map only
-// routes the console's assign dispatch to the site's repo.
 export const UX_AUDIT_SITES = ['arii.github.io', 'boomtick.blog'] as const;
-
-const UX_AUDIT_SITE_REPOS: Record<string, string> = {
-  'arii.github.io': 'arii.github.io',
-  'boomtick.blog': 'boomtick',
-};
-
-export function uxAuditSiteRepo(site: string): string | null {
-  return UX_AUDIT_SITE_REPOS[site] ?? null;
-}
 
 // Filed-issue record from a finished audit run tail
 // ("AUDIT_DONE <repo>#<n> <url>"), or null when the run did not

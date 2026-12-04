@@ -14,29 +14,15 @@ import sys
 
 
 def deep_agent_dir():
-    """Absolute path of the checkout's deep-agent/ directory.
+    """Absolute path of the checkout's historical local run-state directory.
 
     Derived from this file's location (no S5_CHECKOUT override): it
-    names the source dir that holds the agent scripts and the default
-    run-ledger state.
+    keeps the on-disk run-state location stable across source moves.
     """
     return os.path.join(
         os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
         "deep-agent",
     )
-
-
-def bootstrap():
-    """Put deep-agent/ on sys.path so its flat sibling modules import.
-
-    Idempotent. The shared modules live in backend/shared and import
-    through the `backend` package (repo root on the path); the
-    deep-agent scripts still import each other flat. Call it before
-    importing those siblings.
-    """
-    here = deep_agent_dir()
-    if here not in sys.path:
-        sys.path.insert(0, here)
 
 
 def repo_root():
@@ -89,19 +75,8 @@ def b64decode(raw):
         return None
 
 
-DEEP_CODER_RETIRED = "Deep-coder execution is retired. Use the BoomTick issue-coder skill for approved work."
-
-
-def main(argv=None, *, task_id=None, attempt_id=None, issue_comments=()):
-    return usage_error(DEEP_CODER_RETIRED)
-
-
 def json_dumps(payload):
     """Compact JSON for CLI output (stdlib, testable)."""
     import json as _json
 
     return _json.dumps(payload, indent=2)
-
-
-if __name__ == "__main__":
-    sys.exit(main())

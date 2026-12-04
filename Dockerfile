@@ -42,9 +42,9 @@ RUN --mount=type=cache,target=/root/.cache/pip \
  && /opt/venvs/td/bin/td --help > /dev/null
 WORKDIR /deps
 COPY backend/requirements.txt ./backend-requirements.txt
-COPY deep-agent/requirements.txt ./deep-agent-requirements.txt
+COPY backend/agents/requirements.txt ./agent-requirements.txt
 RUN --mount=type=cache,target=/root/.cache/pip \
-    /opt/venvs/td/bin/pip install -r backend-requirements.txt -r deep-agent-requirements.txt
+    /opt/venvs/td/bin/pip install -r backend-requirements.txt -r agent-requirements.txt
 
 # ---- Runtime ----
 FROM python-base
@@ -100,10 +100,8 @@ ENV PATH="/opt/venvs/td/bin:${PATH}"
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 # Module search path (no in-code sys.path hacks anywhere): script-file entry
 # (impact_pass.py --check runs as /app/backend/..., so the script dir — not
-# the repo root — lands on sys.path). /app serves the backend and the shared
-# modules in backend/shared; /app/deep-agent serves the flat sibling imports
-# between the deep-agent scripts. The backend itself boots with /app alone.
-ENV PYTHONPATH=/app:/app/deep-agent
+# the repo root — lands on sys.path).
+ENV PYTHONPATH=/app
 WORKDIR /app
 # Root ux deps only (tsx/playwright/axe for td ux): the SPA's own
 # deps stay in the build stage. Filter value must match the root
@@ -122,7 +120,6 @@ RUN apt-get update \
  && echo "playwright chromium baked"
 COPY --link --from=python-deps /opt/venvs/td /opt/venvs/td
 COPY backend/ ./backend/
-COPY deep-agent/ ./deep-agent/
 COPY scripts/buttons-entrypoint.sh /usr/local/bin/buttons-entrypoint.sh
 RUN chmod +x /usr/local/bin/buttons-entrypoint.sh
 # impact-pass capture contract (#880): ux scripts + config td ux shells to.

@@ -63,12 +63,11 @@ describe('audit disclosures (#1317)', () => {
     const root = createRoot(host);
     await act(async () => root.render(<JobsView repo="r" onAskAgent={noop} />));
     try {
-      for (const label of ['Repair worker', 'Triage fanout', 'UX audit', 'Briefing plan', 'Agent commands', 'Scheduled runs', 'Danger / System Operations']) {
+      for (const label of ['Triage fanout', 'UX audit', 'Briefing plan', 'Agent commands', 'Scheduled runs', 'Danger / System Operations']) {
         const summary = [...host.querySelectorAll('summary')].find((s) => s.textContent === label)!;
         expect(summary).toBeDefined();
         expect((summary.parentElement as HTMLDetailsElement).open).toBe(false);
       }
-      expect(host.querySelector('[data-testid="repair-dispatch"]')).not.toBeNull();
       expect(host.querySelector<HTMLInputElement>('[data-testid="td-pr"]')!.value).toBe('');
       expect(host.querySelector<HTMLInputElement>('[data-testid="td-pr"]')!.placeholder).toBe('PR number');
     } finally {

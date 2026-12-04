@@ -6,7 +6,7 @@
 #
 # What it does, and what it deliberately does NOT do:
 # - If the merge touched anything baked into the buttons image
-#   (backend/, frontend/, deep-agent/, Dockerfile, compose
+#   (backend/, frontend/, Dockerfile, compose
 #   file, caddy config), it rebuilds ONLY the buttons container —
 #   never the terminal (a terminal rebuild would kill live sessions)
 #   and never on top of an automated pull.
@@ -44,7 +44,7 @@ changed="$(git diff --name-only ORIG_HEAD HEAD 2>/dev/null \
   || git diff --name-only 'HEAD@{1}' HEAD 2>/dev/null || true)"
 [ -z "$changed" ] && exit 0
 
-if printf '%s\n' "$changed" | grep -Eq '^(backend/|frontend/|deep-agent/|Dockerfile|docker-compose\.yml|caddy/Caddyfile)'; then
+if printf '%s\n' "$changed" | grep -Eq '^(backend/|frontend/|Dockerfile|docker-compose\.yml|caddy/Caddyfile)'; then
   # BUTTONS_CONTAINER_MARKER overrides the in-container probe for tests.
   if [ -f "${BUTTONS_CONTAINER_MARKER:-/app/server.py}" ]; then
     echo "[post-merge] buttons changed, but refusing to rebuild from inside the buttons container — press Deploy buttons or run: docker compose up -d --build buttons"

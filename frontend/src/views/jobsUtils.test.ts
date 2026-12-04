@@ -4,7 +4,6 @@ import {
   capJobList,
   completionOutcome,
   uxAuditPagesFromInput,
-  uxAuditSiteRepo,
   conflictBlockReason,
   defaultComparePair,
   diffLineTone,
@@ -186,12 +185,6 @@ describe('ux audit helpers (issue #850)', () => {
     });
     expect(auditDoneFromOutput('no filing here')).toBeNull();
     expect(auditDoneFromOutput('AUDIT_DONE nope')).toBeNull();
-  });
-
-  it('maps sites to repos, null when unknown', () => {
-    expect(uxAuditSiteRepo('arii.github.io')).toBe('arii.github.io');
-    expect(uxAuditSiteRepo('boomtick.blog')).toBe('boomtick');
-    expect(uxAuditSiteRepo('evil.example')).toBeNull();
   });
 
   it('clamps the page cap, defaulting on garbage', () => {

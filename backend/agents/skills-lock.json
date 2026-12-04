@@ -1,0 +1,41 @@
+{
+  "skills": {
+    "co_browsing_state_takeover": {
+      "computedHash": "59c4102e70314d565d1a96fa65adfa209feced2d344db5618a5793ace19c8b2c",
+      "skillPath": "skills/co_browsing_state_takeover.md",
+      "source": "first-party",
+      "sourceType": "repo"
+    },
+    "cobrowse_handoff_specialist": {
+      "computedHash": "657d9d3b87c5152dfd047690753840026b45807e3cf18136ae58fbd2b94b380e",
+      "skillPath": "skills/cobrowse_handoff_specialist.md",
+      "source": "first-party",
+      "sourceType": "repo"
+    },
+    "repo_review": {
+      "computedHash": "4df7c50de96523b177b4d08e8ba17f1a22db419bb810ee71180a88a61a269126",
+      "skillPath": "skills/repo_review.md",
+      "source": "first-party",
+      "sourceType": "repo"
+    },
+    "shared_browser_access": {
+      "computedHash": "ea073ded88920e90f07b56a96a04c36c4ced66ca2315b1e47f2aa0cfe8e33247",
+      "skillPath": "skills/shared_browser_access.md",
+      "source": "first-party",
+      "sourceType": "repo"
+    },
+    "tmux_send_keys": {
+      "computedHash": "a2a2afc424ca7d6d5cecda63cf1faeb6e8f63c721d005ec7c3fff04fb4c7cf06",
+      "skillPath": "skills/tmux_send_keys.md",
+      "source": "first-party",
+      "sourceType": "repo"
+    },
+    "write_spec_issue": {
+      "computedHash": "fc9379ec4f575b903ed980ac3390af95d1cada57e5d68d8a3ad58a4d56324e12",
+      "skillPath": "skills/write_spec_issue.md",
+      "source": "first-party",
+      "sourceType": "repo"
+    }
+  },
+  "version": 1
+}

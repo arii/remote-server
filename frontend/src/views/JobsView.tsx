@@ -8,7 +8,6 @@ import TriageHint from '../components/TriageHint';
 import {
   cancelJobRun,
   clearJobs,
-  dispatchRepair,
   fetchJobRun,
   fetchJobs,
   fetchPlan,
@@ -25,7 +24,6 @@ import type { RunCompareResult, UxAuditGroup } from '../apiClient';
 import type { JobRecord } from '../apiTypes';
 import { useTriageKeys } from '../triageKeys';
 import { loadJobs, useMock } from './mockViews';
-import { parseIssueNumber } from './queueUtils';
 import {
   UX_AUDIT_SITES,
   attachIdFromConflict,
@@ -46,13 +44,11 @@ import {
   shouldResetPaneOnClear,
   tdCommandLabel,
   uxAuditPagesFromInput,
-  uxAuditSiteRepo,
 } from './jobsUtils';
 import type { DiffLineTone } from './jobsUtils';
 import DangerZone, { dangerEntryFor } from './DangerZone';
 import JobSchedulesSection from './JobSchedulesSection';
 import type { ScheduleDraft } from './JobSchedulesSection';
-import RepairSection from './RepairSection';
 import TdCommands from './TdCommands';
 import type { TdCommand } from './TdCommands';
 import { usePrRefState } from './useJobsData';
@@ -610,17 +606,10 @@ export function PlanCardPanel({
   );
 }
 
-// Finding groups from the latest audit report (#850): one agent
-// session per group via the normal repair dispatch (issue + site
-// repo + group task spec as focus). Fixes then flow through the
-// existing Review/merge pane.
+// Finding groups from the latest audit report (#850).
 export function UxAuditGroups({ site }: { site: string }) {
   const [groups, setGroups] = useState<UxAuditGroup[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [issue, setIssue] = useState('');
-  const [assigning, setAssigning] = useState<number | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-
   const load = useCallback(async () => {
     if (useMock()) {
       setGroups([]);
@@ -639,29 +628,6 @@ export function UxAuditGroups({ site }: { site: string }) {
   useEffect(() => {
     void load();
   }, [load]);
-
-  async function onAssign(group: UxAuditGroup) {
-    const target = issue.trim().replace(/^#+/, '');
-    if (!/^\d+$/.test(target)) {
-      setMessage('Enter the findings issue number first.');
-      return;
-    }
-    const repo = uxAuditSiteRepo(site);
-    if (!repo) {
-      setMessage(`Unknown site repo for ${site}.`);
-      return;
-    }
-    setAssigning(group.index);
-    setMessage(null);
-    try {
-      const r = await dispatchRepair(target, undefined, repo, group.body);
-      setMessage(`Assigned group ${group.index} (${group.category}): ${r.repo}#${r.issue} ${r.status}.`);
-    } catch (err) {
-      setMessage(`Assign failed: ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setAssigning(null);
-    }
-  }
 
   return (
     <div>
@@ -682,58 +648,19 @@ export function UxAuditGroups({ site }: { site: string }) {
           Loading findings…
         </p>
       )}
-      {message && (
-        <p className="row-meta" data-testid="ux-audit-assign-message">
-          {message}
-        </p>
-      )}
       {groups !== null && groups.length > 0 && (
-        <>
-          <label className="row-meta" htmlFor="ux-audit-issue">
-            Findings issue{' '}
-            <input
-              id="ux-audit-issue"
-              data-testid="ux-audit-issue"
-              value={issue}
-              onChange={(e) => setIssue(e.target.value)}
-              placeholder="# from the AUDIT_DONE line…"
-              inputMode="numeric"
-              size={8}
-            />
-          </label>
-          {parseIssueNumber(issue) === null && (
-            <p className="row-meta" data-testid="ux-audit-assign-hint">
-              Enter the findings issue number to enable Assign group.
-            </p>
-          )}
-          <ul>
-            {groups.map((g) => (
-              <li key={g.index} className="detail" data-testid={`ux-audit-group-${g.index}`}>
-                <span className="row-title">
-                  Group {g.index}: {g.category}
-                </span>
-                <p className="row-meta">
-                  {g.count} finding{g.count === 1 ? '' : 's'} · worst: {g.worst}
-                </p>
-                <div className="actions">
-                  <button
-                    type="button"
-                    data-testid={`ux-audit-assign-${g.index}`}
-                    disabled={assigning === g.index || parseIssueNumber(issue) === null}
-                    title={
-                      parseIssueNumber(issue) === null
-                        ? 'Enter the findings issue number first'
-                        : undefined
-                    }
-                    onClick={() => void onAssign(g)}
-                  >
-                    {assigning === g.index ? 'Assigning…' : 'Assign group'}
-                  </button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </>
+        <ul>
+          {groups.map((g) => (
+            <li key={g.index} className="detail" data-testid={`ux-audit-group-${g.index}`}>
+              <span className="row-title">
+                Group {g.index}: {g.category}
+              </span>
+              <p className="row-meta">
+                {g.count} finding{g.count === 1 ? '' : 's'} · worst: {g.worst}
+              </p>
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );
@@ -908,7 +835,7 @@ export default function JobsView({
 }: {
   repo: string;
   // Checkout branch of the viewed repo: seeds the launch branch
-  // field and the repair dispatch (#708, #435).
+  // field (#708, #435).
   defaultBranch?: string;
   historyErrors?: number | null;
   // Drawer-open flag: while true (agent drawer / PTY terminal open),
@@ -1273,11 +1200,6 @@ export default function JobsView({
 
       <section className="jobs-workflows" data-testid="jobs-workflows" aria-label="Agent Workflows & Diagnostics">
         <h3>Agent Workflows &amp; Diagnostics</h3>
-
-        <details>
-          <summary>Repair worker</summary>
-          <RepairSection repo={repo} defaultBranch={defaultBranch} />
-        </details>
 
         <details>
           <summary>Triage fanout</summary>

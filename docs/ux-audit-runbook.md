@@ -18,7 +18,7 @@ modify the audited sites.
 | arii.github.io   | https://arii.github.io/ | arii/portfolio     |
 | boomtick.blog    | https://boomtick.blog/  | arii/tech-dancer   |
 
-The registry lives in `deep-agent/ux_audit.py` (`SITES`); the jobs
+The registry lives in `backend/agents/ux_audit.py` (`SITES`); the jobs
 router and the console read it through that module. Findings file
 to the site *sources*: `arii.github.io` is build output deployed
 from `arii/portfolio`, and `boomtick.blog` is served from
@@ -29,12 +29,7 @@ from `arii/portfolio`, and `boomtick.blog` is served from
 1. Jobs view → UX audit → pick a site, set the page cap, Run UX
    audit. Live output streams; the tail ends in
    `AUDIT_DONE <repo>#<num> <url>`.
-2. Paste the issue number into Findings issue, then Assign group
-   per group — one repair-worker session each, scoped to the
-   site's repo with the group task spec as focus.
-3. Fixes land as PRs; review + merge in the Review pane as usual
-   (merge-block reasons enforced there; gaps ride #848, not here).
-4. Re-run the audit to watch the scores improve.
+2. Inspect the latest groups in Jobs. Use the [cross-repo runbook](xrepo-lane-runbook.md) for approved fixes, then re-run the audit.
 
 ## The flow (CLI)
 
@@ -43,21 +38,21 @@ needs `gh` authed for the site repos):
 
 ```sh
 # Registry + dry crawl (no filing).
-PYTHONPATH=. python3 deep-agent/ux_audit.py sites
-PYTHONPATH=. python3 deep-agent/ux_audit.py audit arii.github.io --max-pages 10 \
+PYTHONPATH=. python3 backend/agents/ux_audit.py sites
+PYTHONPATH=. python3 backend/agents/ux_audit.py audit arii.github.io --max-pages 10 \
   --state-dir /tmp/ux-audit --out /tmp/ux-audit/report.json
 
 # Full one-tap equivalent: audit + file ONE issue.
-PYTHONPATH=. python3 deep-agent/ux_audit.py audit boomtick.blog --file \
+PYTHONPATH=. python3 backend/agents/ux_audit.py audit boomtick.blog --file \
   --state-dir /tmp/ux-audit
 
-# Assign payloads from the latest report.
-PYTHONPATH=. python3 deep-agent/ux_audit.py groups boomtick.blog \
+# Finding groups from the latest report.
+PYTHONPATH=. python3 backend/agents/ux_audit.py groups boomtick.blog \
   --state-dir /tmp/ux-audit
 
 # Model-refined rerun (venv + Ollama/Nebius; deterministic
 # findings stay, the model only adds + re-scores n/a heuristics).
-PYTHONPATH=. deep-agent/.venv/bin/python deep-agent/ux_audit.py audit arii.github.io \
+PYTHONPATH=. backend/agents/.venv/bin/python backend/agents/ux_audit.py audit arii.github.io \
   --model --file
 ```
 
@@ -88,28 +83,10 @@ sitemap as HTML would file false positives), dead-link probes
 capped at the page cap. First runs go from the terminal container
 (working DNS).
 
-## Assign prerequisites
-
-- The findings issue carries Target Files (URL-derived guesses —
-  confirm in the checkout) + Verification Command sections, so it
-  parses under `backend.parse_task_spec` and passes the repair
-  verify gate.
-- Verification is `python3 -m unittest` (tree-smoke placeholder:
-  static site repos ship no pytest/vitest suite; unittest with
-  zero tests exits 0). Tradeoff, documented here: the gate stays
-  meaningful (allowlisted verb, runs in the worktree) without
-  inventing a suite the repo lacks.
-- The repair worker needs a checkout/worktree path for the site
-  repo (`arii.github.io`, `boomtick` under the repos root, or a
-  fresh clone); without one the assign session fails fast with
-  the worker's own error, never silently.
-- One tap = one group = one worker session (`--body` focus
-  override); the worker fixes that group only.
-
 ## Verification
 
 - `python3 -m unittest discover -s tests -p 'test_ux_audit.py'`
   (crawl/checks/scores/groups/issue-render hermetic suite).
 - `python3 -m unittest discover -s backend/tests` (engine steps,
-  dispatch + groups endpoints, focused dispatch).
+  job launch + groups endpoints).
 - `pnpm --filter frontend test` + `tsc` (audit section, helpers).

@@ -33,11 +33,9 @@ MUSE_FREE_MODULES = [
     "backend/briefing_summary.py",
     "backend/api/routers/briefing.py",
     "backend/shared/model_router.py",
-    "deep-agent/ask_investigator.py",
-    "deep-agent/deep_chat.py",
-    "deep-agent/eval_lib.py",
-    "deep-agent/eval_ask.py",
-    "deep-agent/eval_chat.py",
+    "backend/agents/deep_chat.py",
+    "backend/agents/eval_lib.py",
+    "backend/agents/eval_chat.py",
 ]
 
 
@@ -90,12 +88,10 @@ class TestCutoffDrill(unittest.TestCase):
         self.assertNotIn("stale prose", prompt)
 
     def test_eval_gates_load_masked(self):
-        import eval_ask
-        import eval_chat  # noqa: F401
-        import eval_lib
+        from backend.agents import eval_chat, eval_lib
 
-        self.assertTrue(eval_ask.PROMPTS)
-        self.assertTrue(eval_lib.resolve_exe("deep-agent"))
+        self.assertTrue(eval_chat.PROMPTS)
+        self.assertTrue(eval_lib.resolve_exe("backend/agents"))
 
     def test_surfaces_source_has_no_muse(self):
         problems = []
@@ -148,14 +144,14 @@ class TestCutoffDrill(unittest.TestCase):
         self.assertIn("cutoff-drill.sh --proof", text)
         self.assertIn("env -u NEBIUS_API_KEY", text)
         self.assertIn("ollama/ollama:", text)
-        self.assertIn("deep-agent/**", text)
+        self.assertIn("backend/agents/**", text)
 
     def test_skill_content_has_no_muse(self):
         self.assertFalse(
-            Path("deep-agent/agent_skills").exists(),
-            "agent_skills/ unified into deep-agent/skills/ (#1103)",
+            Path("backend/agents/agent_skills").exists(),
+            "agent_skills/ unified into backend/agents/skills/ (#1103)",
         )
-        skills = Path("deep-agent/skills")
+        skills = Path("backend/agents/skills")
         problems = []
         for path in sorted(skills.rglob("*")):
             if not path.is_file():
