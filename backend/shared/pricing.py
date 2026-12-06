@@ -173,6 +173,16 @@ def _is_sorry_zero(model, usage):
         return False
 
 
+def model_label(model, provider=None):
+    """Normalize `{provider}:{model}` once without double-prefixing."""
+    if not isinstance(model, str) or not model or provider not in PROVIDERS:
+        return model
+    prefix, separator, name = model.partition(":")
+    if separator and prefix in PROVIDERS:
+        model = name
+    return f"{provider}:{model}"
+
+
 def quote(model, usage, provider=None):
     """(cost_usd | None, metered) for one turn. Never raises."""
     try:
@@ -180,11 +190,7 @@ def quote(model, usage, provider=None):
             return 0.0, False
         if not isinstance(model, str) or not model:
             return None, True
-        if provider in PROVIDERS:
-            prefix, separator, name = model.partition(":")
-            if separator and prefix in PROVIDERS:
-                model = name
-            model = f"{provider}:{model}"
+        model = model_label(model, provider)
         if model.startswith(FREE_PREFIX):
             return 0.0, False
         rate = _model_rate(model)

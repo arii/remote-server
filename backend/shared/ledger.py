@@ -396,7 +396,7 @@ def record(
         if provider not in pricing.PROVIDERS:
             provider = None
         cost_usd, metered = pricing.quote(model, usage, provider=provider)
-        label = f"{provider}:{model}" if provider else model
+        label = pricing.model_label(model, provider)
         if (
             extra.get("usage_missing")
             and metered

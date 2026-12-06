@@ -10,9 +10,13 @@ usage may have been lost in a crash.
 """
 
 import importlib.util
+import json
 import os
+import tempfile
 import unittest
+from unittest import mock
 
+from backend.shared import ledger
 from backend.shared.cli import repo_root
 
 _SCRIPT = os.path.join(repo_root(), "backend", "shared", "runs.py")
@@ -80,9 +84,6 @@ class RealModelsStayFailClosed(unittest.TestCase):
 
 class MeteredTotals(unittest.TestCase):
     def test_zero_token_sentinels_do_not_count_unknown(self):
-        import json
-        import tempfile
-
         lines = [
             row("default", "twt"),
             {
@@ -102,6 +103,90 @@ class MeteredTotals(unittest.TestCase):
             )
         finally:
             os.unlink(path)
+
+
+class PrefixedOpenRouterUsageMissing(unittest.TestCase):
+    """#1960: prefixed free OpenRouter labels keep $0 when usage_missing is True."""
+
+    def _record(self, model, provider=None, extra_env=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger_path = os.path.join(tmp, "ledger.jsonl")
+            env = {
+                "EVAL_LEDGER": ledger_path,
+                "DEEP_AGENT_STATE_DIR": tmp,
+            }
+            if extra_env:
+                env.update(extra_env)
+            with mock.patch.dict(os.environ, env, clear=False):
+                os.environ.pop("DEEP_AGENT_QUEUE_OWNER", None)
+                if not extra_env or "METERED_RATE_IN_PER_1M" not in extra_env:
+                    os.environ.pop("METERED_RATE_IN_PER_1M", None)
+                    os.environ.pop("METERED_RATE_OUT_PER_1M", None)
+                entry = ledger.record(
+                    "deep_chat.py",
+                    model,
+                    "prod-thread-1960",
+                    [],
+                    100.0,
+                    extra={"usage_missing": True},
+                    usage={},
+                    provider=provider,
+                )
+                spend = runs.total_metered_spend(ledger_path)
+            return entry, spend
+
+    def test_prefixed_openrouter_free_router_keeps_zero_cost(self):
+        for provider in (None, "openrouter"):
+            with self.subTest(provider=provider):
+                entry, spend = self._record(
+                    "openrouter:openrouter/free", provider=provider
+                )
+                self.assertEqual(entry["provider"], "openrouter")
+                self.assertEqual(entry["cost_usd"], 0.0)
+                self.assertTrue(entry["metered"])
+                self.assertEqual(spend, {"spent": 0.0, "unknown": 0})
+
+    def test_unprefixed_openrouter_free_router_with_provider_keeps_zero_cost(self):
+        entry, spend = self._record("openrouter/free", provider="openrouter")
+        self.assertEqual(entry["provider"], "openrouter")
+        self.assertEqual(entry["cost_usd"], 0.0)
+        self.assertTrue(entry["metered"])
+        self.assertEqual(spend, {"spent": 0.0, "unknown": 0})
+
+    def test_prefixed_openrouter_free_variant_keeps_zero_cost(self):
+        entry, spend = self._record(
+            "openrouter:meta-llama/llama-3.3-70b-instruct:free",
+            provider="openrouter",
+        )
+        self.assertEqual(entry["provider"], "openrouter")
+        self.assertEqual(entry["cost_usd"], 0.0)
+        self.assertTrue(entry["metered"])
+        self.assertEqual(spend, {"spent": 0.0, "unknown": 0})
+
+    def test_paid_nebius_usage_missing_still_fails_closed(self):
+        for model, provider in (
+            ("nebius:zai-org/GLM-5.3-Flash", None),
+            ("zai-org/GLM-5.3-Flash", "nebius"),
+        ):
+            with self.subTest(model=model, provider=provider):
+                entry, spend = self._record(model, provider=provider)
+                self.assertIsNone(entry["cost_usd"])
+                self.assertTrue(entry["metered"])
+                self.assertEqual(spend["unknown"], 1)
+
+    def test_paid_openrouter_usage_missing_still_fails_closed(self):
+        for extra_env in (
+            None,
+            {"METERED_RATE_IN_PER_1M": "3.0", "METERED_RATE_OUT_PER_1M": "15.0"},
+        ):
+            with self.subTest(extra_env=extra_env):
+                entry, spend = self._record(
+                    "openrouter:anthropic/claude-3.5-sonnet",
+                    extra_env=extra_env,
+                )
+                self.assertIsNone(entry["cost_usd"])
+                self.assertTrue(entry["metered"])
+                self.assertEqual(spend["unknown"], 1)
 
 
 if __name__ == "__main__":
