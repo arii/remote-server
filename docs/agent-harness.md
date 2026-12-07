@@ -2,6 +2,8 @@
 
 **Status:** The console agent handles chat and review. Approved issue coding uses the [cross-repo CLI runbook](xrepo-lane-runbook.md).
 
+**Execution boundary:** On S5, all CLI coding agents and repository tooling run strictly inside `remote-terminal-1` (`/srv/remote-server`, `/srv/repos/<name>`), never on the S5 host (see [AGENTS.md](../AGENTS.md)).
+
 **Hardware:** TRIGKEY S5 — Ryzen 7 PRO 5850U (8C/16T Zen 3, no
 AVX-512), 32 GB DDR4, no dGPU. CPU-only Ollama inference.
 Estimated (measure after the terminal rebuild, #246): 8B Q4 ≈

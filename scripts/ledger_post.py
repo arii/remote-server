@@ -3,7 +3,8 @@
 
 Posts via a Drive-authenticated Sheet append (GOOGLE_TOKEN_FILE, defaulting
 to the reader's token path). Without a token, only issue intakes can use the
-public Google Form.
+public Google Form. On S5, run inside `remote-terminal-1` (where
+/srv/remote-server/gdocs-access/token.json is mounted), never on the S5 host.
 """
 
 import datetime
@@ -59,6 +60,20 @@ def post_claim_row(issue_url: str, run_id: str) -> int:
     return post_entry(
         "S5-Queue", f"claimed by queue run {run_id}", status="Act", link=issue_url
     )
+
+
+def require_container_on_s5() -> None:
+    """Fail loudly if invoked directly on the S5 host outside Docker."""
+    if (
+        not os.path.exists("/.dockerenv")
+        and os.path.exists("/home/ari/remote-server/docker-compose.yml")
+        and os.environ.get("S5_ALLOW_HOST_EXEC") != "1"
+    ):
+        raise SystemExit(
+            "Refusing to run on the S5 host outside Docker. "
+            "Run inside remote-terminal-1 instead: "
+            "docker exec remote-terminal-1 bash -c 'cd /srv/remote-server && ...'"
+        )
 
 
 def token_file() -> str:
@@ -160,6 +175,7 @@ def post_entry(agent: str, note: str, status: str = "Act", link: str = "") -> in
 
 
 def main() -> None:
+    require_container_on_s5()
     if len(sys.argv) < 3:
         print("Usage: ledger_post.py <agent> <note> [status] [link]")
         sys.exit(1)

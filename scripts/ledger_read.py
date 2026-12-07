@@ -4,7 +4,7 @@
 Reads the private Agent Ledger Google Sheet directly using the authorized-user
 OAuth token at /srv/remote-server/gdocs-access/token.json (override with
 GOOGLE_TOKEN_FILE). Standard library only, so any python3 can run it.
-Zero browser required, runs in ~1.5s.
+Zero browser required, runs in ~1.5s. On S5, run inside `remote-terminal-1`, never on the S5 host.
 
 Usage:
   python3 scripts/ledger_read.py                # Shows all 'Act' and 'Needs Okay' tasks
@@ -23,9 +23,9 @@ import urllib.parse
 import urllib.request
 
 if __package__:
-    from .ledger_post import BOOKKEEPING_TAB
+    from .ledger_post import BOOKKEEPING_TAB, require_container_on_s5
 else:
-    from ledger_post import BOOKKEEPING_TAB
+    from ledger_post import BOOKKEEPING_TAB, require_container_on_s5
 
 DEFAULT_SHEET_ID = "1UGejaFVAPUhNaJS34pBFgfp5m2Lz_n4DkD64EMFzm0U"
 DEFAULT_TOKEN_PATH = "/srv/remote-server/gdocs-access/token.json"
@@ -104,6 +104,7 @@ def fold_latest_per_key(rows):
 
 
 def main():
+    require_container_on_s5()
     parser = argparse.ArgumentParser(description="Read Agent Ledger headlessly.")
     parser.add_argument(
         "--sheet-id", default=os.environ.get("AGENT_LEDGER_SHEET_ID", DEFAULT_SHEET_ID)

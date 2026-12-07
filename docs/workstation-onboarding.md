@@ -2,6 +2,9 @@
 
 This guide details how to configure a new machine from scratch to run the engineering portfolio, Antigravity multi-agent toolset, Boomtick MCP, and Browser MCP (v2.3.0).
 
+> [!IMPORTANT]
+> **S5 home server exception:** This guide is for onboarding a separate developer workstation, **not** the S5 host. On S5, never install Node, pnpm, Python venvs, MCP servers, or coding CLIs (`pi`, `muse`, `kiro-cli`, `copilot`) on the host (`/home/ari`). All S5 coding agents and repository commands run exclusively inside the `remote-terminal-1` Docker container defined in `docker-compose.yml` and `terminal/Dockerfile` (host exceptions: `momentum-ws`, `claude`, and temporarily `sf-promises` until Archil FUSE works inside `remote-terminal-1`).
+
 ---
 
 ## 1. System Prerequisites & Base Tooling
