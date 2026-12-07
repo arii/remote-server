@@ -33,7 +33,7 @@ ARG PI_VERSION=1.4.0
 ARG COPILOT_VERSION=1.0.109
 # Kiro CLI stable at time of wiring (manifest https://prod.download.cli.kiro.dev/stable/latest/manifest.json).
 ARG KIRO_CLI_VERSION=3.5.0
-ARG BOOMTICK_CLI_REF=ed663d6e2ccc678200ddfa5fe5911c8dfce182e8
+ARG BOOMTICK_CLI_REF=b749f3119a4949d2c42cfc7f6e41d7733bac2d77
 
 ENV DEBIAN_FRONTEND=noninteractive \
     SHELL=/bin/bash \
@@ -210,6 +210,14 @@ COPY terminal/pi-config/mcp.json /root/.pi/agent/mcp.json
 COPY terminal/pi-config/APPEND_SYSTEM.md /root/.pi/agent/APPEND_SYSTEM.md
 COPY terminal/pi-config/AGENTS.md /root/.pi/agent/AGENTS.md
 COPY terminal/pi-config/skills /root/.pi/agent/skills
+
+# Cross-repo BoomTick skills auto-discovery for CLI coding agents (agy, kiro-cli)
+# regardless of cwd (/srv/remote-server vs /srv/repos/*). Targets resolve through
+# the /srv/repos bind mount at runtime (see docker-compose.yml).
+RUN mkdir -p /root/.agents/skills \
+ && for skill in issue-coder agent-ledger-intake actions-health-check add-boomtick-review; do \
+      ln -sfn "/srv/repos/boomtick/.agents/skills/${skill}" "/root/.agents/skills/${skill}"; \
+    done
 
 WORKDIR /srv/remote-server
 EXPOSE 7681
