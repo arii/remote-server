@@ -5,8 +5,8 @@
       "source": "arii/skills",
       "sourceType": "github",
       "skillPath": "skills/ari-workspace-quickstart/SKILL.md",
-      "computedHash": "92447f8c4f0ac4d1e023ca818811aea10aebf7e4ecfb61346e15d74df866ffc3",
-      "ref": "1e1c05ac5dae1ff386814f8de65af8bb3e0a741a"
+      "computedHash": "94f6a7fce146646bfdacbff83d60d6c5c1aded7a62794e3c41b688ed6a9c9cce",
+      "ref": "699a242aa3253351f7372bb875a63b7c69ec85a4"
     },
     "chrome-extensions": {
       "source": "GoogleChrome/modern-web-guidance",
@@ -19,8 +19,8 @@
       "source": "arii/skills",
       "sourceType": "github",
       "skillPath": "skills/hostile-anti-slop-audit/SKILL.md",
-      "computedHash": "3b6122a95d4245f75d01936e3883991c836d544496bd9fdc5a5c332bc345325e",
-      "ref": "1e1c05ac5dae1ff386814f8de65af8bb3e0a741a"
+      "computedHash": "9a17d9535f4382301bb640595d6e9c28d5a2e4f8d33855c88f6055859a09df04",
+      "ref": "699a242aa3253351f7372bb875a63b7c69ec85a4"
     },
     "impeccable": {
       "source": "pbakaus/impeccable",
@@ -34,7 +34,7 @@
       "sourceType": "github",
       "skillPath": "skills/independent-tests/SKILL.md",
       "computedHash": "e2cd2e2660256dd4592bc2217b6ce6f9fc9ae77cc2f93ba8fd725d6299bb8a0e",
-      "ref": "1e1c05ac5dae1ff386814f8de65af8bb3e0a741a"
+      "ref": "699a242aa3253351f7372bb875a63b7c69ec85a4"
     },
     "karpathy-guidelines": {
       "source": "nvidia/nemo-fabric",
@@ -47,22 +47,22 @@
       "source": "arii/skills",
       "sourceType": "github",
       "skillPath": "skills/lane-orchestrator/SKILL.md",
-      "computedHash": "2c5d3609178108859aa2536200434d1a01b08b09bff18dd8067d1147fb2b936f",
-      "ref": "a064172495895d5cfe8f85e91c5f7f9c5404c287"
+      "computedHash": "5a763a5c4828427f3b47b3edf4dba2a07217f30d46eb9e89f025041c7c86d170",
+      "ref": "699a242aa3253351f7372bb875a63b7c69ec85a4"
     },
     "remote-server-computer-browser": {
       "source": "arii/skills",
       "sourceType": "github",
       "skillPath": "skills/remote-server-computer-browser/SKILL.md",
-      "computedHash": "b77614c452930d694d0ea24746ed220563b7537a9a6d5d26d03d386021d97836",
-      "ref": "1e1c05ac5dae1ff386814f8de65af8bb3e0a741a"
+      "computedHash": "645ace7fee0165bd0ad630d4304a7a44c090618d23ffe9f656de14073e1f39dc",
+      "ref": "699a242aa3253351f7372bb875a63b7c69ec85a4"
     },
     "td-tools": {
       "source": "arii/skills",
       "sourceType": "github",
       "skillPath": "skills/td-tools/SKILL.md",
       "computedHash": "24de19d8166002319044c7bf65a54e4dc733137bbd0d36939369bb2e9c655350",
-      "ref": "1e1c05ac5dae1ff386814f8de65af8bb3e0a741a"
+      "ref": "699a242aa3253351f7372bb875a63b7c69ec85a4"
     }
   }
 }

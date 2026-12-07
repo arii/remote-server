@@ -157,6 +157,11 @@ services:
       # AGENT_CONTROL_STATE_FILE here; pipeline.py reads it. RW —
       # resumption clears requires_dom_refresh in place.
       - buttons-data:/var/lib/buttons
+      # Shared Archil FUSE mount from host + mount daemon control socket for
+      # sf-promises SQLite delegations (`archil checkout` / `archil checkin`).
+      # rslave ensures container visibility survives host unmount/remount.
+      - /mnt/archil:/mnt/archil:rslave
+      - /run/archil:/run/archil
     environment:
       TERM: xterm-256color
       PATH: /root/.local/bin:/opt/venvs/td/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -197,6 +202,7 @@ services:
       # Same pause-state file as buttons (#1104); /tmp is per-container
       # and would split-brain the pause across the takeover boundary.
       AGENT_CONTROL_STATE_FILE: /var/lib/buttons/agent_control_state.json
+      SF_PROMISES_WORKSPACE: /mnt/archil/workspace
     expose:
       - "7681" # compose network only; the only ingress is via oauth2-proxy
     depends_on:
@@ -520,6 +526,7 @@ services:
     volumes:
       - ${HOST_HOME:-/home/ari}/repos:/srv/repos
       - .:/srv/remote-server
+      - /mnt/archil:/mnt/archil:rslave
       # Persistent settings and extensions across container recreates:
       - code-server-data:/home/coder/.local/share/code-server
       - code-server-config:/home/coder/.config/code-server
