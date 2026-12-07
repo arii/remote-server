@@ -2,6 +2,10 @@
 
 Use the [canonical BoomTick issue-coder skill](https://github.com/arii/boomtick/blob/main/.agents/skills/issue-coder/SKILL.md) for an explicitly approved issue, spec revision, target repository/base and runner. The old Console lane dispatch and TwT issue queue are retired; a `ready` label does not authorize a run.
 
+## Execution environment (S5)
+
+On the S5 home server, run **all** worktree creation, file edits, `td`, MCP, and `Verify` commands strictly inside the `remote-terminal-1` Docker container (`/srv/remote-server` and `/srv/repos/<name>`), never on the S5 host. Missing tools on the host are never a blocker and nothing gets installed on the host.
+
 ## Write a verifiable issue spec
 
 1. State the observed problem, with exact repository file/line references, and the desired behavior. Use the target repository's current spec template.

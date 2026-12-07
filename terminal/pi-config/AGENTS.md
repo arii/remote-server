@@ -3,6 +3,7 @@
 You are running inside the S5 terminal container. Repositories are located at:
 - `/srv/remote-server`: The infrastructure, terminal, buttons, and deployment repo (`arii/remote-server`).
 - `/srv/repos/<name>`: Checked out project repositories (e.g. `/srv/repos/tech-dancer` → `arii/tech-dancer`).
+- All coding, worktrees, tests, and tooling run strictly inside `remote-terminal-1`, never on the S5 host, and nothing gets installed on the host.
 
 ## Repository Resolution Rules
 1. Automatically determine repository context from `process.cwd()` / current working directory.

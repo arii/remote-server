@@ -15,7 +15,7 @@ Default is a dry run: lists what would happen without writing anything.
 --live performs Sheet updates, issue filing and outcome rows.
 --include-existing also processes rows already present (one-time backlog);
 otherwise the first run only arms the watermark at the current last row.
-Standard library only.
+On S5, run inside `remote-terminal-1`, never on the S5 host. Standard library only.
 """
 
 import argparse
@@ -496,6 +496,7 @@ def process_rows(rows, headers, state, today, max_per_day, live, post, update):
 
 
 def main(argv=None):
+    _poster().require_container_on_s5()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--sheet-id",

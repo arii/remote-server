@@ -154,5 +154,34 @@ class Helpers(unittest.TestCase):
             self.assertEqual(ledger_post.sheet_id(), ledger_post.DEFAULT_SHEET_ID)
 
 
+class S5ContainerGuard(unittest.TestCase):
+    def _patch_exists(self, existing):
+        return mock.patch.object(
+            ledger_post.os.path, "exists", side_effect=lambda p: p in existing
+        )
+
+    def test_refuses_on_s5_host_outside_docker(self):
+        with self._patch_exists({"/home/ari/remote-server/docker-compose.yml"}):
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("S5_ALLOW_HOST_EXEC", None)
+                with self.assertRaisesRegex(SystemExit, "remote-terminal-1"):
+                    ledger_post.require_container_on_s5()
+
+    def test_allows_inside_docker(self):
+        with self._patch_exists(
+            {"/.dockerenv", "/home/ari/remote-server/docker-compose.yml"}
+        ):
+            ledger_post.require_container_on_s5()
+
+    def test_allows_non_s5_host(self):
+        with self._patch_exists(set()):
+            ledger_post.require_container_on_s5()
+
+    def test_allows_explicit_override(self):
+        with self._patch_exists({"/home/ari/remote-server/docker-compose.yml"}):
+            with mock.patch.dict(os.environ, {"S5_ALLOW_HOST_EXEC": "1"}):
+                ledger_post.require_container_on_s5()
+
+
 if __name__ == "__main__":
     unittest.main()

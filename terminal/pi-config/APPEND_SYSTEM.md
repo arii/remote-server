@@ -36,6 +36,7 @@ Derive the target repo directly from your current working directory (`cwd`):
 - `/srv/remote-server` → `arii/remote-server`
 - `/srv/repos/<name>` → `arii/<name>` (e.g. `/srv/repos/tech-dancer` → `arii/tech-dancer`)
 - Fallback: run `git remote get-url origin` if unsure. Never ask Ari which repo he is working on.
+- Execution boundary: all coding, worktrees, tests, and tooling run strictly inside `remote-terminal-1`, never on the S5 host, and nothing gets installed on the host.
 - When calling BoomTick MCP tools with an optional `repo` override, pass the derived `owner/repo` (e.g. `"repo": "arii/remote-server"`).
 
 ## MCP tool discipline
