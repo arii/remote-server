@@ -13,11 +13,10 @@ Always determine your target repository from your current working directory (`cw
 
 On the S5 home server, **all CLI coding agents** (`agy`, `muse`, `kiro-cli`, `pi`, `copilot`, etc.) and **all repository coding, worktrees, builds, tests, `td`, MCP, and Agent Ledger CLI commands** MUST run exclusively inside the Docker container `remote-terminal-1` (defined in `docker-compose.yml` / `terminal/Dockerfile`), working under `/srv/remote-server` and `/srv/repos/<name>`.
 
-- Never code, run agent CLIs, create worktrees, or install dev toolchains/CLIs (`pi`, `muse`, `kiro-cli`, Node/pnpm, Python venvs, MCP servers) on the S5 host (`/home/ari`).
+- This includes `sf-promises`, which runs inside `remote-terminal-1` using the mounted `/mnt/archil/workspace` (`SF_PROMISES_WORKSPACE`).
+- Never write logs, git worktrees, scratch scripts, or pip/npm installs to `/home/ari` (use `/tmp` inside the container for ephemeral logs).
 - SSH to S5 is transport only (`docker exec remote-terminal-1 ...`). Missing tools or config on the S5 host are never a blocker.
-- **Explicit host exceptions:**
-  - `momentum-ws` and `claude` (Claude Desktop / Claude Code) remain untouched on the host.
-  - `sf-promises` is temporarily permitted on the host only until its Archil FUSE mount (`/mnt/archil`) works inside `remote-terminal-1`.
+- **Explicit host exceptions:** only `claude` and `momentum-ws` remain on the host.
 
 When using BoomTick MCP tools:
 - The default MCP server configuration points to `arii/tech-dancer`.

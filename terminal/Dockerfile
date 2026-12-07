@@ -20,6 +20,7 @@
 #     then replace terminal/kiro-install.sh (checksum manifest is verified
 #     by the script itself per downloaded package; pin KIRO_CLI_VERSION,
 #     the float defaults to latest and would drift the image)
+#   archil: https://s3.amazonaws.com/archil-client/pkg/archil_<VERSION>_SHA256SUMS
 # TTYD_VERSION / ZELLIJ_VERSION also flow in from .env via compose build
 # args; overriding them without updating the hashes below fails loud.
 
@@ -33,6 +34,7 @@ ARG PI_VERSION=1.4.0
 ARG COPILOT_VERSION=1.0.109
 # Kiro CLI stable at time of wiring (manifest https://prod.download.cli.kiro.dev/stable/latest/manifest.json).
 ARG KIRO_CLI_VERSION=3.5.0
+ARG ARCHIL_VERSION=0.10.9-1796255752
 ARG BOOMTICK_CLI_REF=b749f3119a4949d2c42cfc7f6e41d7733bac2d77
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -55,7 +57,7 @@ COPY backend/agents/requirements.txt /tmp/backend/agents/requirements.txt
 # reuses package content across terminal image rebuilds.
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store apt-get update \
  && apt-get install -y --no-install-recommends \
-      bash ca-certificates curl git gnupg htop less nano openssh-client procps python3 python3-pip python3-venv ripgrep tmux unzip vim xz-utils \
+      bash ca-certificates curl git gnupg htop less libfuse2 nano openssh-client procps python3 python3-pip python3-venv ripgrep tmux unzip vim xz-utils \
  && install -m 0755 -d /etc/apt/keyrings \
  && curl -fsSL https://download.docker.com/linux/debian/gpg \
       | gpg --dearmor -o /etc/apt/keyrings/docker.gpg \
@@ -124,6 +126,12 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store apt-get update \
  && rm -f /tmp/kiro-install.sh \
  && test -x /root/.local/bin/kiro-cli \
  && /root/.local/bin/kiro-cli --version \
+ && curl -fsSL -o /tmp/archil.deb \
+      "https://s3.amazonaws.com/archil-client/pkg/archil_${ARCHIL_VERSION}_amd64.deb" \
+ && echo "0e9b8b2ce2adf2169a4f63a12f547fbc6d3194f479508dc261c0451e135f5adf  /tmp/archil.deb" | sha256sum -c - \
+ && dpkg -i /tmp/archil.deb \
+ && rm -f /tmp/archil.deb \
+ && archil --version \
  && python3 --version \
  && python3 -m venv /tmp/venv-smoke \
  && /tmp/venv-smoke/bin/python --version \

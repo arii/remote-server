@@ -1,0 +1,13 @@
+[Unit]
+Description=Mount shared Archil disk at /mnt/archil
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/home/ari/repos/sf-promises/scripts/mount_archil.sh
+ExecStop=/usr/bin/archil unmount /mnt/archil
+
+[Install]
+WantedBy=multi-user.target
