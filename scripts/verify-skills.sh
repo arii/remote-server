@@ -97,7 +97,10 @@ do_verify() {
     checked=$((checked + 1))
     if is_tracked_skill "$name"; then
       local tfile="$SKILLS_DIR/$name/SKILL.md"
-      if [[ -f "$tfile" && "$(sha256_file "$tfile")" != "$want" ]]; then
+      if [[ ! -f "$tfile" ]]; then
+        echo "MISSING  $name ($tfile is a tracked project skill)" >&2
+        failures=$((failures + 1))
+      elif [[ "$(sha256_file "$tfile")" != "$want" ]]; then
         echo "TRACKED-DRIFT $name (tracked copy differs from the locked upstream pin; warning only, not a failure)" >&2
       else
         echo "TRACKED  $name (locked, but project skill reviewed via git; hash not compared locally)" >&2
@@ -116,14 +119,14 @@ do_verify() {
       echo "MISMATCH $name (installed file does not match lock)" >&2
       failures=$((failures + 1))
     fi
-  done < <(lock_entries)
+  done <<<"$entries"
   if [[ -d "$SKILLS_DIR" ]]; then
     local locked
-    locked="$(lock_entries | cut -d'|' -f1)"
+    locked="$(cut -d'|' -f1 <<<"$entries")"
     while IFS= read -r dir; do
       local name
       name="$(basename "$dir")"
-      if grep -qx "$name" <<<"$locked"; then
+      if grep -Fqx -- "$name" <<<"$locked"; then
         continue
       fi
       if is_tracked_skill "$name"; then
@@ -168,7 +171,7 @@ with open(path, "w") as f:
 EOF
     echo "PINNED   $name $got" >&2
     repinned=$((repinned + 1))
-  done < <(lock_entries)
+  done <<<"$entries"
   if [[ "$failures" -gt 0 ]]; then
     echo "verify-skills: re-pin incomplete ($failures missing)" >&2
     return 1
@@ -224,7 +227,7 @@ do_upstream() {
       echo "UPSTREAM-MISMATCH $name (lock does not match $source@$ref)" >&2
       failures=$((failures + 1))
     fi
-  done < <(lock_entries)
+  done <<<"$entries"
   if [[ "$failures" -gt 0 ]]; then
     echo "verify-skills: lock matches upstream for $((checked - failures - skipped))/$checked skill(s) ($skipped skipped)" >&2
     return 1
@@ -235,6 +238,10 @@ do_upstream() {
   fi
   echo "verify-skills: lock matches upstream for all $checked skill(s)"
 }
+
+[[ -f "$LOCK" ]] || { echo "verify-skills: skill lock not found: $LOCK" >&2; exit 1; }
+entries="$(lock_entries)" || { echo "verify-skills: cannot read skill lock: $LOCK" >&2; exit 1; }
+[[ -n "$entries" ]] || { echo "verify-skills: skill lock contains no entries: $LOCK" >&2; exit 1; }
 
 case "$MODE" in
   verify) do_verify ;;

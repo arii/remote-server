@@ -232,13 +232,14 @@ services:
     restart: unless-stopped
 
   # One-shot: install .agents/skills from skills-lock.json on every
-  # bring-up. Idempotent (no-op when satisfied) and fail-open, so a fresh
-  # reinstall provisions skills automatically without blocking the stack.
+  # bring-up. The terminal waits for successful provisioning.
   skills-provisioner:
     image: ${TERMINAL_IMAGE:-ghcr.io/arii/remote-server-terminal:latest}
+    environment:
+      GH_TOKEN: ${BOOMTICK_GITHUB_TOKEN:-}
     volumes:
       - .:/srv/remote-server
-    command: ["bash", "/srv/remote-server/scripts/provision-skills.sh", "--fail-open"]
+    command: ["bash", "/srv/remote-server/scripts/provision-skills.sh"]
     deploy:
       resources:
         limits:
