@@ -195,25 +195,39 @@ def append_text(doc_id, text):
     return index
 
 
+def readonly_drive_service(token_file):
+    """Build a Drive API client from the existing OAuth cache without writing it back."""
+    import httplib2
+    from google.oauth2.credentials import Credentials
+    from google_auth_httplib2 import AuthorizedHttp
+    from googleapiclient.discovery import build
+
+    token_info = json.loads(Path(token_file).read_text())
+    token_info.pop("token", None)
+    creds = Credentials.from_authorized_user_info(token_info, READ_SCOPES)
+    return build(
+        "drive",
+        "v3",
+        http=AuthorizedHttp(creds, http=httplib2.Http(timeout=20)),
+        cache_discovery=False,
+    )
+
+
+def export_document_text(files, doc_id):
+    return files.export(fileId=doc_id, mimeType="text/plain").execute()
+
+
 def export_text(doc_id, token_file=None):
     """Plain-text read via Drive export. Works with drive.readonly scope.
 
     With --token-file, refresh happens in memory only and nothing is
     written back (safe to point at another checkout's cached token).
     """
-    from googleapiclient.discovery import build
-
     if token_file:
-        from google.auth.transport.requests import Request
-        from google.oauth2.credentials import Credentials
-
-        creds = Credentials.from_authorized_user_file(token_file, READ_SCOPES)
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        drive_service = build("drive", "v3", credentials=creds)
+        drive_service = readonly_drive_service(token_file)
     else:
         _, drive_service = get_services()
-    return drive_service.files().export(fileId=doc_id, mimeType="text/plain").execute()
+    return export_document_text(drive_service.files(), doc_id)
 
 
 def main(argv=None):

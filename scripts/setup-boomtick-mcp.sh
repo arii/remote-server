@@ -52,7 +52,12 @@ import json
 import os
 from pathlib import Path
 
-base = json.loads(Path(os.environ["MCP_MANIFEST"]).read_text())["mcpServers"]
+manifest = Path(os.environ["MCP_MANIFEST"])
+base = json.loads(manifest.read_text())["mcpServers"]
+drive = base["google-drive"]
+drive["args"] = [
+    str(manifest.parent.parent / arg) for arg in drive["args"]
+]
 boomtick = base["boomtick"]
 boomtick["command"] = os.environ["SERVER_COMMAND"]
 env = boomtick["env"]

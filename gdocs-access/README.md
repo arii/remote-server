@@ -13,7 +13,26 @@ Agents running inside `remote-terminal-1` have direct programmatic access to Goo
   - `https://www.googleapis.com/auth/drive.readonly` — Google Drive search/list/export read-only (`www.googleapis.com/drive/v3/files`). **Cannot** move files to trash or modify Drive metadata (`403 Insufficient Permission` without full `drive` scope).
   - `https://www.googleapis.com/auth/spreadsheets` — Google Sheets read/write (`sheets.googleapis.com/v4/spreadsheets/{id}`).
 
-## Three Ways to Use It Inside `remote-terminal-1`
+## Read-only MCP for agy, Pi and Muse
+
+The shared terminal setup registers `google-drive` over local stdio. Inside
+`remote-terminal-1`, install the requirements once into the existing
+`/srv/remote-server/gdocs-access/.venv` and regenerate the client configs with
+`bash scripts/setup-boomtick-mcp.sh`. Start a new client session to pick up
+the registration. No new OAuth consent is needed.
+
+The MCP exposes only `drive_read_doc`, `drive_search` and `drive_read_file`.
+It uses Drive's read-only scope, refreshes in memory, and never writes back to
+the OAuth cache. Docs are returned as paginated text; stored Drive files are
+returned as paginated base64 bytes. Other native Workspace types are not
+exported. Search accepts a name prefix and returns file metadata and IDs.
+The separate `gdocs.py` CLI can still write Docs; no MCP tool can invoke it.
+
+Use this MCP only in trusted sessions: its reads are limited by the existing
+account's Drive permissions, not confined to the tracker and `skills.md`.
+Share only the excerpt needed for a task with a model.
+
+## Other Ways to Use It Inside `remote-terminal-1`
 
 ### 1. CLI helper (`gdocs.py`)
 
