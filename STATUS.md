@@ -15,7 +15,7 @@ Last verified: 2026-11-21 on `main` at #1521, Python 3.11, Node 22, no Docker, n
 | LocalForm AI | moved | Extension source, build and tests live in [arii/localform-ai](https://github.com/arii/localform-ai). |
 | buttons-pair | experimental | 31 tests pass. Lint runs in `npm run lint`. |
 | browser relay | broken on S5, untested here | Compose coverage was in the removed unit suites ([#1827](https://github.com/arii/remote-server/issues/1827)). Upstream not restored on S5: [#1513](https://github.com/arii/remote-server/issues/1513). |
-| gdocs-access | working | Live OAuth refresh token verified in `remote-terminal-1` (`documents` RW, `drive.readonly` RO, `spreadsheets` RW); documented in [gdocs-access/README.md](gdocs-access/README.md). |
+| gdocs-access | working | The container CLI retains Docs and Sheets write access; the shared `google-drive` MCP exposes only Drive reads. See [gdocs-access/README.md](gdocs-access/README.md). |
 | scripts (`scripts/`) | working | `bash -n` and shellcheck run in `npm run lint` and CI. `scripts/check-no-shadow-skills.sh` passes. |
 | root tests (`tests/`) | working | Unit suites removed from CI ([#1827](https://github.com/arii/remote-server/issues/1827)); `tests/` now holds the integration remainder (`tests/e2e/`). The blocking gate is console-e2e. |
 

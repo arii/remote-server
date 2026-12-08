@@ -30,6 +30,12 @@
         "*.*": "hidden"
       }
     },
+    "google-drive": {
+      "command": "/srv/remote-server/gdocs-access/.venv/bin/python",
+      "args": ["gdocs-access/drive_mcp.py"],
+      "env": {},
+      "exposure": "direct"
+    },
     "browser-mcp": {
       "$comment": "browsermcp pinned (#524): bump deliberately \u2014 check https://github.com/BrowserMCP/mcp/releases, test locally, then update this pin AND the docs/workstation-onboarding.md shim to the same version in one commit.",
       "args": [
