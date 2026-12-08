@@ -121,6 +121,6 @@ if ! bash "$ROOT/scripts/verify-skills.sh"; then
   fail "post-install verification failed"
 fi
 
-if [[ -f "$ROOT/scripts/setup-agent-skills.sh" ]]; then
-  bash "$ROOT/scripts/setup-agent-skills.sh" || true
+if ! bash "$ROOT/scripts/setup-agent-skills.sh"; then
+  fail "agent-level skill setup failed"
 fi

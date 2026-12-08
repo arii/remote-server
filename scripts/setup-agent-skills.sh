@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Provision universal agent-level skills from the private hello repo
 # (/srv/repos/hello/.agents/skills) to CLI agent engines:
-# - Antigravity CLI (AGY): /root/.gemini/config/skills/
-# - Claude / Muse: /root/.claude/skills/
-# - Copilot: /root/.copilot/skills/
+# - Antigravity CLI (AGY): ~/.gemini/config/skills/
+# - Claude / Muse: ~/.claude/skills/
+# - Copilot: ~/.copilot/skills/
 #
 # Prevents duplicate revision control across repos and survives reboots.
 set -euo pipefail
@@ -11,14 +11,14 @@ set -euo pipefail
 SOURCE_DIR="${HELLO_SKILLS_DIR:-/srv/repos/hello/.agents/skills}"
 
 if [[ ! -d "$SOURCE_DIR" ]]; then
-  # Fail-open if hello repo is not mounted or present
-  exit 0
+  echo "setup-agent-skills: skill source directory not found: $SOURCE_DIR" >&2
+  exit 1
 fi
 
 TARGET_DIRS=(
-  "/root/.gemini/config/skills"
-  "/root/.claude/skills"
-  "/root/.copilot/skills"
+  "$HOME/.gemini/config/skills"
+  "$HOME/.claude/skills"
+  "$HOME/.copilot/skills"
 )
 
 linked=0
