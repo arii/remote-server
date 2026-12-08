@@ -27,6 +27,14 @@ const webEnv: Record<string, string> = {
   BUTTONS_DEFERRED_PATH: join(stateDir, 'deferred.json'),
   BUTTONS_DISPATCH_QUEUE_PATH: join(stateDir, 'dispatch_queue.json'),
   BUTTONS_JOBS_RUNS_PATH: join(stateDir, 'jobs_runs.json'),
+  BUTTONS_JOBS_SCHEDULE_PATH: join(stateDir, 'jobs_schedules.json'),
+  BUTTONS_DIGEST_SCHEDULE_PATH: join(stateDir, 'digest_schedule.json'),
+  BUTTONS_NOTIFIER_STATE_PATH: join(stateDir, 'notifier_state.json'),
+  BUTTONS_CONTAINER_RESTARTS_PATH: join(stateDir, 'container_restarts.json'),
+  AGENT_CONTROL_STATE_FILE: join(stateDir, 'agent_control_state.json'),
+  DEEP_AGENT_STATE_DIR: join(stateDir, 'runs'),
+  NTFY_TOPIC: '',
+  NOTIFICATION_WEBHOOK_URL: '',
 };
 
 export default defineConfig({
@@ -47,7 +55,7 @@ export default defineConfig({
     env: webEnv,
     url: `${backendUrl}/health`,
     timeout: 120_000,
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: false,
   },
   projects: [{ name: 'chromium', use: { browserName: 'chromium' } }],
 });

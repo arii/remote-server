@@ -2,18 +2,28 @@
 # One-command local run for the console E2E smoke suite (issue #854):
 #   tests/e2e/run.sh
 #
-# Builds the frontend (the backend serves dist/ like prod), installs
-# the suite's own deps + chromium on first run, seeds the stub
-# state, and runs Playwright against a live backend on 127.0.0.1:8931.
+# Builds the frontend, installs workspace-local dependencies and runs the
+# existing Playwright suite against a fresh backend on 127.0.0.1:8931.
+# Use the terminal image's Python and browser OS dependencies.
 # Set E2E_REBUILD=1 to force a fresh frontend build.
 set -euo pipefail
 
 E2E_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$E2E_DIR/../.." && pwd)"
 
+python3 -c 'import fastapi, uvicorn, jsonschema, httpx, websockets' || {
+  echo "error: use the terminal image runtime or install terminal/requirements.txt into an isolated venv" >&2
+  exit 1
+}
+command -v td >/dev/null || { echo "error: td not found; use the terminal image runtime" >&2; exit 1; }
+
+if [ ! -d "$REPO_ROOT/node_modules" ]; then
+  (cd "$REPO_ROOT" && pnpm install --frozen-lockfile)
+fi
+
 if [ ! -f "$REPO_ROOT/frontend/dist/index.html" ] || [ "${E2E_REBUILD:-}" = "1" ]; then
   echo "==> building frontend SPA" >&2
-  (cd "$REPO_ROOT" && pnpm install --frozen-lockfile && pnpm --filter frontend build)
+  (cd "$REPO_ROOT" && pnpm --filter frontend build)
 fi
 
 if [ ! -d "$E2E_DIR/node_modules" ]; then
@@ -21,19 +31,9 @@ if [ ! -d "$E2E_DIR/node_modules" ]; then
   (cd "$E2E_DIR" && npm ci)
 fi
 
-if ! python3 -c "import fastapi, uvicorn" 2>/dev/null; then
-  echo "==> installing backend deps" >&2
-  pip install -r "$REPO_ROOT/backend/requirements.txt"
-fi
-
-# The backend shells out to td; use the same revision as the Dockerfiles.
-if ! command -v td >/dev/null 2>&1; then
-  echo "==> installing pinned boomtick td CLI" >&2
-  pip install "git+https://github.com/arii/boomtick.git@3f7dfe961e258901f561c217c6bbcb0899dbb365#subdirectory=cli"
-fi
-
+export PLAYWRIGHT_BROWSERS_PATH="$E2E_DIR/.state/browsers"
 echo "==> ensuring chromium" >&2
-(cd "$E2E_DIR" && npx playwright install --with-deps chromium)
+(cd "$E2E_DIR" && npm exec -- playwright install --only-shell chromium)
 
 echo "==> running suite" >&2
-(cd "$E2E_DIR" && npx playwright test "$@")
+(cd "$E2E_DIR" && npm test -- "$@")

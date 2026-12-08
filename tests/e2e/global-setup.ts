@@ -22,6 +22,7 @@ async function globalSetup(): Promise<void> {
   }
   mkdirSync(join(stateDir, 'repos'), { recursive: true });
   copyFileSync(join(here, 'fixtures', 'state', 'seed.json'), join(stateDir, 'gh-state.json'));
+  writeFileSync(join(stateDir, 'jobs_schedules.json'), '{}\n');
   writeFileSync(join(stateDir, 'dispatch_queue.json'), JSON.stringify({
     items: [{
       repo: 'remote-server', issue: 56, state: 'done', added_at: 1,

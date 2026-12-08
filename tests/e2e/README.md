@@ -7,16 +7,21 @@ merge-block context, and job trigger→green run.
 
 ## Run it (one command)
 
+Inside S5's `remote-terminal-1`, use the image's Python, `td`, and browser
+OS dependencies. For the full clean-worktree sequence see
+[S5 container smoke](../../docs/workstation-onboarding.md#s5-container-workspace-smoke).
+
 ```sh
 tests/e2e/run.sh
 ```
 
-That builds the frontend SPA, installs the suite's own deps plus
-chromium on first run, seeds the stub state, and runs Playwright
+That builds the frontend SPA, installs the suite's locked dependencies and
+Chromium headless shell in the worktree, seeds the stub state, and runs Playwright
 against a real backend (`uvicorn backend.server:app`) on
 `http://127.0.0.1:8931` — the backend serves `frontend/dist`
 itself, exactly like the production image. Set `E2E_REBUILD=1`
-to force a fresh SPA build.
+to force a fresh SPA build. The runner does not install system packages.
+It fails if the port is already in use rather than reusing another server.
 
 ## How it stays hermetic (no product-code changes)
 
@@ -33,8 +38,8 @@ The suite touches **no product code**. Hermeticity comes from two
   mock provider seam) prints a canned answer, or a slow drip
   when the prompt carries `SLOWTURN` so the abort spec has a
   live turn to kill; `td doctor` prints a canned green report.
-- Env: `BUTTONS_STACK`/`BACKEND_STACK_DIR` point at the
-  checkout, every store path (`*_PATH`) points at `.state/`.
+- Env: the stack, job and notification state are scoped to the checkout;
+  push notification targets are disabled.
 
 Unknown stub argv fails LOUD (exit 1): a backend call the
 harness does not model reddens the suite instead of sliding
@@ -56,8 +61,7 @@ through as a silent pass.
 ## Debugging
 
 - `.state/gh.log` + `.state/docker.log` record every stub call.
-- `npx playwright test --headed` / `--debug` from `tests/e2e`
-  (with the backend already up, the config reuses it locally).
+- `tests/e2e/run.sh --debug` starts its own backend. Headed mode needs a separate full Chromium installation.
 - `npx playwright show-report` after a failure.
 
 ## CI
