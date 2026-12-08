@@ -18,6 +18,15 @@ On the S5 home server, **all CLI coding agents** (`agy`, `muse`, `kiro-cli`, `pi
 - SSH to S5 is transport only (`docker exec remote-terminal-1 ...`). Missing tools or config on the S5 host are never a blocker.
 - **Explicit host exceptions:** only `claude` and `momentum-ws` remain on the host.
 
+## Google Drive, Docs & Sheets Access
+
+Agents inside `remote-terminal-1` can read/write Google Docs and Sheets and search/export Google Drive directly via the pre-authorized OAuth token at `/srv/remote-server/gdocs-access/token.json` (project `237690545533`; scopes: `documents`, `drive.readonly`, `spreadsheets`):
+
+- See [gdocs-access/README.md](gdocs-access/README.md) for the `gdocs.py` CLI (`/srv/remote-server/gdocs-access/.venv/bin/python`), `scripts/ledger_read.py` / `scripts/ledger_post.py`, and the zero-dependency Python stdlib token-refresh pattern.
+- `drive.readonly` cannot trash or move Drive files (`403` without full `drive` scope).
+- Never print, log, or commit `token.json`, `.env`, or `client_secret*.json`.
+- Never raw-delete rows from the Agent Ledger Sheet (`Form Responses 1`) via the Sheets API while Apps Script `scanPendingRows` is active.
+
 When using BoomTick MCP tools:
 - The default MCP server configuration points to `arii/tech-dancer`.
 - If you are in `/srv/remote-server` or another repository under `/srv/repos/`, provide the `repo` parameter override in `"owner/repo"` format (for example: `"repo": "arii/remote-server"`).
