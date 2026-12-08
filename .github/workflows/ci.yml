@@ -191,7 +191,7 @@ jobs:
         run: pnpm --filter frontend build
 
   extension:
-    name: extension vitest + syntax + build
+    name: Buttons Pair tests and lint
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -204,20 +204,10 @@ jobs:
           cache: 'pnpm'
       - name: install dependencies
         run: pnpm install --frozen-lockfile
-      - name: unit tests (vitest + happy-dom over golden fixtures)
+      - name: Buttons Pair tests
         run: pnpm run test:extension
       - name: Buttons pair lint
         run: pnpm --filter buttons-pair lint
-      - name: syntax check
-        run: pnpm --filter localform-ai-extension run test:syntax
-      - name: build
-        run: pnpm --filter localform-ai-extension run build
-      - name: fill-accuracy eval
-        run: pnpm --filter localform-ai-extension run eval
-      - name: eval baseline is committed
-        # `eval` rewrites eval/last-run.json; a changed file means the
-        # committed baseline is stale or the matcher changed without review.
-        run: git diff --exit-code -- chrome-extension/eval/last-run.json
 
   backend:
     # Static gates only (issue #1827): unit suites were removed from CI;

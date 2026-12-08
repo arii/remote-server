@@ -28,10 +28,10 @@ Nothing here has been deleted. Any removal from `main` happens only after the ex
 - **Archived at:** [`archive/pre-cleanup`](https://github.com/arii/remote-server/tree/archive/pre-cleanup) ([`7f3a2cc`](https://github.com/arii/remote-server/commit/7f3a2cc9db42156a9549145839ff99819cacce78)).
 - **Depends on:** idea 11.
 
-## 9. LocalForm AI (`chrome-extension/`): Want
+## 9. LocalForm AI: moved
 
 - **What:** the LocalForm AI form export/import extension. It is the hybrid AI form and job-application filling workflow.
-- **Decision:** keep in `main` and build on it. Not a removal candidate.
+- **Decision:** develop and package the extension in [arii/localform-ai](https://github.com/arii/localform-ai).
 
 ## 10. Google Docs access (`gdocs-access/`): Reconfigure
 
