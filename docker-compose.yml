@@ -205,6 +205,12 @@ services:
       SF_PROMISES_WORKSPACE: /mnt/archil/workspace
     expose:
       - "7681" # compose network only; the only ingress is via oauth2-proxy
+    ports:
+      # Loopback-only bridge to browser-relay (:19010, sharing this network
+      # namespace) so Chrome on the S5 host reaches the container's BrowserMCP
+      # daemon directly on 127.0.0.1:9010 without a manual SSH tunnel or host
+      # systemd unit, and laptop tunnels can target 127.0.0.1:9010 cleanly.
+      - "127.0.0.1:9010:19010"
     depends_on:
       ollama:
         condition: service_healthy
