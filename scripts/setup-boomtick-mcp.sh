@@ -7,7 +7,6 @@ TARGET_HOME="${TARGET_HOME:-${HOME}}"
 GEMINI_DIR="${TARGET_HOME}/.gemini"
 CONFIG_DIR="${GEMINI_DIR}/config"
 AGY_CLI_DIR="${GEMINI_DIR}/antigravity-cli"
-BIN_DIR="${AGY_CLI_DIR}/bin"
 MCP_DIR="${AGY_CLI_DIR}/mcp"
 
 GITHUB_OWNER="${GITHUB_OWNER:-arii}"
@@ -15,49 +14,23 @@ GITHUB_REPO="${GITHUB_REPO:-boomtick}"
 
 echo "==> Setting up Boomtick MCP under ${GEMINI_DIR}..."
 
-mkdir -p "${BIN_DIR}"
-mkdir -p "${MCP_DIR}"
+fail() { echo "setup-boomtick-mcp: $1" >&2; exit 1; }
 
-# 1. Live schema symlink (never a static copy): point at the boomtick
-# checkout's generated schemas so tool contracts update with the repo.
-BOOMTICK_CANDIDATES=(
-  "${TARGET_HOME}/boomtick"
-  "/srv/repos/boomtick"
-  "${TARGET_HOME}/repos/boomtick"
-)
-BOOMTICK_DIR=""
-for bt in "${BOOMTICK_CANDIDATES[@]}"; do
-  if [ -d "${bt}/mcp/.mcp/schemas" ]; then
-    BOOMTICK_DIR="${bt}"
-    break
-  fi
-done
+BOOMTICK_DIR="${BOOMTICK_CHECKOUT:-/srv/repos/boomtick}"
+BOOMTICK_REPO_PATH="${BOOMTICK_REPO_PATH:-$BOOMTICK_DIR}"
+SCHEMAS_DIR="$BOOMTICK_DIR/mcp/.mcp/schemas"
+[[ -d "$SCHEMAS_DIR" ]] || fail "schema directory not found: $SCHEMAS_DIR"
+[[ -d "$BOOMTICK_REPO_PATH" ]] || fail "repository directory not found: $BOOMTICK_REPO_PATH"
+SCHEMAS_DIR="$(cd "$SCHEMAS_DIR" && pwd -P)"
+BOOMTICK_REPO_PATH="$(cd "$BOOMTICK_REPO_PATH" && pwd -P)"
+SERVER_COMMAND="$(command -v boomtick-mcp)" || fail "boomtick-mcp not found on PATH"
+[[ -x "$SERVER_COMMAND" ]] || fail "server binary is not executable: $SERVER_COMMAND"
+command -v python3 >/dev/null || fail "python3 not found"
+mkdir -p "$MCP_DIR"
+ln -sfnT "$SCHEMAS_DIR" "$MCP_DIR/boomtick-mcp"
 
-if [ -n "${BOOMTICK_DIR}" ]; then
-  ln -sfn "${BOOMTICK_DIR}/mcp/.mcp/schemas" "${MCP_DIR}/boomtick-mcp"
-  echo "Linked live schemas: ${MCP_DIR}/boomtick-mcp -> ${BOOMTICK_DIR}/mcp/.mcp/schemas"
-else
-  echo "Note: no boomtick checkout found; skipping live schema symlink."
-fi
-
-# 2. Server binary: prefer the global install (the S5 terminal image bakes
-# @arii/boomtick-mcp), else the checkout's built entrypoint.
-SERVER_COMMAND=""
-if command -v boomtick-mcp >/dev/null 2>&1; then
-  SERVER_COMMAND="$(command -v boomtick-mcp)"
-  echo "Using global binary: ${SERVER_COMMAND}"
-elif [ -n "${BOOMTICK_DIR}" ] && [ -f "${BOOMTICK_DIR}/mcp/dist/index.js" ]; then
-  ln -sfn "${BOOMTICK_DIR}/mcp/dist/index.js" "${BIN_DIR}/boomtick-mcp"
-  SERVER_COMMAND="${BIN_DIR}/boomtick-mcp"
-  echo "Linked binary: ${SERVER_COMMAND} -> ${BOOMTICK_DIR}/mcp/dist/index.js"
-else
-  SERVER_COMMAND="boomtick-mcp"
-  echo "Warning: no boomtick-mcp binary found; entry will use 'boomtick-mcp' from PATH." >&2
-fi
-
-# 3. Server entries in both the host-level and CLI-level configs.
+# Server entries in both the host-level and CLI-level configs.
 # The MCP host expands token references from its environment at launch.
-BOOMTICK_REPO_PATH="${BOOMTICK_REPO_PATH:-${BOOMTICK_DIR:-${TARGET_HOME}/boomtick}}"
 GITHUB_TOKEN_ENV=""
 if [ -n "${GITHUB_TOKEN:-}" ]; then
   GITHUB_TOKEN_ENV="GITHUB_TOKEN"
@@ -99,11 +72,8 @@ for cfg_path in targets:
     os.makedirs(os.path.dirname(cfg_path), exist_ok=True)
     cfg = {}
     if os.path.exists(cfg_path):
-        try:
-            with open(cfg_path, "r", encoding="utf-8") as f:
-                cfg = json.load(f)
-        except Exception:
-            cfg = {}
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
     servers = cfg.setdefault("mcpServers", {})
     servers["boomtick-mcp"] = {"command": command, "args": [], "env": env}
     with open(cfg_path, "w", encoding="utf-8") as f:

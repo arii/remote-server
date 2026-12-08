@@ -9,8 +9,8 @@
 # NOTE: this deliberately does NOT use `npx skills experimental_install`.
 # That tool computes directory digests and refuses our lock ("swarm has
 # changed since skills-lock.json was written") even though
-# verify-skills.sh --check-upstream proves all 25 hashes match upstream
-# HEAD. Our lock pins raw SKILL.md SHA-256 (written by `muse skills`);
+# verify-skills.sh --check-upstream proves hashes match pinned commits.
+# Our lock pins raw SKILL.md SHA-256 (written by `muse skills`);
 # the npx tool uses incompatible lock semantics and would rewrite it.
 #
 # swarm is intentionally NOT in this lock: it is a project skill now
@@ -22,8 +22,7 @@
 # layout skills/<name>/SKILL.md). Fetches use plain HTTPS git, so private
 # access comes from the caller's git credentials (the sandbox gateway helper
 # or a developer's credential helper); this script adds no auth of its own.
-# Without access to a private source the entry fails (or warns with
-# --fail-open) and the rest still provision.
+# Without access to a private source provisioning fails.
 #
 # Tracked project skills (e.g. swarm, and locked ones such as td-tools and
 # independent-tests) are skipped: their
@@ -31,36 +30,24 @@
 # Their lock pins record the upstream copy and are checked by
 # verify-skills.sh --check-upstream.
 #
-# Bumping a pin: resolve the new source commit, provision it, then
-#   bash scripts/verify-skills.sh --repin   (npm run skills:repin)
-# update "ref" in skills-lock.json to the full 40-char commit, review the
-# diff and commit the lock. CI (--check-upstream) skips arii/skills because
+# Bumping a pin: update both ref and computedHash from the new source commit
+# before provisioning. CI (--check-upstream) skips arii/skills because
 # its default token cannot read it; run it locally with access.
-#
-#   provision-skills.sh [--fail-open]
-#
-# --fail-open  warn instead of exiting nonzero (for container bring-up:
-#              skills must never block the stack from starting).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOCK="$ROOT/skills-lock.json"
 SKILLS_DIR="$ROOT/.agents/skills"
-FAIL_OPEN=0
-
-if [[ "${1:-}" == "--fail-open" ]]; then FAIL_OPEN=1; fi
 
 fail() {
   echo "provision-skills: $1" >&2
-  if [[ "$FAIL_OPEN" == "1" ]]; then
-    echo "provision-skills: continuing (--fail-open)" >&2
-  else
-    exit 1
-  fi
+  exit 1
 }
 
-command -v git >/dev/null || { fail "git not found"; exit 0; }
-command -v python3 >/dev/null || { fail "python3 not found"; exit 0; }
+[[ $# -eq 0 ]] || fail "unexpected argument: $1"
+command -v git >/dev/null || fail "git not found"
+command -v python3 >/dev/null || fail "python3 not found"
+[[ -f "$LOCK" ]] || fail "skill lock not found: $LOCK"
 
 mkdir -p "$SKILLS_DIR"
 WORK_DIR="$(mktemp -d)"
@@ -79,8 +66,11 @@ EOF
 
 sha256_file() { sha256sum "$1" | cut -d' ' -f1; }
 
+entries="$(lock_entries)" || fail "cannot read skill lock: $LOCK"
+[[ -n "$entries" ]] || fail "skill lock contains no entries: $LOCK"
 installed=0 skipped=0
 while IFS='|' read -r name source skill_path want ref; do
+  [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || fail "$name requires a full commit SHA in ref"
   dest="$SKILLS_DIR/$name/SKILL.md"
   if git -C "$ROOT" ls-files --error-unmatch -- ".agents/skills/$name/SKILL.md" >/dev/null 2>&1; then
     echo "provision-skills: $name is a git-tracked project skill, not overwriting" >&2
@@ -91,36 +81,22 @@ while IFS='|' read -r name source skill_path want ref; do
     skipped=$((skipped + 1))
     continue
   fi
-  # (Re)install: shallow-clone or fetch pinned ref from the source, copy the skill dir.
   skill_dir="$(dirname "$skill_path")"
-  clone_dir="$WORK_DIR/$(echo "$source" | tr '/:' '__')"
+  clone_dir="$WORK_DIR/$source/$ref"
   if [[ ! -d "$clone_dir" ]]; then
-    if [[ -n "$ref" ]]; then
-      git init -q "$clone_dir"
-      git -C "$clone_dir" remote add origin "https://github.com/${source}.git"
-      git -C "$clone_dir" fetch -q --depth 1 origin "$ref" || { fail "fetch $ref failed for $source"; continue; }
-      git -C "$clone_dir" checkout -q "$ref" || { fail "checkout $ref failed for $source"; continue; }
-    else
-      git clone -q --depth 1 "https://github.com/${source}.git" "$clone_dir" \
-        || { fail "clone failed for $source"; continue; }
-    fi
+    git init -q "$clone_dir"
+    GIT_TERMINAL_PROMPT=0 git -C "$clone_dir" fetch -q --depth 1 "https://github.com/$source.git" "$ref" ||
+      fail "fetch $ref failed for $source"
+    git -C "$clone_dir" checkout -q "$ref" || fail "checkout $ref failed for $source"
   fi
-  if [[ ! -f "$clone_dir/$skill_path" ]]; then
-    fail "$source has no $skill_path"
-    continue
-  fi
+  [[ -f "$clone_dir/$skill_path" ]] || fail "$source@$ref has no $skill_path"
+  [[ "$(sha256_file "$clone_dir/$skill_path")" == "$want" ]] || fail "$source@$ref:$skill_path does not match the lock"
   rm -rf "${SKILLS_DIR:?}/${name:?}"
   mkdir -p "$SKILLS_DIR/$name"
   cp -r "$clone_dir/$skill_dir/." "$SKILLS_DIR/$name/"
   installed=$((installed + 1))
-done < <(lock_entries)
+done <<<"$entries"
 
+bash "$ROOT/scripts/verify-skills.sh" || fail "post-install verification failed"
+bash "$ROOT/scripts/setup-agent-skills.sh" || fail "agent-level skill setup failed"
 echo "provision-skills: $installed installed, $skipped already satisfied"
-
-if ! bash "$ROOT/scripts/verify-skills.sh"; then
-  fail "post-install verification failed"
-fi
-
-if ! bash "$ROOT/scripts/setup-agent-skills.sh"; then
-  fail "agent-level skill setup failed"
-fi

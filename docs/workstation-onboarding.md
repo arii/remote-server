@@ -145,8 +145,8 @@ pnpm run setup:boomtick-mcp
 # with overrides: GITHUB_REPO=tech-dancer BOOMTICK_REPO_PATH=/srv/repos/tech-dancer bash scripts/setup-boomtick-mcp.sh
 ```
 
-It links the live schemas, resolves the server binary (global install
-preferred, checkout build as fallback), and writes both
+It links the live schemas from `/srv/repos/boomtick` (override with
+`BOOMTICK_CHECKOUT`), requires `boomtick-mcp` on PATH, and writes both
 `mcp_config.json` files. `GITHUB_TOKEN` is read from the environment
 when set and never written otherwise. The manual steps below remain as
 fallback. If Antigravity already lists a working `boomtick` plugin,
@@ -430,21 +430,21 @@ cp .env.example .env   # then fill in real values
 # Host checkouts the terminal mounts (see § repos in docs/pi-setup.md):
 #   ${HOST_HOME}/repos, ${HOST_HOME}/.ssh (ro), ${LE_DIR:-/etc/letsencrypt} (ro)
 
-# 2. Bring up. The skills-provisioner one-shot installs .agents/skills
-#    from skills-lock.json automatically (idempotent, fail-open);
-#    pi skills bake into the terminal image via terminal/pi-config/skills.
-docker compose up -d --build buttons
-
-# 3. Verify skills resolved (or run manually: bash scripts/provision-skills.sh).
+# 2. Provision from the lock and link the skills into this shell's HOME.
+bash scripts/provision-skills.sh
 bash scripts/verify-skills.sh
 ```
+
+The Compose `skills-provisioner` must succeed before terminal startup.
+Pi skills are built into the terminal image via `terminal/pi-config/skills`.
+To link from another checkout, set `AGENT_SKILLS_SOURCE` when running
+`bash scripts/setup-agent-skills.sh`.
 
 **Private skills source (`arii/skills`, owner Ari).** Five skills are pinned from
 the private repo `arii/skills` (layout `skills/<name>/SKILL.md`) in
 `skills-lock.json` at a full commit `ref`. `provision-skills.sh` fetches them
-over plain HTTPS git, so it needs git credentials with read access to that repo
-(the sandbox gateway or your credential helper); without access it warns under
-`--fail-open` and continues.
+over HTTPS Git and fails without credentials that can read that repo. Configure
+your Git credential helper for manual setup and `BOOMTICK_GITHUB_TOKEN` for Compose.
 
 - Skills whose `.agents/skills/<name>` is git-tracked (`td-tools`,
   `independent-tests`, `swarm`) are never
@@ -452,9 +452,9 @@ over plain HTTPS git, so it needs git credentials with read access to that repo
   them alone. Their lock pins record the upstream copy for `--check-upstream`.
   Local verify prints `TRACKED-DRIFT` (a warning, never a failure) when the
   tracked file's hash differs from its pin.
-- Bump a pin: set the new 40-char `ref` for the entry, run
-  `bash scripts/provision-skills.sh`, then `npm run skills:repin`, review the
-  lock diff and commit it.
+- Bump a pin: set the new 40-char `ref` and SHA-256 `computedHash` of
+  that commit's `SKILL.md`, then run `bash scripts/provision-skills.sh`,
+  review the lock diff and commit it.
 - CI `skills-lock` job: the default `GITHUB_TOKEN` cannot read `arii/skills`, so
   `--check-upstream` prints `SKIPPED` for that source only. Mismatches on
   readable sources, and any failure on other sources, still fail. Run
