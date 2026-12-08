@@ -97,7 +97,14 @@ services:
         TTYD_VERSION: ${TTYD_VERSION:-1.7.7}
         ZELLIJ_VERSION: ${ZELLIJ_VERSION:-0.45.1}
     image: ${TERMINAL_IMAGE:-ghcr.io/arii/remote-server-terminal:latest} # default: CI-built GHCR image (public, no login needed to pull); override in .env to pin a tag or build locally
-    entrypoint: ["ttyd"]
+    entrypoint:
+      - bash
+      - -ec
+      - |
+        bash /srv/remote-server/scripts/setup-agent-skills.sh
+        bash /srv/remote-server/scripts/setup-boomtick-mcp.sh
+        exec ttyd "$$@"
+      - --
     command:
       - --port=7681
       - --interface=0.0.0.0
@@ -129,10 +136,8 @@ services:
       # without manual docker cp or losing session history.
       - pi-data:/root/.pi
       - ./terminal/pi-config/models.json:/root/.pi/agent/models.json
-      - ./terminal/pi-config/mcp.json:/root/.pi/agent/mcp.json
       - ./terminal/pi-config/APPEND_SYSTEM.md:/root/.pi/agent/APPEND_SYSTEM.md
       - ./terminal/pi-config/AGENTS.md:/root/.pi/agent/AGENTS.md
-      - ./terminal/pi-config/skills:/root/.pi/agent/skills
       # Persist Antigravity CLI (agy) binary, state, auth, and chat history across container recreates.
       - gemini-data:/root/.gemini
       - local-data:/root/.local

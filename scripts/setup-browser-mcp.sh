@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Setup and configure Browser MCP (v2.3.0) and Antigravity directory structure.
+# Install Browser MCP schemas and rules for Antigravity.
 # Idempotent — safe to re-run.
 set -euo pipefail
 
@@ -8,28 +8,15 @@ GEMINI_DIR="${TARGET_HOME}/.gemini"
 CONFIG_DIR="${GEMINI_DIR}/config"
 RULES_DIR="${CONFIG_DIR}/rules"
 AGY_CLI_DIR="${GEMINI_DIR}/antigravity-cli"
-BIN_DIR="${AGY_CLI_DIR}/bin"
 MCP_DIR="${AGY_CLI_DIR}/mcp"
 BROWSER_MCP_DIR="${MCP_DIR}/browser-mcp"
 
 echo "==> Setting up Browser MCP & Antigravity directory layout under ${GEMINI_DIR}..."
 
 mkdir -p "${RULES_DIR}"
-mkdir -p "${BIN_DIR}"
 mkdir -p "${BROWSER_MCP_DIR}"
 
-# 1. Launcher script start_browsermcp.sh
-LAUNCHER="${BIN_DIR}/start_browsermcp.sh"
-cat > "${LAUNCHER}" <<'EOF'
-#!/bin/bash
-# Persisted daemon home (survives terminal recreates, unlike ~/.browsermcp).
-export BROWSER_MCP_HOME="${BROWSER_MCP_HOME:-/root/.local/share/browsermcp}"
-exec npx -y @browsermcp/mcp@2.4.0 "$@"
-EOF
-chmod +x "${LAUNCHER}"
-echo "Created executable launcher: ${LAUNCHER}"
-
-# 2. Schema: browser.json
+# Schema: browser.json
 BROWSER_JSON="${BROWSER_MCP_DIR}/browser.json"
 cat > "${BROWSER_JSON}" <<'EOF'
 {
@@ -51,7 +38,7 @@ cat > "${BROWSER_JSON}" <<'EOF'
 EOF
 echo "Created schema: ${BROWSER_JSON}"
 
-# 3. Instructions: instructions.md
+# Instructions: instructions.md
 INSTRUCTIONS_MD="${BROWSER_MCP_DIR}/instructions.md"
 cat > "${INSTRUCTIONS_MD}" <<'EOF'
 Browser MCP controls the user's Chrome through the `browser` tool:
@@ -61,11 +48,11 @@ Browser MCP controls the user's Chrome through the `browser` tool:
 EOF
 echo "Created instructions: ${INSTRUCTIONS_MD}"
 
-# 4. Symlink alias browsermcp -> browser-mcp
-ln -sfn "${BROWSER_MCP_DIR}" "${MCP_DIR}/browsermcp"
-echo "Created symlink alias: ${MCP_DIR}/browsermcp -> browser-mcp"
+if [[ -L "${MCP_DIR}/browsermcp" ]] && [[ "$(readlink "${MCP_DIR}/browsermcp")" == "${BROWSER_MCP_DIR}" ]]; then
+  rm -- "${MCP_DIR}/browsermcp"
+fi
 
-# 5. Global rules: browser_mcp_troubleshooting.md
+# Global rules: browser_mcp_troubleshooting.md
 TROUBLESHOOTING_MD="${RULES_DIR}/browser_mcp_troubleshooting.md"
 cat > "${TROUBLESHOOTING_MD}" <<'EOF'
 # Browser MCP Guidelines & Troubleshooting
@@ -106,59 +93,4 @@ Browser MCP v2.3.0 uses a single unified browser batch command interface rather 
 EOF
 echo "Created rules: ${TROUBLESHOOTING_MD}"
 
-# 6. Configure mcp_config.json in both config/ and antigravity-cli/
-# Quoted heredoc: paths arrive via environment, never shell interpolation.
-export LAUNCHER CONFIG_DIR AGY_CLI_DIR
-python3 - <<'EOF'
-import json
-import os
-
-launcher = os.environ["LAUNCHER"]
-targets = [
-    os.path.join(os.environ["CONFIG_DIR"], "mcp_config.json"),
-    os.path.join(os.environ["AGY_CLI_DIR"], "mcp_config.json"),
-]
-
-for cfg_path in targets:
-    os.makedirs(os.path.dirname(cfg_path), exist_ok=True)
-    cfg = {}
-    if os.path.exists(cfg_path):
-        try:
-            with open(cfg_path, "r", encoding="utf-8") as f:
-                cfg = json.load(f)
-        except Exception:
-            cfg = {}
-
-    servers = cfg.setdefault("mcpServers", {})
-    servers["browser-mcp"] = {
-        "command": launcher
-    }
-    servers["browsermcp"] = {
-        "command": launcher
-    }
-
-    with open(cfg_path, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2)
-        f.write("\n")
-    print(f"Updated mcp_config: {cfg_path}")
-EOF
-
-# 7. Check Boomtick live symlink if boomtick repository exists
-BOOMTICK_CANDIDATES=(
-  "${TARGET_HOME}/boomtick"
-  "/srv/repos/boomtick"
-  "${TARGET_HOME}/repos/boomtick"
-)
-for bt in "${BOOMTICK_CANDIDATES[@]}"; do
-  if [ -d "${bt}/mcp/.mcp/schemas" ]; then
-    ln -sfn "${bt}/mcp/.mcp/schemas" "${MCP_DIR}/boomtick-mcp"
-    echo "Linked live schemas: ${MCP_DIR}/boomtick-mcp -> ${bt}/mcp/.mcp/schemas"
-    if [ -f "${bt}/mcp/dist/index.js" ]; then
-      ln -sfn "${bt}/mcp/dist/index.js" "${BIN_DIR}/boomtick-mcp"
-      echo "Linked binary: ${BIN_DIR}/boomtick-mcp -> ${bt}/mcp/dist/index.js"
-    fi
-    break
-  fi
-done
-
-echo "==> Browser MCP setup completed successfully."
+echo "==> Browser MCP schemas and rules installed."

@@ -101,188 +101,45 @@ pnpm --filter @arii/boomtick-mcp run build
 
 ---
 
-## 3. Antigravity Environment Directory Structure
+## 3. Shared container agent setup
 
-Antigravity uses specific directories for global configs, local settings, binaries, and lazy MCP schema discovery:
-
-```
-~/.gemini/
-├── config/
-│   ├── mcp_config.json                 # Global MCP server declarations
-│   └── rules/                          # Global agent rules
-│       └── browser_mcp_troubleshooting.md
-└── antigravity-cli/
-    ├── bin/                            # Custom MCP launcher scripts & wrappers
-    │   ├── start_browsermcp.sh         # Browser MCP launcher
-    │   └── boomtick-mcp -> ...         # Symlink to boomtick-mcp binary
-    ├── mcp/                            # Lazy MCP schema discovery directory
-    │   ├── boomtick-mcp -> ~/boomtick/mcp/.mcp/schemas
-    │   ├── browser-mcp/                # Directory containing browser.json & instructions.md
-    │   └── browsermcp -> browser-mcp   # Symlink alias
-    ├── mcp_config.json                 # CLI MCP server definitions
-    └── settings.json                   # Host permissions & server declarations
-```
-
-Create the required directories:
+Inside the terminal container, provision the same skills and MCP servers for agy,
+Pi, and Muse:
 
 ```bash
-mkdir -p ~/.gemini/config/rules
-mkdir -p ~/.gemini/antigravity-cli/bin
-mkdir -p ~/.gemini/antigravity-cli/mcp/browser-mcp
+bash scripts/provision-skills.sh
+bash scripts/setup-boomtick-mcp.sh
 ```
 
----
+`scripts/provision-skills.sh` verifies the lock and links the resulting
+`.agents/skills` into each client's skill directory. This replaces links into
+the retired `/srv/repos/hello/.agents/skills` tree without deleting unrelated
+skills.
 
-## 4. Configuring Boomtick MCP (boomtick-mcp)
+## 4. Configuring BoomTick MCP
 
-Boomtick provides PR rescue, merge conflict resolution, CI log inspection, and git workflow automation.
+`terminal/mcp-servers.json` is the shared server manifest.
+`scripts/setup-boomtick-mcp.sh` validates the Boomtick binary and target
+checkout and generates the managed entries in:
 
-The canonical setup is scripted (idempotent — safe to re-run):
+- agy: `~/.gemini/config/mcp_config.json`. The installer migrates older entries
+  out of the Antigravity CLI config and preserves non-MCP settings.
+- Pi: `~/.pi/agent/mcp.json` (or `$PI_CODING_AGENT_DIR/mcp.json`).
+- Muse: `~/.config/muse/settings.json` (or `$XDG_CONFIG_HOME/muse/settings.json`).
 
-```bash
-pnpm run setup:boomtick-mcp
-# or: bash scripts/setup-boomtick-mcp.sh
-# with overrides: GITHUB_REPO=tech-dancer BOOMTICK_REPO_PATH=/srv/repos/tech-dancer bash scripts/setup-boomtick-mcp.sh
-```
+The default checkout is `/srv/repos/boomtick`. agy discovers tool schemas
+from the server, so setup does not write a separate schema cache.
+Set `BOOMTICK_REPO_PATH` and `GITHUB_REPO` to change the target repository.
+In the container, BoomTick uses the exported `GITHUB_TOKEN`. Muse forwards
+it by reference; no token value is written to the generated configs.
 
-It links the live schemas from `/srv/repos/boomtick` (override with
-`BOOMTICK_CHECKOUT`), requires `boomtick-mcp` on PATH, and writes both
-`mcp_config.json` files. `GITHUB_TOKEN` is read from the environment
-when set and never written otherwise. The manual steps below remain as
-fallback. If Antigravity already lists a working `boomtick` plugin,
-skip this — a second `boomtick-mcp` server entry would only duplicate
-its tools.
+## 5. Configuring Browser MCP
 
-> **Important — Avoid Static Caches:** Never leave a static directory named `mcp/boomtick`. Always use a live symlink named `boomtick-mcp` pointing directly to `~/boomtick/mcp/.mcp/schemas`. This ensures tool schemas automatically update when contracts in boomtick change without schema drift or duplicate server registrations.
+The same generator installs one `browser-mcp` entry in each client, pinned
+in the shared manifest, and calls `scripts/setup-browser-mcp.sh` for the agy
+schemas and rules. No `browsermcp` alias is needed.
 
-### A. Symlink the Live Schemas
-
-```bash
-ln -sfn ~/boomtick/mcp/.mcp/schemas ~/.gemini/antigravity-cli/mcp/boomtick-mcp
-```
-
-### B. Binary Symlink
-
-```bash
-ln -sfn ~/boomtick/mcp/dist/index.js ~/.gemini/antigravity-cli/bin/boomtick-mcp
-# Or if installed globally:
-# ln -sfn $(which boomtick-mcp) ~/.gemini/antigravity-cli/bin/boomtick-mcp
-```
-
-### C. Configure mcp_config.json
-
-Add the server entry to both `~/.gemini/config/mcp_config.json` and `~/.gemini/antigravity-cli/mcp_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "boomtick-mcp": {
-      "command": "/home/<USER>/.gemini/antigravity-cli/bin/boomtick-mcp",
-      "args": [],
-      "env": {
-        "BOOMTICK_REPO_PATH": "/home/<USER>/boomtick",
-        "GITHUB_OWNER": "arii",
-        "GITHUB_REPO": "boomtick",
-        "GITHUB_TOKEN": "<YOUR_GITHUB_PERSONAL_ACCESS_TOKEN>",
-        "PATH": "/home/<USER>/boomtick/.venv/bin:/home/<USER>/.local/bin:/usr/local/bin:/usr/bin:/bin"
-      }
-    }
-  }
-}
-```
-
-### D. Automated Host Setup via td
-
-Alternatively, use the td CLI:
-
-```bash
-cd ~/boomtick
-source .venv/bin/activate
-td mcp install --host antigravity
-```
-
----
-
-## 5. Configuring Browser MCP (browser-mcp)
-
-Browser MCP connects Antigravity to the user's active Google Chrome instance, allowing web inspection, form interaction, screenshot capture, and navigation.
-
-### A. Create the Launcher Script
-
-Create `~/.gemini/antigravity-cli/bin/start_browsermcp.sh`:
-
-```bash
-#!/bin/bash
-exec npx -y @browsermcp/mcp@2.4.0 "$@"
-```
-
-> Pinned (#524): keep this version identical to the `browser-mcp` entry in
-> `terminal/pi-config/mcp.json`. To bump, check
-> https://github.com/BrowserMCP/mcp/releases, test locally, then update both
-> pins in one commit.
-
-Make it executable:
-
-```bash
-chmod +x ~/.gemini/antigravity-cli/bin/start_browsermcp.sh
-```
-
-### B. Declare in mcp_config.json
-
-Add `browser-mcp` and the `browsermcp` alias in `~/.gemini/config/mcp_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "browser-mcp": {
-      "command": "/home/<USER>/.gemini/antigravity-cli/bin/start_browsermcp.sh"
-    },
-    "browsermcp": {
-      "command": "/home/<USER>/.gemini/antigravity-cli/bin/start_browsermcp.sh"
-    }
-  }
-}
-```
-
-### C. Create Schema and Symlink Alias
-
-Create `~/.gemini/antigravity-cli/mcp/browser-mcp/browser.json`:
-
-```json
-{
-  "name": "browser",
-  "description": "Controls the user's Chrome. Runs one command per line, stopping at the first error. Actions print one ✓ line, reads print their output. Do many steps per call.\ngoto <url> | back | forward | reload\nclick <target>\nfill <target> \"<text>\" [--submit]\ntype \"<text>\"\npress <key>\nselect <target> \"<value>\"\ncheck <target> | uncheck <target>\nwait <ms> | wait --text \"<text>\" | wait <target>\ntab list | tab new [<url>] | tab select <id> | tab close\nsnapshot [<target>] [-i] [--depth N]\nfind \"<text>\"\nget text|value|count|url|title [<target>]\nscreenshot [<target>]\neval \"<js function>\"\nMore (help <command>): scroll, hover, drag, upload, dialog, console, requests, request\nTargets: e12 (a snapshot ref), getByRole('button', { name: 'Go' }), getByLabel/getByText/getByPlaceholder('…'), or CSS.\nQuote text with spaces: \"like this\".",
-  "parameters": {
-    "properties": {
-      "commands": {
-        "description": "Command lines, one per line",
-        "type": "string"
-      }
-    },
-    "required": [
-      "commands"
-    ],
-    "type": "object"
-  }
-}
-```
-
-Create `~/.gemini/antigravity-cli/mcp/browser-mcp/instructions.md`:
-
-```markdown
-Browser MCP controls the user's Chrome through the `browser` tool:
-1. Act in batches: put every step you can predict in one call (targets like getByLabel('Email') work without a snapshot).
-2. Look with `snapshot -i` or `find "<text>"`; read a whole page with `get text --max all`.
-3. Re-snapshot after navigating: refs from an older page fail.
-```
-
-Create the symlink alias:
-
-```bash
-ln -sfn ~/.gemini/antigravity-cli/mcp/browser-mcp ~/.gemini/antigravity-cli/mcp/browsermcp
-```
-
-### D. Chrome Extension Installation & Pairing
+### Chrome Extension Installation & Pairing
 
 1. Open Google Chrome.
 2. Install the **Browser MCP** extension from the Chrome Web Store.
@@ -397,14 +254,12 @@ pnpm -v    # 10.28.2
 # 2. Verify td CLI diagnostics
 td doctor
 
-# 3. Verify Boomtick MCP server starts cleanly
-/home/$USER/.gemini/antigravity-cli/bin/boomtick-mcp --help
+# 3. Verify the shared servers
+agy mcp list
+pi mcp list
+muse mcp list --user
 
-# 4. Verify Browser MCP server version
-/home/$USER/.gemini/antigravity-cli/bin/start_browsermcp.sh --version
-# Expected output: 2.3.0
-
-# 5. Verify portfolio test and media build
+# 4. Verify portfolio test and media build
 cd ~/portfolio
 pnpm run verify
 pnpm run build:media
@@ -436,7 +291,7 @@ bash scripts/verify-skills.sh
 ```
 
 The Compose `skills-provisioner` must succeed before terminal startup.
-Pi skills are built into the terminal image via `terminal/pi-config/skills`.
+The terminal startup runs the shared skill linker and MCP generator.
 To link from another checkout, set `AGENT_SKILLS_SOURCE` when running
 `bash scripts/setup-agent-skills.sh`.
 

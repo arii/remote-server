@@ -19,10 +19,10 @@ help:
 	@echo "Targets:"
 	@echo "  check-env            validate gh + docker compose + token presence"
 	@echo "  setup-gh-auth        persist gh CLI login from GH_TOKEN env"
-	@echo "  setup-boomtick-mcp   install Boomtick MCP server + schemas (needs gh-auth)"
-	@echo "  setup-browser-mcp    install Browser MCP launcher + schemas"
+	@echo "  setup-boomtick-mcp   configure shared BoomTick and Browser MCP servers"
+	@echo "  setup-browser-mcp    install Browser MCP schemas and rules for agy"
 	@echo "  setup-hooks          install tracked git hooks into checkouts"
-	@echo "  setup-mcp            gh-auth + all MCP pieces (boomtick, browser, tunnel)"
+	@echo "  setup-mcp            gh-auth + shared MCP setup"
 	@echo "  setup-all            setup-mcp + setup-hooks (full workstation setup)"
 	@echo "  bootstrap            first-boot hardening (must run as root)"
 	@echo "  lint                 bash -n + shellcheck over scripts/"
@@ -48,7 +48,7 @@ setup-hooks:
 	@$(call OK,setup-hooks done)
 
 # gh-auth first, then all MCP pieces.
-setup-mcp: setup-gh-auth setup-boomtick-mcp setup-browser-mcp
+setup-mcp: setup-boomtick-mcp
 	@$(call OK,setup-mcp done)
 
 # Full workstation setup.
