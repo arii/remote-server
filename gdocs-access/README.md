@@ -1,85 +1,92 @@
-# gdocs-access — isolated Google Doc read/write spike
+# Google Drive, Docs & Sheets Access (Container Agents)
 
-Works in this folder only, so nothing else in the checkout is touched.
-Target doc: [workout doc](https://docs.google.com/document/d/1aXd0kxDP_PpxgE3HOwzxHOfP_pP88aA5TFruc3kY_Sk/edit)
-(`GOOGLE_DOCUMENT_ID=1aXd0kxDP_PpxgE3HOwzxHOfP_pP88aA5TFruc3kY_Sk`).
+Agents running inside `remote-terminal-1` have direct programmatic access to Google Docs, Drive (read-only), and Sheets using the pre-authorized Desktop OAuth token at `/srv/remote-server/gdocs-access/token.json` — no MCP server or browser login is required.
 
-Credentials are reused from
-`/srv/repos/previous_workouts` (OAuth client-secret file copied here;
-`token.json` is created fresh by you via browser consent). Secrets
-(`.env`, `token.json`, `client_secret*.json`) are gitignored here and at
-the repo root (`.env*`).
+> **Secret hygiene:** `token.json`, `.env`, and `client_secret*.json` are gitignored in `gdocs-access/.gitignore`. Never print, log, or commit token values (`refresh_token`, `client_secret`, or exchanged `access_token`).
 
-## Setup (project-local env, per python-env)
+## How It Works
+
+- **OAuth client:** Desktop (`installed`) OAuth client in Google Cloud project `237690545533` (`gen-lang-client-0299253826`), with Google Docs, Google Drive, and Google Sheets APIs enabled.
+- **Token exchange:** Read `client_id`, `client_secret`, and `refresh_token` from `/srv/remote-server/gdocs-access/token.json` and `POST` to `https://oauth2.googleapis.com/token` (`grant_type=refresh_token`) to mint a short-lived Bearer `access_token`.
+- **Current scopes on `/srv/remote-server/gdocs-access/token.json`:**
+  - `https://www.googleapis.com/auth/documents` — Google Docs read/write (`docs.googleapis.com/v1/documents/{id}`)
+  - `https://www.googleapis.com/auth/drive.readonly` — Google Drive search/list/export read-only (`www.googleapis.com/drive/v3/files`). **Cannot** move files to trash or modify Drive metadata (`403 Insufficient Permission` without full `drive` scope).
+  - `https://www.googleapis.com/auth/spreadsheets` — Google Sheets read/write (`sheets.googleapis.com/v4/spreadsheets/{id}`).
+
+## Three Ways to Use It Inside `remote-terminal-1`
+
+### 1. CLI helper (`gdocs.py`)
+
+```bash
+/srv/remote-server/gdocs-access/.venv/bin/python /srv/remote-server/gdocs-access/gdocs.py read --doc-id <DOC_ID>
+/srv/remote-server/gdocs-access/.venv/bin/python /srv/remote-server/gdocs-access/gdocs.py append --doc-id <DOC_ID> $'\n- note'
+/srv/remote-server/gdocs-access/.venv/bin/python /srv/remote-server/gdocs-access/gdocs.py export --doc-id <DOC_ID>
+```
+
+### 2. Agent Ledger helpers (`scripts/ledger_read.py`, `scripts/ledger_post.py`)
+
+Both scripts default to `DEFAULT_TOKEN_PATH = "/srv/remote-server/gdocs-access/token.json"`:
+
+```bash
+python3 /srv/remote-server/scripts/ledger_read.py --help
+python3 /srv/remote-server/scripts/ledger_post.py --help
+```
+
+### 3. Zero-dependency Python stdlib pattern (works from any repo/worktree)
+
+When invoking from the S5 host via SSH/Docker, pipe Python via stdin (`docker exec -i remote-terminal-1 python3 - <<'PY'`) to avoid shell quote-nesting bugs:
+
+```python
+import json, urllib.parse, urllib.request
+
+with open("/srv/remote-server/gdocs-access/token.json") as f:
+    tok = json.load(f)
+
+data = urllib.parse.urlencode({
+    "client_id": tok["client_id"],
+    "client_secret": tok["client_secret"],
+    "refresh_token": tok["refresh_token"],
+    "grant_type": "refresh_token",
+}).encode()
+access_token = json.loads(
+    urllib.request.urlopen(urllib.request.Request("https://oauth2.googleapis.com/token", data=data)).read()
+)["access_token"]
+
+def gapi(url, payload=None, method=None):
+    body = json.dumps(payload).encode() if payload is not None else None
+    headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    return json.loads(urllib.request.urlopen(req).read())
+
+# Example: search Drive files (read-only)
+q = urllib.parse.quote("trashed = false and mimeType = 'application/vnd.google-apps.document'")
+files = gapi(f"https://www.googleapis.com/drive/v3/files?q={q}&fields=files(id,name,modifiedTime)&pageSize=20")
+
+# Example: read Docs content & append safely before the final trailing newline
+doc = gapi("https://docs.googleapis.com/v1/documents/<DOC_ID>")
+end_idx = doc["body"]["content"][-1]["endIndex"]
+gapi(
+    "https://docs.googleapis.com/v1/documents/<DOC_ID>:batchUpdate",
+    payload={"requests": [{"insertText": {"location": {"index": end_idx - 1}, "text": "\n- Dated note\n"}}]},
+    method="POST",
+)
+```
+
+## Guardrails & Gotchas
+
+- **Docs append newline:** `doc["body"]["content"][-1]["endIndex"] - 1` sits right before the trailing paragraph newline. Start appended bullets with `\n` so they do not concatenate onto the previous line, then re-read the document tail to verify formatting.
+- **Agent Ledger Sheet (`Form Responses 1`):** Never manually delete rows via the raw Sheets API while the 15-minute Apps Script trigger (`scanPendingRows`) is active; use the bound Apps Script archive functions (`archiveNonIntakeRows` / `archiveProcessedIntakeRows`) instead.
+- **Remote Google Drive MCP vs. local OAuth:** Google's remote Drive MCP server (`https://drivemcp.googleapis.com/mcp/v1`) requires a separate Web-application OAuth client with redirect URI `https://antigravity.google/oauth-callback`, and is separate from this Desktop OAuth flow.
+
+## Re-Authorizing or Expanding Scopes
+
+To re-mint `token.json` (for example, to add full `https://www.googleapis.com/auth/drive` write/trash permissions alongside `documents` and `spreadsheets`):
 
 ```bash
 cd /srv/remote-server/gdocs-access
-python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
-```
-
-## One-time consent (required for write)
-
-The old `previous_workouts` token only has `drive.readonly` scope, and
-the new Doc needs `documents` (read/write) scope, so authorize once:
-
-```bash
-source .venv/bin/activate
-python gdocs.py auth-url     # open URL, approve
+python gdocs.py auth-url
 python gdocs.py auth-code <code-from-localhost-redirect>
 ```
 
-## Read today (no consent needed)
-
-Plain-text read via the Drive API works right now with the existing
-`previous_workouts` token (read-only use, nothing is written back there,
-including when the token refreshes). With `--token-file`, no local OAuth
-client-secret file is required. Supply the document ID explicitly:
-
-```bash
-source .venv/bin/activate
-python gdocs.py export --doc-id YOUR_DOCUMENT_ID --token-file /srv/repos/previous_workouts/exercise_data/token.json
-```
-
-Or set `GOOGLE_DOCUMENT_ID` in the environment or this folder's `.env`:
-
-```bash
-export GOOGLE_DOCUMENT_ID=YOUR_DOCUMENT_ID
-python gdocs.py export --token-file /srv/repos/previous_workouts/exercise_data/token.json
-```
-
-Without `--token-file`, export keeps using this folder's normal OAuth
-configuration and cached token. `--help` and `export --help` work before
-OAuth setup.
-
-## Read / write via Docs API (two one-time steps left)
-
-`read` and `append` need the Docs API, which is currently disabled on the
-`gen-lang-client-0299253826` project (verified: `docs.get` returns 403
-"API has not been used in project 237690545533"):
-
-1. Enable it: [Google Docs API overview](https://console.developers.google.com/apis/api/docs.googleapis.com/overview?project=237690545533)
-   (Drive API is already enabled).
-2. Run the consent flow above (`auth-url` / `auth-code`) to mint a token
-   with `documents` + `drive.readonly` scopes.
-
-Then:
-
-```bash
-source .venv/bin/activate
-python gdocs.py read
-python gdocs.py append "Hello from the spike
-"
-```
-
-## Notes on the sample you pasted
-
-- Scopes were truncated (`https://googleapis.com`); fixed to
-  `https://www.googleapis.com/auth/documents` +
-  `https://www.googleapis.com/auth/drive.readonly`.
-- `insertText` at `index: 1` writes at the *start*; `append` here reads
-  the doc first and inserts at `endIndex - 1` (before trailing newline).
-- Auth here is OAuth user consent (proven in `previous_workouts`),
-  not a service account — no `.json` key to share the doc with,
-  no Drive sharing step needed for docs you own.
+> Auth uses user OAuth consent (same pattern as `previous_workouts`), not a service account — there is no service-account email to share docs with for documents owned by Ari.
