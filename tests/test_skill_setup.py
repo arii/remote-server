@@ -41,3 +41,41 @@ class SkillSetupTests(unittest.TestCase):
             invalid = subprocess.run(command, capture_output=True, text=True)
             self.assertNotEqual(invalid.returncode, 0)
             self.assertIn(f"cannot read skill lock: {lock}", invalid.stderr)
+
+    def test_linker_replaces_hello_links_with_the_same_skill_in_each_client(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            home = Path(scratch)
+            source = home / "provisioned"
+            source.mkdir()
+            skill = Path(".agents/skills/boomtick").resolve()
+            (source / "boomtick").symlink_to(skill)
+            client_dirs = [
+                home / ".gemini/config/skills",
+                home / ".pi/agent/skills",
+                home / ".config/muse/skills",
+            ]
+            for client in client_dirs:
+                client.mkdir(parents=True)
+                (client / "boomtick").symlink_to(
+                    "/srv/repos/hello/.agents/skills/boomtick"
+                )
+                (client / "retired").symlink_to(
+                    "/srv/repos/hello/.agents/skills/retired"
+                )
+                (client / "personal").symlink_to(skill)
+            env = {
+                **os.environ,
+                "TARGET_HOME": str(home),
+                "AGENT_SKILLS_SOURCE": str(source),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "PI_CODING_AGENT_DIR": str(home / ".pi/agent"),
+            }
+            subprocess.run(
+                ["bash", "scripts/setup-agent-skills.sh"], env=env, check=True
+            )
+            for client in client_dirs:
+                self.assertEqual(
+                    (client / "boomtick/SKILL.md").resolve(), skill / "SKILL.md"
+                )
+                self.assertFalse((client / "retired").is_symlink())
+                self.assertEqual((client / "personal").readlink(), skill)

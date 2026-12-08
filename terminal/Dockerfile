@@ -209,15 +209,10 @@ COPY terminal/config.kdl /root/.config/zellij/config.kdl
 # edit inside the volume or recreate it (recreating loses sessions).
 COPY terminal/pi-config/models.json /root/.pi/agent/models.json
 COPY terminal/pi-config/settings.json /root/.pi/agent/settings.json
-# BoomTick MCP server entry (see docs/pi-setup.md § BoomTick MCP tools).
-# Same volume-seeding caveat as above: an existing pi-data volume does
-# NOT pick this up — copy it in with docker cp (see the doc).
-COPY terminal/pi-config/mcp.json /root/.pi/agent/mcp.json
 # Agent brief: standing instructions for Pi (see docs/pi-setup.md § Agent brief).
 # Same volume-seeding caveat: copy it into an existing pi-data volume.
 COPY terminal/pi-config/APPEND_SYSTEM.md /root/.pi/agent/APPEND_SYSTEM.md
 COPY terminal/pi-config/AGENTS.md /root/.pi/agent/AGENTS.md
-COPY terminal/pi-config/skills /root/.pi/agent/skills
 
 # Cross-repo BoomTick skills auto-discovery for CLI coding agents (agy, kiro-cli)
 # regardless of cwd (/srv/remote-server vs /srv/repos/*). Targets resolve through

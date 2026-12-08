@@ -30,7 +30,7 @@
       }
     }
   },
-  "terminal/pi-config/mcp.json": {
+  "terminal/mcp-servers.json": {
     "type": "object",
     "required": ["mcpServers"],
     "forbidSubstring": "@latest",

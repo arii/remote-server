@@ -11,8 +11,7 @@
         "GITHUB_APP_PRIVATE_KEY": "!cat /srv/remote-server/boomtick.2026-10-28.private-key.pem",
         "GITHUB_OWNER": "arii",
         "GITHUB_PRIVATE_KEY": "!cat /srv/remote-server/boomtick.2026-10-28.private-key.pem",
-        "GITHUB_REPO": "tech-dancer",
-        "GITHUB_TOKEN": "${GITHUB_TOKEN}"
+        "GITHUB_REPO": "tech-dancer"
       },
       "exposure": "direct",
       "toolExposure": {
@@ -32,7 +31,7 @@
       }
     },
     "browser-mcp": {
-      "$comment": "browsermcp pinned (#524): bump deliberately — check https://github.com/BrowserMCP/mcp/releases, test locally, then update this pin AND the docs/workstation-onboarding.md shim to the same version in one commit.",
+      "$comment": "browsermcp pinned (#524): bump deliberately \u2014 check https://github.com/BrowserMCP/mcp/releases, test locally, then update this pin AND the docs/workstation-onboarding.md shim to the same version in one commit.",
       "args": [
         "-y",
         "@browsermcp/mcp@2.4.0"

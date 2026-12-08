@@ -112,7 +112,7 @@ Baked into the terminal image (`/usr/local/bin/`):
 ### Selective tool exposure in `mcp.json`
 
 Tool exposure can also be configured per MCP server via `toolExposure` in
-`terminal/pi-config/mcp.json` (inside the container: `/root/.pi/agent/mcp.json`):
+the shared `terminal/mcp-servers.json` template (generated inside the container as `/root/.pi/agent/mcp.json`):
 
 ```json
 {
@@ -147,7 +147,7 @@ Pi flags can also override tool visibility on demand:
 Pi also loads the BoomTick MCP server (built from boomtick main in
 `terminal/Dockerfile` via `BOOMTICK_CLI_REF=main` and run from
 the baked `/usr/local/bin/boomtick-mcp` binary declared in
-`terminal/pi-config/mcp.json`), configured with `"exposure": "direct"` and
+`terminal/mcp-servers.json`), configured with `"exposure": "direct"` and
 `"toolExposure": {"*.*": "hidden"}` so the 11 underscore-named tools are
 declared directly to the model without duplicate dot-alias collisions or
 QuickJS `codemode` indirection. It adds structured tools Pi's built-ins
@@ -165,15 +165,13 @@ don't have:
 
 ### Single-repo scoping — read this before use
 
-One server entry targets **one** repo: the baked entry points at
-`arii/tech-dancer` checked out at `/srv/repos/tech-dancer` (the repo the
-server was built for). To retarget, edit `/root/.pi/agent/mcp.json`
-inside the volume and `/reload` in Pi; for a second repo, add a second
-server entry with its own `GITHUB_REPO` / `BOOMTICK_REPO_PATH`.
+Use the MCP tool's explicit `repo` override for repository-specific calls.
+To change the common default, run `scripts/setup-boomtick-mcp.sh` with
+`GITHUB_REPO` and `BOOMTICK_REPO_PATH` set, then `/reload` in Pi.
 
 ### What the server needs (all wired in compose already)
 
-- **The checkout:** `~/repos/tech-dancer` on the host, mounted at
+- **The checkout:** `~/repos/boomtick` on the host, mounted at
   `/srv/repos` (see § repos below). Clone it over SSH so pushes use
   your key. The server runs `td config view` at startup with cwd set
   to this checkout — if the directory doesn't exist, Node reports it
@@ -207,12 +205,10 @@ server entry with its own `GITHUB_REPO` / `BOOMTICK_REPO_PATH`.
 ```bash
 mkdir -p ~/repos
 grep -q github.com ~/.ssh/known_hosts || ssh-keyscan github.com >> ~/.ssh/known_hosts
-cd ~/repos && git clone git@github.com:arii/tech-dancer.git
+cd ~/repos && git clone git@github.com:arii/boomtick.git
 # add BOOMTICK_GITHUB_TOKEN=<fine-grained PAT, repo scope> to .env
 docker compose pull terminal && docker compose up -d terminal
-# The pi-data volume predates mcp.json, so copy it in (image re-seed
-# only happens on volume creation):
-docker cp terminal/pi-config/mcp.json remote-terminal-1:/root/.pi/agent/mcp.json
+# Shared MCP config and skill links are generated automatically at terminal startup.
 ```
 
 Then in Pi: `/mcp` should list `boomtick` as connected. Verify with a

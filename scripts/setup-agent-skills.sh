@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Link provisioned skills into CLI agent engines:
 # - Antigravity CLI (AGY): ~/.gemini/config/skills/
-# - Claude / Muse: ~/.claude/skills/
-# - Copilot: ~/.copilot/skills/
+# - Pi: ~/.pi/agent/skills/
+# - Muse: ~/.config/muse/skills/
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -31,18 +31,31 @@ if [[ "${#skills[@]}" -eq 0 ]]; then
   exit 1
 fi
 
+TARGET_HOME="${TARGET_HOME:-$HOME}"
 TARGET_DIRS=(
-  "$HOME/.gemini/config/skills"
-  "$HOME/.claude/skills"
-  "$HOME/.copilot/skills"
+  "$TARGET_HOME/.gemini/config/skills"
+  "${PI_CODING_AGENT_DIR:-$TARGET_HOME/.pi/agent}/skills"
+  "${XDG_CONFIG_HOME:-$TARGET_HOME/.config}/muse/skills"
+  "$TARGET_HOME/.claude/skills"
+  "$TARGET_HOME/.copilot/skills"
 )
 
 linked=0
 for target_dir in "${TARGET_DIRS[@]}"; do
   mkdir -p "$target_dir"
+  for link in "$target_dir"/*; do
+    [[ -L "$link" ]] || continue
+    case "$(readlink "$link")" in
+      /srv/repos/hello/.agents/skills/*) rm -- "$link" ;;
+    esac
+  done
   for skill_path in "${skills[@]}"; do
     skill_name="${skill_path##*/}"
-    ln -sfnT "$skill_path" "$target_dir/$skill_name"
+    dest="$target_dir/$skill_name"
+    if [[ -d "$dest" && ! -L "$dest" ]] && diff -qr "$skill_path" "$dest" >/dev/null; then
+      rm -r -- "$dest"
+    fi
+    ln -sfnT "$skill_path" "$dest"
     linked=$((linked + 1))
   done
 done

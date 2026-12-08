@@ -334,7 +334,7 @@ Add explicit MCP navigation instructions to `terminal/pi-config/APPEND_SYSTEM.md
 
 #### 2. Verify `mcp.json` Server Configuration
 
-Ensure your `terminal/pi-config/mcp.json` cleanly isolates `boomtick` without naming aliases:
+Ensure your `terminal/mcp-servers.json` cleanly isolates `boomtick` without naming aliases:
 
 ```json
 {
