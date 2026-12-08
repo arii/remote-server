@@ -15,7 +15,7 @@
 #
 # swarm is intentionally NOT in this lock: it is a project skill now
 # (tracked at .agents/skills/swarm/SKILL.md with the quickjs-missing
-# fallback), reviewed via PRs like lane-coder — provisioning must never
+# fallback), reviewed via PRs — provisioning must never
 # overwrite the tracked copy with upstream (#1176).
 #
 # Sources: public GitHub repos plus arii/skills (PRIVATE, owner Ari, standard
@@ -25,8 +25,8 @@
 # Without access to a private source the entry fails (or warns with
 # --fail-open) and the rest still provision.
 #
-# Tracked project skills (e.g. lane-coder, swarm, and locked ones such as
-# td-tools, lane-orchestrator, independent-tests) are skipped: their
+# Tracked project skills (e.g. swarm, and locked ones such as td-tools and
+# independent-tests) are skipped: their
 # .agents/skills/<name> is git-tracked and is never overwritten (#1176).
 # Their lock pins record the upstream copy and are checked by
 # verify-skills.sh --check-upstream.
@@ -121,6 +121,6 @@ if ! bash "$ROOT/scripts/verify-skills.sh"; then
   fail "post-install verification failed"
 fi
 
-if [[ -f "$ROOT/scripts/setup-agent-skills.sh" ]]; then
-  bash "$ROOT/scripts/setup-agent-skills.sh" || true
+if ! bash "$ROOT/scripts/setup-agent-skills.sh"; then
+  fail "agent-level skill setup failed"
 fi

@@ -439,7 +439,7 @@ docker compose up -d --build buttons
 bash scripts/verify-skills.sh
 ```
 
-**Private skills source (`arii/skills`, owner Ari).** Six skills are pinned from
+**Private skills source (`arii/skills`, owner Ari).** Five skills are pinned from
 the private repo `arii/skills` (layout `skills/<name>/SKILL.md`) in
 `skills-lock.json` at a full commit `ref`. `provision-skills.sh` fetches them
 over plain HTTPS git, so it needs git credentials with read access to that repo
@@ -447,13 +447,11 @@ over plain HTTPS git, so it needs git credentials with read access to that repo
 `--fail-open` and continues.
 
 - Skills whose `.agents/skills/<name>` is git-tracked (`td-tools`,
-  `lane-orchestrator`, `independent-tests`, `lane-coder`, `swarm`) are never
+  `independent-tests`, `swarm`) are never
   overwritten by provisioning, and local `verify-skills.sh` and `--repin` leave
   them alone. Their lock pins record the upstream copy for `--check-upstream`.
   Local verify prints `TRACKED-DRIFT` (a warning, never a failure) when the
-  tracked file's hash differs from its pin. `lane-orchestrator` currently
-  drifts: the in-repo copy is intentionally kept as is, and Ari decides whether
-  to update it to the pinned upstream version or re-pin to match it.
+  tracked file's hash differs from its pin.
 - Bump a pin: set the new 40-char `ref` for the entry, run
   `bash scripts/provision-skills.sh`, then `npm run skills:repin`, review the
   lock diff and commit it.
