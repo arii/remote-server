@@ -10,8 +10,7 @@
     ".agents/**",
     ".claude/**",
     ".github/skills/**",
-    "backend/api/routers/vendor/**",
-    "chrome-extension/**"
+    "backend/api/routers/vendor/**"
   ],
   "rules": {
     "unused-export": "warn",

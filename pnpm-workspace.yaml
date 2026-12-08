@@ -1,10 +1,9 @@
 # Single-lockfile monorepo: root scripts package + frontend SPA +
-# chrome-extension unit-test package. The root pnpm-lock.yaml governs all
+# Buttons Pair package. The root pnpm-lock.yaml governs all
 # workspaces; no nested lockfiles.
 packages:
   - .
   - frontend
-  - chrome-extension
   - buttons-pair
 
 # Matches the previous Dockerfile SPA-stage override (esbuild native

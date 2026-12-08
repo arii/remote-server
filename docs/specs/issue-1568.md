@@ -14,7 +14,7 @@ Implement a persistent header in the queue console that displays the active issu
 ### Forbidden Files
 * `deep-agent/cli_fallback.py`
 * `deep-agent/coder.py`
-* `chrome-extension/eval/last-run.json`
+* The LocalForm AI eval baseline (now in [arii/localform-ai](https://github.com/arii/localform-ai/blob/main/eval/last-run.json)).
 
 ## Implementation Plan
 1. Modify `backend/api/routers/agent_control.py` to expose a new endpoint or update the existing state response to include `current_issue_id`, `phase`, `phase_start_time`, and `last_activity_timestamp`.

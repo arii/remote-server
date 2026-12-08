@@ -11,7 +11,7 @@
 5. History: unified ledger of jobs and webhooks, plus health and traces.
 6. Model routing (task-based predictive routing: capable free tiers first, strong tier for complex specs; no blind failure waterfalls) and cost tracking (`twt`, TokensWithTaste).
 7. Phone-friendly terminal behind GitHub OAuth (ttyd, zellij, Caddy).
-9. LocalForm AI (`chrome-extension/`): hybrid AI form and job-application filling workflow. Kept and built on.
+9. LocalForm AI, the hybrid AI form and job-application filling extension, now lives in [arii/localform-ai](https://github.com/arii/localform-ai).
 12. Webhook auto-pull, certbot hook and Tailscale access.
 
 ## Reconfigure
@@ -29,7 +29,7 @@ Run the smoke tests on the S5 host, which has docker, openssl and pytest:
 
 - Backend: `PYTHONPATH=./deep-agent python3 -m unittest discover -s backend/tests` (sandbox baseline: 1633 pass, 4 skipped at #1521).
 - Frontend: `pnpm --filter frontend test` (1380 pass).
-- Extensions: `pnpm run test:extension` (buttons-pair 31, chrome-extension 65 pass).
+- Buttons Pair: `pnpm run test:extension`.
 - Static checks: `npm run compile-check && npm run lint:python`.
 - Root suite: `PYTHONPATH=./deep-agent python3 -m unittest discover -s tests`. The sandbox run had 1552 tests, 6 docker-only errors and 28 skipped. Tests that need openssl or docker (`test_certbot_deploy_hook`, `test_durability`, `test_browser_relay`) cannot run there. Confirm these pass on S5.
 
@@ -44,7 +44,7 @@ Fixed in PR #1515. Refactor #1483 moved model construction into `model_router.bu
 
 ## Cleanup (gated on PR review)
 
-`chrome-extension/` and `gdocs-access/` stay in `main`.
+`gdocs-access/` stays in `main`.
 
 Done, by owner approval, deleted from origin: 71 branches whose PRs were merged with a tip equal to the merged PR head; 5 closed-unmerged branches (#803, #1420, #1074, #365, #367, each closed with a written reason as a duplicate or supersession); and `skill/gemini-repo-ask`, `fix/timeline-failure-details-1453` and `single-canonical-repo-path-2090810062843671711`. All are recoverable from `refs/pull/<n>/head` and from `archive/pre-cleanup` at `7f3a2cc`.
 
@@ -56,7 +56,7 @@ Held for a decision (3 branches); none are pruned until the exact diff and file 
 
 - `s5-heal-rescue`: one Nov 16 commit adding modifier-key handling in `backend/api/routers/browser_view.py`. `main` has similar `_MODIFIER_MASK` code, so it is probably superseded (unconfirmed).
 - `docs/operator-notes-batch-d`: a 10-line Batch D note appended to `docs/operator-comments-2026-11-06.md`, which #1516 deleted from `main`.
-- `feat/localform-ai-chrome-extension-untracked`: 7 commits, Nov 10 to 13. The extension landed as #1277 and #1315, but this tip differs in `sidepanel.js` and has a 3,301-line prototype, `chrome-extension/localform_ai_7_phase_chrome_extension_suite_builder.tsx`. The owner keeps `chrome-extension/`.
+- The historical LocalForm AI prototype branch is still held for review; active extension development moved to [arii/localform-ai](https://github.com/arii/localform-ai).
 
 ### Open items
 

@@ -1,7 +1,6 @@
 # Buttons pair
 
-Requires Chrome 116+. This is separate from LocalForm; nothing under
-`chrome-extension/` is used or changed.
+Requires Chrome 116+. Buttons Pair is independent of the [LocalForm AI extension](https://github.com/arii/localform-ai).
 
 1. Open `chrome://extensions`, enable Developer mode, click **Load unpacked**,
    and select this `buttons-pair/` directory. No build is needed.
@@ -51,5 +50,4 @@ Buttons data volume. Credential masking covers recognized snapshot fields;
 screenshots and other page content may still contain sensitive information.
 
 Development: `pnpm --filter buttons-pair lint` and
-`pnpm --filter buttons-pair test`. Root lint and extension tests include these;
-the existing extension CI job runs them alongside LocalForm.
+`pnpm --filter buttons-pair test`. The Buttons Pair CI job runs both.

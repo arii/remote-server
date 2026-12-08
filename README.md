@@ -120,7 +120,7 @@ not establish host deployment or live-service health.
 - `backend/agents/`: console chat, review helpers, and analysis agents. Model routing and run ledger live in `backend/shared/`.
 - `terminal/`: terminal image, zellij configuration, CLI tools and retained
   Pi configuration; `docker-compose.yml`: services, mounts and environment.
-- `chrome-extension/`, `buttons-pair/`: browser pairing and control.
+- `buttons-pair/`: browser pairing and control.
 - `scripts/`: host setup, verification and maintenance scripts.
 - [Access and threat model](docs/remote-access.md),
   [durability](docs/durability.md), [browser setup](docs/browser-setup.md),
