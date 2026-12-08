@@ -5,6 +5,37 @@ This guide details how to configure a new machine from scratch to run the engine
 > [!IMPORTANT]
 > **S5 home server exception:** This guide is for onboarding a separate developer workstation, **not** the S5 host. On S5, never install Node, pnpm, Python venvs, MCP servers, or coding CLIs (`pi`, `muse`, `kiro-cli`, `copilot`) on the host (`/home/ari`). All S5 coding agents and repository commands run exclusively inside the `remote-terminal-1` Docker container defined in `docker-compose.yml` and `terminal/Dockerfile` (host exceptions: `momentum-ws`, `claude`, and temporarily `sf-promises` until Archil FUSE works inside `remote-terminal-1`).
 
+## S5 container workspace smoke
+
+Run this **inside `remote-terminal-1`**, using the container's user and image
+toolchain, not the S5 host's `ari` account or a copied host virtualenv. Use a
+new worktree so builds and caches are writable without changing the ownership
+of the mounted checkout. From `/srv/remote-server`:
+
+```sh
+scratch=$(mktemp -d /srv/repos/.worktrees/remote-server-smoke.XXXXXX)
+git worktree add --detach "$scratch/checkout" origin/main
+cd "$scratch/checkout"
+/opt/venvs/td/bin/python -m pip check
+export PATH="/opt/venvs/td/bin:$PATH"
+python3 -m pytest -q tests/test_skill_setup.py
+tests/e2e/run.sh
+bash scripts/check-format-diff.sh && npm run lint
+pnpm --filter frontend test
+npm run test:extension
+```
+
+Use a candidate ref instead of `origin/main` when verifying a change. The E2E
+runner builds the frontend and starts a scratch backend, checks its
+`/health`, and runs console flows. It does not restart any container.
+`test:extension` tests **Buttons Pair**; this checkout no longer owns
+`chrome-extension/`. For laptop Chrome setup, see
+[BrowserMCP pairing](browser-mcp-pairing.md); pairing is not part of this smoke.
+
+The live [Buttons state volume](buttons.md#state-volume) is separate from
+scratch tests. Check it with `sh scripts/buttons-volume-check.sh` inside the
+terminal container, never by creating or changing `/var/lib/buttons` on the host.
+
 ---
 
 ## 1. System Prerequisites & Base Tooling

@@ -2,6 +2,12 @@
 // Playwright loads this by glob/config, not by import — unreachable in fallow's graph by design.
 import { expect, test } from '@playwright/test';
 
+test('serves health from the isolated console backend', async ({ request }) => {
+  const result = await request.get('/health');
+  expect(result.status()).toBe(200);
+  expect(await result.json()).toMatchObject({ ok: true });
+});
+
 test.describe('chat-first home', () => {
   test('opens on the conversation with the status strip above the composer', async ({ page }) => {
     await page.goto('/');

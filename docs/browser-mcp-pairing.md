@@ -22,15 +22,21 @@ remaining stable across container recreates without tracking container IPs.
    Chrome and pin it to the toolbar.
 2. **If using Chrome on S5 directly:** no SSH tunnel or host systemd unit is
    needed — the extension connects directly to `127.0.0.1:9010`.
-3. **If using Chrome on your laptop:** join the tailnet on the laptop
-   (Tailscale app, same account as the S5) and open an SSH tunnel forwarding
-   to S5 loopback while pairing:
+3. **If using Chrome on your laptop:** join the tailnet on the laptop.
+   From a checkout of this repo on a Linux laptop with systemd user services,
+   run:
 
    ```sh
-   ssh -N -L 9010:127.0.0.1:9010 ari@100.85.113.67
+   bash scripts/setup-browsermcp-tunnel.sh
    ```
 
-   No `TERMINAL_IP` lookup and no host daemon are required.
+   The installer enables the user service and verifies the relay. Set
+   `S5_SSH_TARGET` at install time to use a different SSH target. On a laptop
+   without systemd, run the same forward in the foreground:
+
+   ```sh
+   ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:9010:127.0.0.1:9010 ari@100.98.78.1
+   ```
 
 4. In any S5 agent (`pi`, `muse`, `agy`), ask it to open a page. The first time,
    click **Allow** in the extension popup after matching the six-digit code.
