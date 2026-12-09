@@ -32,7 +32,7 @@
     },
     "google-drive": {
       "command": "/srv/remote-server/gdocs-access/.venv/bin/python",
-      "args": ["gdocs-access/drive_mcp.py"],
+      "args": ["/srv/remote-server/gdocs-access/drive_mcp.py"],
       "env": {},
       "exposure": "direct"
     },
