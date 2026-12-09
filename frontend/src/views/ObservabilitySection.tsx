@@ -26,29 +26,31 @@ export function StackHealth() {
   const status = (items: { status: string }[]) => items.every((item) => item.status === 'ok') ? 'OK' : 'Failed';
   return (
     <section aria-label="Stack & Ledger Health" data-testid="now-stack-health" className="health">
-      <h2>Stack &amp; Ledger Health</h2>
-      {unavailable && <p role="alert">S5 stack health is unavailable.</p>}
-      {!unavailable && !checks && <p role="status">Checking S5 stack health…</p>}
-      {checks && ledger && (
-        <>
-          <p>
-            Agent Ledger: {ledger.status === 'ok' ? `PENDING ${ledger.PENDING} · FAILED ${ledger.FAILED}` : 'Counts unavailable'}
-            {' · '}Docs OAuth: {status([checks.google_oauth_refresh, checks.agent_ledger_inbox, checks.factory_plan_tracker])}
-            {' · '}TwT: {status([checks.twt_models, checks.twt_receipts])}
-            {' · '}MCP Parity: {status([checks.terminal_td_mcp_parity])}
-          </p>
-          {snapshot.status === 'error' && (
-            <div role="alert">
-              S5 stack health check failed.
-              <ul>
-                {Object.entries(checks).filter(([, check]) => check.status !== 'ok').map(([name, check]) => (
-                  <li key={name}>{name.replace(/_/g, ' ')}: {check.diagnostic ?? check.status}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </>
-      )}
+      <div>
+        <h2>Stack &amp; Ledger Health</h2>
+        {unavailable && <p role="alert">S5 stack health is unavailable.</p>}
+        {!unavailable && !checks && <p role="status">Checking S5 stack health…</p>}
+        {checks && ledger && (
+          <>
+            <p>
+              Agent Ledger: {ledger.status === 'ok' ? `PENDING ${ledger.PENDING} · FAILED ${ledger.FAILED}` : 'Counts unavailable'}
+              {' · '}Docs OAuth: {status([checks.google_oauth_refresh, checks.agent_ledger_inbox, checks.factory_plan_tracker])}
+              {' · '}TwT: {status([checks.twt_models, checks.twt_receipts])}
+              {' · '}MCP Parity: {status([checks.terminal_td_mcp_parity])}
+            </p>
+            {snapshot.status === 'error' && (
+              <div role="alert">
+                S5 stack health check failed.
+                <ul>
+                  {Object.entries(checks).filter(([, check]) => check.status !== 'ok').map(([name, check]) => (
+                    <li key={name}>{name.replace(/_/g, ' ')}: {check.diagnostic ?? check.status}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </>
+        )}
+      </div>
     </section>
   );
 }
