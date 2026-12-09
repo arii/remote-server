@@ -35,7 +35,7 @@ export default async function twtRoute(pi) {
 
   const server = createServer(async (incoming, outgoing) => {
     const fail = (status, message) => {
-      if (outgoing.destroyed) return;
+      if (outgoing.destroyed || outgoing.headersSent || outgoing.writableEnded) return;
       outgoing.writeHead(status, { "Content-Type": "application/json" });
       outgoing.end(JSON.stringify({ error: { message } }));
     };
@@ -73,13 +73,16 @@ export default async function twtRoute(pi) {
         for await (const chunk of response) chunks.push(chunk);
         if (status !== 200) return fail(status, `TwT returned HTTP ${status}`);
         const events = completionEvents(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        if (outgoing.destroyed || outgoing.writableEnded) return;
         outgoing.writeHead(200, { "Content-Type": "text/event-stream" });
         outgoing.end(events);
       } catch {
         fail(502, "TwT returned an invalid completion response");
       }
     });
-    outgoing.on("close", () => upstream.destroy());
+    outgoing.on("close", () => {
+      if (!outgoing.writableEnded) upstream.destroy();
+    });
     upstream.setTimeout(120_000, () => upstream.destroy(new Error("TwT request timed out")));
     upstream.on("error", () => fail(502, "Pi could not complete the request over the TwT socket"));
     upstream.end(payload);
