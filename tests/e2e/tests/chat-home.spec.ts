@@ -21,6 +21,9 @@ test.describe('chat-first home', () => {
   });
 
   test('strip tap opens Review; the top bar reaches Briefing without a drawer switcher', async ({ page }) => {
+    const briefing = page.waitForResponse(
+      (response) => response.url().endsWith('/api/briefing?repo=remote-server'),
+    );
     await page.goto('/');
     await page.getByTestId('status-strip').click();
     const drawer = page.getByTestId('triage-drawer');
@@ -30,6 +33,18 @@ test.describe('chat-first home', () => {
     await drawer.getByTestId('triage-close').click();
     await page.getByTestId('nav-briefing').click();
     await expect(page.getByTestId('triage-drawer').getByTestId('briefing-view')).toBeVisible();
+    const response = await briefing;
+    expect(response.status()).toBe(200);
+    const snapshot = await response.json();
+    expect(snapshot.fixture).not.toBe(true);
+    const numbers = snapshot.prs.map((pr: { number: number }) => pr.number).sort();
+    expect(numbers).toContain(103);
+    expect(snapshot.overlaps).toEqual(numbers.length < 2 ? [] : numbers.map((number: number) => ({
+      number,
+      with: numbers.filter((peer: number) => peer !== number),
+      files: ['tests/e2e/seed.txt'],
+    })));
+    expect(snapshot.conf_err).toBe('');
   });
 
   test('the top bar opens every triage destination directly', async ({ page }) => {

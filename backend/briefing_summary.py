@@ -285,51 +285,48 @@ def _normalize_review(raw):
     )
 
 
-def _overlap_prs(node, out, in_conf=False):
-    """Collect {number: {"files": [...], "with": [...]}} from a
-    detect-conflicts payload of unknown shape.
+def _pull_items(number, kind):
+    pages, raw, error = run_json(
+        [
+            "gh",
+            "api",
+            f"repos/{REPO_GH}/pulls/{number}/{kind}?per_page=100",
+            "--paginate",
+            "--slurp",
+        ],
+        30,
+    )
+    if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
+        return None, raw, error or "unexpected response"
+    return [item for page in pages for item in page], raw, ""
 
-    NOTE on naming: `td gh detect-conflicts` does not detect merge
-    conflicts — it detects file overlap between open PRs (two PRs
-    touching the same paths). A dict counts when it pairs a PR number
-    (or a 'prs' list of PR numbers, as td emits) with a truthy overlap
-    indicator (a files list, hasConflicts) or when it sits inside a
-    conflicts list — e.g. {"conflicts": [{"prs": [4814, 4826],
-    "files": ["package.json"]}]}. "with" holds the other PR numbers
-    paired in the same dict. Unknown shapes yield nothing rather than
-    a guessed overlap."""
-    if isinstance(node, dict):
-        num = getf(node, "pr", "prNumber", "pr_number", "number")
-        nums = [num] if isinstance(num, int) else []
-        prs_val = node.get("prs")
-        if isinstance(prs_val, list):
-            nums.extend(n for n in prs_val if isinstance(n, int))
-        files = []
-        for key in ("conflicts", "conflictedFiles", "conflicted_files", "files"):
-            val = node.get(key)
-            if isinstance(val, list) and val and key != "conflicts":
-                files = [str(v) for v in val]
-            elif isinstance(val, str) and val:
-                files = [val]
-        flag = node.get("hasConflicts", node.get("has_conflicts"))
-        if nums and (files or flag is True or in_conf):
-            for n in nums:
-                entry = out.setdefault(n, {"files": [], "with": []})
-                for f in files:
-                    if f not in entry["files"]:
-                        entry["files"].append(f)
-                for peer in nums:
-                    if peer != n and peer not in entry["with"]:
-                        entry["with"].append(peer)
-        for key, val in node.items():
-            _overlap_prs(
-                val,
-                out,
-                in_conf or key in ("conflicts", "conflictedFiles", "conflicted_files"),
-            )
-    elif isinstance(node, list):
-        for item in node:
-            _overlap_prs(item, out, in_conf)
+
+def _fetch_overlaps(prs):
+    """Find shared files across the open PRs already listed for Briefing."""
+    numbers = [pr["number"] for pr in prs if isinstance(pr.get("number"), int)]
+    if len(numbers) < 2:
+        return {}, "", ""
+    prs_by_file = {}
+    for number in numbers:
+        files, _, error = _pull_items(number, "files")
+        if not isinstance(files, list) or any(
+            not isinstance(row, dict) or not isinstance(row.get("filename"), str)
+            for row in files
+        ):
+            return {}, "", f"PR #{number} files: {error or 'unexpected response'}"
+        for row in files:
+            prs_by_file.setdefault(row["filename"], set()).add(number)
+    overlaps = {}
+    for filename, peers in sorted(prs_by_file.items()):
+        if len(peers) < 2:
+            continue
+        for number in peers:
+            entry = overlaps.setdefault(number, {"files": [], "with": set()})
+            entry["files"].append(filename)
+            entry["with"].update(peers - {number})
+    for entry in overlaps.values():
+        entry["with"] = sorted(entry["with"])
+    return overlaps, json.dumps(overlaps, sort_keys=True), ""
 
 
 PR_LIST_FIELDS = (
@@ -398,7 +395,11 @@ def fetch():
         for row in (merged or [])
         if isinstance(row, dict) and row.get("headRefName")
     }
-    # status-board/detect-conflicts have no --repo flag: they read the
+    prs = data["prs"]
+    data["pr_list"] = (
+        [p for p in prs if isinstance(p, dict)] if isinstance(prs, list) else []
+    )
+    # status-board has no --repo flag: it reads the
     # checkout td discovers from cwd. Scope via the target checkout
     # when it exists; otherwise say so instead of showing the wrong
     # repo's data.
@@ -406,19 +407,23 @@ def fetch():
     if not scoped_cwd and REPO_GH != _config_repo():
         unscoped = f"unavailable for {REPO_GH} (needs a local checkout)"
         data["board"], data["board_raw"], data["board_err"] = None, "", unscoped
-        data["conf"], data["conf_raw"], data["conf_err"] = None, "", unscoped
     else:
         data["board"], data["board_raw"], data["board_err"] = run_json(
             ["td", "--json", "gh", "status-board"], 60, cwd=scoped_cwd
         )
-        data["conf"], data["conf_raw"], data["conf_err"] = run_json(
-            ["td", "--json", "gh", "detect-conflicts", "--all"], 120, cwd=scoped_cwd
+    if isinstance(prs, list):
+        data["conf"], data["conf_raw"], data["conf_err"] = _fetch_overlaps(
+            data["pr_list"]
+        )
+    else:
+        data["conf"], data["conf_raw"], data["conf_err"] = (
+            {},
+            "",
+            data["prs_err"] or "unexpected open PR response",
         )
     data["runs"], data["runs_raw"], data["runs_err"] = run_json(
         ["td", "--json", "repo", "workflow-runs", "--repo", REPO_GH], 60
     )
-    prs = data["prs"] if isinstance(data["prs"], list) else []
-    data["pr_list"] = [p for p in prs if isinstance(p, dict)]
     # Per-PR enrichment, capped (#487): both loops share one bound
     # and one most-recently-updated-first order, so subprocess count
     # stays flat regardless of open PRs. PRs past the cap keep
@@ -458,7 +463,7 @@ def fetch():
         )
         if view:
             data["gh"][num] = view
-    # Review substance, one td call per enriched PR (same cap and
+    # Review substance, one call per enriched PR (same cap and
     # order as gh enrichment above).
     data["reviews"] = {}
     data["reviews_err"] = {}
@@ -467,31 +472,17 @@ def fetch():
         num = getf(pr, "number")
         if not isinstance(num, int):
             continue
-        payload, raw, err = run_json(
-            [
-                "td",
-                "--json",
-                "gh",
-                "read-pr-reviews",
-                "--pr",
-                str(num),
-                "--repo",
-                REPO_GH,
-            ],
-            30,
-        )
+        payload, raw, err = _pull_items(num, "reviews")
         if raw:
             data["reviews_raw_parts"].append(raw[:4000])
-        if payload is None:
-            data["reviews_err"][num] = err
+        if not isinstance(payload, list):
+            data["reviews_err"][num] = err or "unexpected review response"
             continue
-        found = _deep_list(payload, "reviews")
         reviews = []
-        if isinstance(found, list):
-            for item in found:
-                norm = _normalize_review(item)
-                if norm:
-                    reviews.append(norm)
+        for item in payload:
+            norm = _normalize_review(item)
+            if norm:
+                reviews.append(norm)
         # Latest first; unparseable dates sort last.
         reviews.sort(key=lambda r: r[3], reverse=True)
         data["reviews"][num] = reviews
@@ -543,9 +534,7 @@ def analyze(data):
     text output is unchanged by the refactor."""
     prs = data["pr_list"]
     gh = data["gh"]
-    overlaps = {}
-    if data["conf"]:
-        _overlap_prs(data["conf"], overlaps)
+    overlaps = data["conf"]
 
     pr_infos = []
     attention = []
@@ -962,7 +951,7 @@ def build(data, analysis=None):
     for name, key in (
         ("pr-list", "prs_raw"),
         ("status-board", "board_raw"),
-        ("detect-conflicts", "conf_raw"),
+        ("file-overlaps", "conf_raw"),
         ("workflow-runs", "runs_raw"),
     ):
         raw = data[key]
