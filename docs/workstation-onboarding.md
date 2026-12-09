@@ -332,8 +332,7 @@ the private repo `arii/skills` (layout `skills/<name>/SKILL.md`) in
 over HTTPS Git and fails without credentials that can read that repo. Configure
 your Git credential helper for manual setup and `BOOMTICK_GITHUB_TOKEN` for Compose.
 
-- Skills whose `.agents/skills/<name>` is git-tracked (`td-tools`,
-  `independent-tests`, `swarm`) are never
+- Skills whose `.agents/skills/<name>` is git-tracked (such as `swarm`) are never
   overwritten by provisioning, and local `verify-skills.sh` and `--repin` leave
   them alone. Their lock pins record the upstream copy for `--check-upstream`.
   Local verify prints `TRACKED-DRIFT` (a warning, never a failure) when the
