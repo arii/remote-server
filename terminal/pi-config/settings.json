@@ -1,4 +1,4 @@
 {
-  "defaultModel": "qwen2.5-coder:7b",
-  "defaultProvider": "ollama"
+  "defaultModel": "route:strong",
+  "defaultProvider": "twt"
 }
