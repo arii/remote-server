@@ -19,6 +19,7 @@ silent pass.
 import fcntl
 import json
 import os
+import re
 import sys
 
 STATE_FILE = os.environ.get("E2E_STATE_FILE", "")
@@ -115,6 +116,22 @@ def main(argv):
         print(load().get("viewer", ""))
         return
     if verb == "api":
+        endpoint = argv[1] if len(argv) > 1 else ""
+        pull = re.fullmatch(
+            r"repos/arii/remote-server/pulls/(\d+)/(files|reviews)\?per_page=100",
+            endpoint,
+        )
+        if pull:
+            num = int(pull[1])
+            pr = find_pr(load(), num)
+            if pr is None:
+                die("could not find PR #%d" % num)
+            if pull[2] == "reviews":
+                print(json.dumps([pr.get("reviews", [])]))
+            else:
+                paths = re.findall(r"^\+\+\+ b/(.+)$", canned_diff(num), re.MULTILINE)
+                print(json.dumps([[{"filename": path} for path in paths]]))
+            return
         # Self-scoped API calls (e.g. update-branch PUT).
         print("{}")
         return
