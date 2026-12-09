@@ -23,19 +23,13 @@
 - Parked as Maybe (see IDEAS.md): browser relay and `buttons-pair/` (#8), `.agents/skills` orchestration (#11), skills provisioning and lockfile (#13).
 - Archive: tag `pre-cleanup-2026-11-21`, branch [`archive/pre-cleanup`](https://github.com/arii/remote-server/tree/archive/pre-cleanup), commit [`7f3a2cc`](https://github.com/arii/remote-server/commit/7f3a2cc9db42156a9549145839ff99819cacce78).
 
-## Now: verify on the S5 host
+## Now: verify on S5
 
-Run the smoke tests on the S5 host, which has docker, openssl and pytest:
+Run these from the checkout inside `remote-terminal-1`:
 
-- Backend: `PYTHONPATH=./deep-agent python3 -m unittest discover -s backend/tests` (sandbox baseline: 1633 pass, 4 skipped at #1521).
-- Frontend: `pnpm --filter frontend test` (1380 pass).
-- Buttons Pair: `pnpm run test:extension`.
-- Static checks: `npm run compile-check && npm run lint:python`.
-- Root suite: `PYTHONPATH=./deep-agent python3 -m unittest discover -s tests`. The sandbox run had 1552 tests, 6 docker-only errors and 28 skipped. Tests that need openssl or docker (`test_certbot_deploy_hook`, `test_durability`, `test_browser_relay`) cannot run there. Confirm these pass on S5.
-
-### `test_twt_bounds` (fixed)
-
-Fixed in PR #1515. Refactor #1483 moved model construction into `model_router.build_chat_model` and dropped the explicit output-token caps (`min(2000, ceiling)` in `triage_fanout.py`, `min(4000, ceiling)` in `resolve_conflicts.py`). The test also patched a dead `ChatOpenAI = None` placeholder. No S5 reproduction is needed. The S5 smoke tests above still cover the remaining root-suite errors that need docker and openssl: `test_certbot_deploy_hook`, `test_durability` (4) and `test_browser_relay::test_compose_browser_relay`.
+- Format and lint: `bash scripts/check-format-diff.sh && npm run lint`.
+- Live dependency check: `python3 scripts/s5-stack-health.py --json` (see [STATUS.md](STATUS.md)).
+- Console behavior is gated by the console-e2e CI job.
 
 ## Next: core loop hardening
 

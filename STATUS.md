@@ -1,24 +1,18 @@
 # Component status
 
-Last verified: 2026-11-21 on `main` at #1521, Python 3.11, Node 22, no Docker, no openssl, no live S5 host. "Working" means the automated checks below pass in that sandbox. It does not mean the component is healthy on the S5 host.
+Last verified on S5: **2026-12-09**. Container health, API responses and
+tool checks are not an end-to-end test of every workflow.
 
-| Component | Status | Evidence |
-| --- | --- | --- |
-| backend (`backend/`) | working | Unit suites removed from CI ([#1827](https://github.com/arii/remote-server/issues/1827)); gated by compile-check, ruff, config validation, and console-e2e. The modules the backend shares with console agents (`cli`, `runs`, `pricing`, `model_router`, `s5tools`, `ledger`, `twt_*`) live in `backend/shared/` ([#1508](https://github.com/arii/remote-server/issues/1508)). |
-| frontend (`frontend/`) | working | Unit suite removed from CI ([#1827](https://github.com/arii/remote-server/issues/1827)); gated by `pnpm --filter frontend lint` (tsc, knip, oxlint, 0 errors), `pnpm --filter frontend build`, and console-e2e. |
-| Now: TwT observability | canary only | Reads the gateway ledger via `/v1/observability` for UTC-day settled spend, the latest four route outcomes, and recent rejection receipts. The section reports unavailable until the gateway endpoint is deployed. |
-| Deep-coder | removed | Issue coding uses an approved CLI runner and the [cross-repo runbook](docs/xrepo-lane-runbook.md). Independent console agents live under `backend/agents/`. |
-| Retired issue queue | history only | Supervisor, worker, retry and direct pilot code are removed. Existing Queue and run history stay readable; TwT is unchanged. |
-| terminal (`terminal/`) | unverified | Image build needs Docker. CI builds it, this sandbox cannot. |
-| caddy (`caddy/`) | unverified | Needs Docker and the S5 host. |
-| docker-compose stack | unverified | No Docker in the sandbox. Compose validation runs in CI only. The `/var/lib/buttons` named-volume contract and a read-only check (`scripts/buttons-volume-check.sh`) are documented in `docs/buttons.md`; the check has not been run against the live S5 volume: [#1517](https://github.com/arii/remote-server/issues/1517). |
-| webhook and certbot hooks (`hooks/`) | experimental | Unit tests removed ([#1827](https://github.com/arii/remote-server/issues/1827)). Not exercised against a real certificate. |
-| LocalForm AI | moved | Extension source, build and tests live in [arii/localform-ai](https://github.com/arii/localform-ai). |
-| buttons-pair | experimental | 31 tests pass. Lint runs in `npm run lint`. |
-| browser relay | broken on S5, untested here | Compose coverage was in the removed unit suites ([#1827](https://github.com/arii/remote-server/issues/1827)). Upstream not restored on S5: [#1513](https://github.com/arii/remote-server/issues/1513). |
-| gdocs-access | working | The container CLI retains Docs and Sheets write access; the shared `google-drive` MCP exposes only Drive reads. See [gdocs-access/README.md](gdocs-access/README.md). |
-| scripts (`scripts/`) | working | `bash -n` and shellcheck run in `npm run lint` and CI. `scripts/check-no-shadow-skills.sh` passes. |
-| root tests (`tests/`) | working | Unit suites removed from CI ([#1827](https://github.com/arii/remote-server/issues/1827)); `tests/` now holds the integration remainder (`tests/e2e/`). The blocking gate is console-e2e. |
+| Component | Live state and evidence |
+| --- | --- |
+| Terminal, Buttons and Caddy | Containers running and reported healthy by Docker. Buttons returned HTTP 200 from `/api/system/stack-health` and `/api/system/twt/observability`. Console-e2e remains the blocking CI gate for backend/frontend behavior. |
+| TwT | Running `remote-twt:release-967e9cd`. The private socket answered model and receipt queries; the catalog reported 7 AMD Token Lab and 47 OpenAI tool-capable models. The live deployment canaries verified structured tool calls on both providers and receipts for all four routes. |
+| Buttons → Now | **Stack & Ledger Health** uses the terminal probe. **Tokens with Taste** reports UTC-day settled spend, latest recorded route outcomes and recent rejection receipts from the live gateway. |
+| CLI and MCP | agy, Pi and Muse have the shared `boomtick`, `browser-mcp` and `google-drive` entries. Installed parity verified 13 BoomTick tools and a flat `td_ux_diff` schema. Agy's running policy allows `drive_read_doc`; native agy and Pi reads of the Factory Plan Tracker were verified. The Drive MCP is read-only; authorized Docs/Sheets writes use the separate container CLI. |
+| Deep-coder and retired issue queue | Issue coding uses an approved CLI runner and the [cross-repo runbook](docs/xrepo-lane-runbook.md). Existing Queue and run history remain readable. |
+| Browser, relay and Buttons Pair | Browser and relay containers are running. End-to-end relay, profile persistence and fresh extension pairing were not verified. See [Browser MCP pairing](docs/browser-mcp-pairing.md). |
+| Host and hardware | Certificate rotation, Tailscale recovery and Buttons volume recovery were not exercised. See [Buttons volume maintenance](docs/buttons.md). |
+| LocalForm AI | Moved to [arii/localform-ai](https://github.com/arii/localform-ai). |
 
 ## Live S5 health check
 
@@ -43,7 +37,7 @@ container via `GET /api/system/stack-health`. A failed check returns HTTP 503
 with per-check diagnostics; an unreachable terminal or a probe timeout is also
 reported as unavailable, not as zero Ledger counts.
 
-## Not verifiable in the sandbox
+## Unverified live workflow
 
 ### Browser profile persistence (#1546)
 
@@ -62,16 +56,3 @@ check. It makes no provider requests. `present` or `absent` describes only
 that marker; HTTP 409 means busy and HTTP 502 means the probe could not
 complete (Grid, fixture or cleanup failure). Do not run it on a busy Grid.
 The first-party fixture is served by Buttons on the Compose network.
-
-- Docker builds and `docker compose` behavior.
-- Live S5 services: Tailscale, relay, runtime data, S5 storage.
-- Live LLM provider calls.
-
-## Reproduce
-
-```
-npm run lint && npm test
-pnpm --filter frontend build
-```
-
-`npm test` runs the integration remainder (`test:root`), the frontend suite, and the extension suites. The blocking CI gate is console-e2e ([#1827](https://github.com/arii/remote-server/issues/1827)).
