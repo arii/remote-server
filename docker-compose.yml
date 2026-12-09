@@ -169,7 +169,7 @@ services:
       - /run/archil:/run/archil
     environment:
       TERM: xterm-256color
-      PATH: /root/.local/bin:/opt/venvs/td/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      PATH: /opt/terminal/bin:/root/.local/bin:/opt/venvs/td/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       # Durability: shell history and caches (zellij sessions, pip) live on
       # the local-data volume instead of the ephemeral container layer.
       HISTFILE: /root/.local/share/bash_history
@@ -583,6 +583,7 @@ services:
       - path: twt.env
         required: false
     environment:
+      TWT_SESSION_CAP_USD: "1.00"
       TWT_DISABLED_PROVIDERS: ""
       TWT_ENABLED_PROVIDERS: openai
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}

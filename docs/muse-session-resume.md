@@ -5,6 +5,13 @@ across terminal container recreates via the `local-data` volume (`/root/.config/
 persists via `muse-data`). A crash or restart does not delete sessions — just
 reattach to one.
 
+The terminal's Muse launcher disables Muse's inner shell sandbox because the
+terminal already runs in Docker. It leaves Muse's approval mode unchanged.
+To check native shell execution in the running terminal with a signed-in
+Muse account, run `bash terminal/muse-shell-smoke.sh` from the checkout.
+The check requires a successful native Bash `pwd` tool result; a text
+response from the model does not pass.
+
 ## Automatic offer
 
 On interactive shell start, the shell offers to resume when the latest

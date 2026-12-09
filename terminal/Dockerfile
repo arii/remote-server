@@ -42,7 +42,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     HOME=/root \
     TERM=xterm-256color \
     PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
-    PATH="/root/.local/bin:/opt/venvs/td/bin:${PATH}"
+    PATH="/opt/terminal/bin:/root/.local/bin:/opt/venvs/td/bin:${PATH}"
 
 # Vendored muse installer (#523): no pipe-to-bash at build time. The script
 # self-verifies the launcher it fetches (x-content-sha256 when advertised).
@@ -180,6 +180,8 @@ RUN mkdir -p /etc/ttyd \
 # Task-scoped Pi profile scripts (pi-code, pi-review, pi-triage)
 COPY terminal/bin/ /usr/local/bin/
 RUN chmod +x /usr/local/bin/pi-*
+COPY --chmod=0755 terminal/muse-wrapper.sh /opt/terminal/bin/muse
+RUN muse --version
 
 # Muse resume hint on interactive shell start (#377): one line naming the
 # latest session. /root/.bashrc is image content (not volume-mounted), so
