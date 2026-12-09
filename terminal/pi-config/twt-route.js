@@ -113,6 +113,9 @@ export default async function twtRoute(pi) {
     } catch {
       return fail(400, "Invalid Pi completion request");
     }
+    if ((body.max_completion_tokens ?? body.max_tokens) === 1) {
+      return fail(400, "Context length exceeded: Pi has no output token budget left. Compact or reduce the session context before retrying.");
+    }
     body.stream = false;
     delete body.stream_options;
     const payload = JSON.stringify(body);
