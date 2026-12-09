@@ -3,6 +3,51 @@ import { createServer, request } from "node:http";
 
 const route = "route:strong";
 const maxCost = "0.01";
+const gatewayErrorTypes = new Set([
+  "no_provider_available", "session_cap_reached", "daily_cap_reached", "client_disconnected",
+]);
+
+async function readBody(response) {
+  const chunks = [];
+  for await (const chunk of response) chunks.push(chunk);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function upstreamDispatches(socketPath, traceId, status) {
+  const response = await new Promise((resolve, reject) => {
+    const req = request({
+      socketPath,
+      path: "/v1/receipts",
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(5000),
+    }, resolve);
+    req.on("error", reject);
+    req.end(JSON.stringify({ trace_ids: [traceId] }));
+  });
+  const body = await readBody(response);
+  if (response.statusCode !== 200) throw new Error("TwT receipt request failed");
+  const { receipts } = JSON.parse(body);
+  const receipt = receipts?.find((row) => row.trace_id === traceId && row.http_status === status);
+  const count = receipt?.upstream_attempts;
+  if (!Number.isSafeInteger(count) || count < 0) throw new Error("TwT receipt has no dispatch count");
+  return count;
+}
+
+async function describeFailure(socketPath, status, traceHeader, body) {
+  const traceId = typeof traceHeader === "string" &&
+    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(traceHeader) ? traceHeader : undefined;
+  if (!traceId) return `TwT returned HTTP ${status} (no trace ID)`;
+  let reason = "gateway failure reason unavailable";
+  try {
+    const { error } = JSON.parse(body);
+    if (gatewayErrorTypes.has(error?.type) && typeof error.message === "string") reason = error.message;
+  } catch {
+    reason = "gateway returned an invalid error response";
+  }
+  const count = await upstreamDispatches(socketPath, traceId, status).catch(() => "unknown");
+  return `TwT returned HTTP ${status}: ${reason} (trace ${traceId}; ${count} upstream dispatches)`;
+}
 
 function completionEvents(completion) {
   const { id, created, model, choices, usage } = completion;
@@ -69,10 +114,11 @@ export default async function twtRoute(pi) {
     }, async (response) => {
       const status = response.statusCode ?? 502;
       try {
-        const chunks = [];
-        for await (const chunk of response) chunks.push(chunk);
-        if (status !== 200) return fail(status, `TwT returned HTTP ${status}`);
-        const events = completionEvents(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        const body = await readBody(response);
+        if (status !== 200) {
+          return fail(status, await describeFailure(socketPath, status, response.headers["x-trace-id"], body));
+        }
+        const events = completionEvents(JSON.parse(body));
         if (outgoing.destroyed || outgoing.writableEnded) return;
         outgoing.writeHead(200, { "Content-Type": "text/event-stream" });
         outgoing.end(events);
