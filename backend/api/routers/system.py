@@ -1,10 +1,13 @@
 """system router: read-only box health + per-container ops (#928)."""
 
 import os
+import subprocess
 from datetime import UTC, datetime
+from typing import Literal
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from backend.core.containers import (
@@ -15,11 +18,82 @@ from backend.core.containers import (
     restart_container,
 )
 from backend.core.validation import require_confirm
+from backend.exec.agent_turn import TERMINAL_STACK
+from backend.exec.engine import compose_argv
 from backend.ledger import append as ledger_append
 from backend.shared.model_router import DEFAULT_TWT_BASE_URL
 from backend.shared.twt_transport import client_kwargs
 
 router = APIRouter(prefix="/api/system", tags=["system"])
+
+
+class StackCheck(BaseModel):
+    status: Literal["ok", "error", "blocked"]
+    diagnostic: str | None = None
+
+
+class LedgerSheetCheck(StackCheck):
+    PENDING: int | None = Field(default=None, ge=0)
+    FAILED: int | None = Field(default=None, ge=0)
+
+
+class StackChecks(BaseModel):
+    google_oauth_refresh: StackCheck
+    agent_ledger_inbox: StackCheck
+    factory_plan_tracker: StackCheck
+    form_responses_1: LedgerSheetCheck
+    twt_models: StackCheck
+    twt_receipts: StackCheck
+    terminal_td_mcp_parity: StackCheck
+
+
+class StackHealth(BaseModel):
+    status: Literal["ok", "error"]
+    checks: StackChecks
+
+
+@router.get(
+    "/stack-health", response_model=StackHealth, responses={503: {"model": StackHealth}}
+)
+def stack_health() -> StackHealth | JSONResponse:
+    try:
+        result = subprocess.run(
+            compose_argv(
+                "exec",
+                "-T",
+                "--workdir",
+                TERMINAL_STACK,
+                "terminal",
+                "python3",
+                "scripts/s5-stack-health.py",
+                "--json",
+            ),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=25,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise HTTPException(503, "S5 stack health probe timed out.") from None
+    except OSError:
+        raise HTTPException(503, "Could not launch S5 stack health probe.") from None
+
+    try:
+        report = StackHealth.model_validate_json(result.stdout)
+    except ValueError:
+        raise HTTPException(
+            503, "S5 terminal did not return a stack health report."
+        ) from None
+    sheet = report.checks.form_responses_1
+    if sheet.status == "ok" and (sheet.PENDING is None or sheet.FAILED is None):
+        raise HTTPException(503, "S5 stack health report omitted Ledger counts.")
+    healthy = all(check.status == "ok" for _, check in report.checks)
+    if (result.returncode == 0) != healthy or (report.status == "ok") != healthy:
+        raise HTTPException(503, "S5 stack health report had inconsistent status.")
+    if not healthy:
+        return JSONResponse(status_code=503, content=report.model_dump())
+    return report
 
 
 class DiskInfo(BaseModel):

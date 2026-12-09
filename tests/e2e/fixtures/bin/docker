@@ -89,6 +89,17 @@ def handle_ps(args):
 
 
 def handle_exec(args):
+    if args == [
+        "exec", "-T", "--workdir", "/srv/remote-server", "terminal",
+        "python3", "scripts/s5-stack-health.py", "--json",
+    ]:
+        worktree = os.environ.get("E2E_STACK_HEALTH_WORKTREE")
+        if worktree:
+            command = ["/usr/bin/docker", "exec", "--workdir", worktree]
+            if os.environ.get("E2E_STACK_HEALTH_OUTAGE") == "1":
+                command += ["--env", "TWT_UDS=/nonexistent/s5-health-test.sock"]
+            os.execv(command[0], command + ["remote-terminal-1", *args[5:]])
+        die("live S5 terminal unavailable in this harness")
     try:
         term = args.index("terminal")
     except ValueError:
