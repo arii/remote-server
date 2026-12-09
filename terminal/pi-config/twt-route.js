@@ -37,16 +37,29 @@ async function upstreamDispatches(socketPath, traceId, status) {
 async function describeFailure(socketPath, status, traceHeader, body) {
   const traceId = typeof traceHeader === "string" &&
     /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(traceHeader) ? traceHeader : undefined;
-  if (!traceId) return `TwT returned HTTP ${status} (no trace ID)`;
+  if (!traceId) return { status, message: `TwT returned HTTP ${status} (no trace ID)` };
   let reason = "gateway failure reason unavailable";
+  let terminal = false;
   try {
     const { error } = JSON.parse(body);
     if (gatewayErrorTypes.has(error?.type) && typeof error.message === "string") reason = error.message;
+    if (error?.type === "no_provider_available") {
+      const dispatched = error.attempts?.filter(({ called }) => called);
+      if (status === 503 && reason === "No provider available. Request cost ceiling excludes all otherwise eligible models.") {
+        terminal = true;
+      } else if (status === 502 && dispatched?.length && dispatched.every(({ reason }) =>
+        reason === "upstream HTTP 200: model called a tool not in request.tools")) {
+        terminal = true;
+        reason = "No provider available. The model called a tool not in request.tools.";
+      }
+    }
   } catch {
     reason = "gateway returned an invalid error response";
   }
   const count = await upstreamDispatches(socketPath, traceId, status).catch(() => "unknown");
-  return `TwT returned HTTP ${status}: ${reason} (trace ${traceId}; ${count} upstream dispatches)`;
+  // Pi retries on bare 5xx codes anywhere in its error text, including the diagnostic.
+  const diagnosticStatus = terminal ? `HTTP${status}` : `HTTP ${status}`;
+  return { status: terminal ? 422 : status, message: `TwT returned ${diagnosticStatus}: ${reason} (trace ${traceId}; ${count} upstream dispatches)` };
 }
 
 function completionEvents(completion) {
@@ -116,7 +129,8 @@ export default async function twtRoute(pi) {
       try {
         const body = await readBody(response);
         if (status !== 200) {
-          return fail(status, await describeFailure(socketPath, status, response.headers["x-trace-id"], body));
+          const failure = await describeFailure(socketPath, status, response.headers["x-trace-id"], body);
+          return fail(failure.status, failure.message);
         }
         const events = completionEvents(JSON.parse(body));
         if (outgoing.destroyed || outgoing.writableEnded) return;
