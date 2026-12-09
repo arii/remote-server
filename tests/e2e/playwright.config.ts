@@ -47,10 +47,10 @@ export default defineConfig({
   timeout: 60_000,
   expect: { timeout: 10_000 },
   reporter: process.env.CI ? [['github'], ['html', { open: 'never' }]] : 'list',
-  globalSetup: './global-setup.ts',
   use: { baseURL: backendUrl, trace: 'retain-on-failure' },
   webServer: {
-    command: `python3 -m uvicorn backend.server:app --host 127.0.0.1 --port ${backendPort}`,
+    // Startup workers can read fixtures before Playwright's globalSetup runs.
+    command: `node tests/e2e/global-setup.ts && exec python3 -m uvicorn backend.server:app --host 127.0.0.1 --port ${backendPort}`,
     cwd: repoRoot,
     env: webEnv,
     url: `${backendUrl}/health`,
