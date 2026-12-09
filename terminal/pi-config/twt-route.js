@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createServer, request } from "node:http";
 
 const route = "route:strong";
-const maxCost = "0.01";
+const maxCost = "0.25";
 const gatewayErrorTypes = new Set([
   "no_provider_available", "session_cap_reached", "daily_cap_reached", "client_disconnected",
 ]);
@@ -89,7 +89,9 @@ export default async function twtRoute(pi) {
 
   const token = randomUUID();
   let sessionId = `pi-${randomUUID()}`;
-  pi.on("session_start", () => { sessionId = `pi-${randomUUID()}`; });
+  pi.on("session_start", (_event, { sessionManager }) => {
+    sessionId = `pi-${sessionManager.getSessionId()}`;
+  });
 
   const server = createServer(async (incoming, outgoing) => {
     const fail = (status, message) => {

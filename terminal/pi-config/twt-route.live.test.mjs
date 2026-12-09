@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -70,5 +71,51 @@ test("native Pi stops after one real TwT cost-ceiling rejection", { skip: !ceili
     console.info(`TwT HTTP 503; one gateway request; trace ${traceId}; 0 upstream dispatches`);
   } finally {
     rmSync(agentDir, { recursive: true, force: true });
+  }
+});
+
+const codingSocket = process.env.PI_TWT_CODING_CANARY_UDS;
+
+test("native Pi edits across processes with one TwT session and 60 KiB of coding context", { skip: !codingSocket }, () => {
+  const cwd = mkdtempSync(join(tmpdir(), "pi-twt-coding-"));
+  const id = randomUUID();
+  const session = `pi-${id}`;
+  const since = new Date().toISOString();
+  const extension = fileURLToPath(new URL("./twt-route.js", import.meta.url));
+  const source = Array.from({ length: 650 }, (_, i) =>
+    `export function input${i}(value: number) { return { key: "workout-input-${i}", normalized: Math.max(0, value) }; }`).join("\n");
+  writeFileSync(join(cwd, "context.ts"), source);
+  writeFileSync(join(cwd, "target.ts"), "export const sets = 1;\n");
+  const run = (...args) => {
+    const output = spawnSync("pi", [
+      "--session-id", id, "--no-extensions", "--no-context-files", "--no-mcp", "--no-skills",
+      "--extension", extension, "--provider", "twt", "--model", "route:strong",
+      "--tools", "read,edit,write", "--mode", "json", "-p", ...args,
+    ], { cwd, env: { ...process.env, PI_CODING_AGENT_DIR: cwd, TWT_UDS: codingSocket }, encoding: "utf8", timeout: 110_000, maxBuffer: 16 * 1024 * 1024 });
+    assert.ifError(output.error);
+    assert.equal(output.status, 0, output.stderr);
+  };
+  const gateway = (path, ...args) => JSON.parse(execFileSync("curl", [
+    "--fail", "--silent", "--show-error", "--max-time", "5", "--unix-socket", codingSocket,
+    ...args, `http://localhost/v1/${path}`,
+  ], { encoding: "utf8" }));
+  try {
+    assert.ok(Buffer.byteLength(source) >= 60 * 1024);
+    run("@context.ts", "Use the edit or write tool to change target.ts to exactly: export const sets = 2;  Do not edit context.ts.");
+    assert.equal(readFileSync(join(cwd, "target.ts"), "utf8"), "export const sets = 2;\n");
+    run("Use the edit or write tool to change target.ts to exactly: export const sets = 3;");
+    assert.equal(readFileSync(join(cwd, "target.ts"), "utf8"), "export const sets = 3;\n");
+    const query = new URLSearchParams({ since, until: new Date().toISOString(), limit: "100" });
+    const traceIds = gateway(`observability?${query}`).receipts.map(({ trace_id }) => trace_id);
+    const { receipts } = gateway("receipts", "--json", JSON.stringify({ trace_ids: traceIds }));
+    const turns = receipts.filter(({ session_id }) => session_id === session);
+    assert.ok(turns.filter(({ http_status }) => http_status === 200).length >= 2, "Both processes must use the same TwT session");
+    assert.ok(turns.every(({ cost_complete, cost_usd }) => cost_complete && Number.isFinite(cost_usd)), "Missing settled cost");
+    assert.ok(turns.every(({ cost_usd }) => cost_usd <= 0.25), "Pi coding canary exceeded its $0.25 request cap");
+    const settledCost = turns.reduce((total, { cost_usd }) => total + cost_usd, 0);
+    assert.ok(settledCost <= 1, "Pi coding canary exceeded its $1 TwT session cap");
+    console.info(JSON.stringify({ bytes: Buffer.byteLength(source), session, settledCost, turns }));
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
   }
 });
