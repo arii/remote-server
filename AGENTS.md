@@ -32,6 +32,17 @@ When using BoomTick MCP tools:
 - If you are in `/srv/remote-server` or another repository under `/srv/repos/`, provide the `repo` parameter override in `"owner/repo"` format (for example: `"repo": "arii/remote-server"`).
 - Never pass placeholder string `"org/repo"` or null values to optional schema fields.
 
+## Shared MCP and product feedback
+
+Inside `remote-terminal-1`, agy, Pi and Muse use
+[`terminal/mcp-servers.json`](terminal/mcp-servers.json), installed by
+`bash scripts/setup-boomtick-mcp.sh`. See [onboarding](docs/workstation-onboarding.md).
+
+- `boomtick`: repo and GitHub tools. Use the explicit repo override above.
+- `browser-mcp`: interact with a paired browser; follow the [pairing guide](docs/browser-mcp-pairing.md).
+- `google-drive`: read-only Drive tools, including `drive_read_doc` for the Factory Plan Tracker. Use the separate [container Docs CLI](gdocs-access/README.md) for authorized writes.
+- `td_ux_diff` (BoomTick) or `td ux diff --base <url> --head <url> --routes <paths>`: compare already-served revisions with screenshots and UX/SEO checks. For product feedback, reproduce in the browser, capture the affected route and evidence, and record it in the relevant issue. After a fix, compare the served base/head and attach the verification evidence.
+
 ## Code discipline
 
 - **Ban workaround chains**: Never write fallback chains that retry the same operation with tweaked flags/arguments to dodge a failure (e.g. `cmd || slightly-different cmd`, chained `try ... except` ladders papering over sequential errors, or fallback ladders where each rung papers over the previous failure).
@@ -60,6 +71,7 @@ Why: cruft from earlier agent sessions (generated assets, unused pins, duplicate
 ## Commands
 
 - `./scripts/buttons-up.sh` — restart the buttons service (buttons only; never bare `docker compose up -d` or the terminal service — that kills the shell you run in)
+- `python3 scripts/s5-stack-health.py --json` — read-only live probe for OAuth, Ledger/Tracker and Sheet counts, TwT models/receipts, and installed CLI/MCP parity. Does not send a model request; exits nonzero on failure. See [STATUS.md](STATUS.md).
 - `pnpm run lint` — run the lint task
 - `bash scripts/check-format-diff.sh && npm run lint` — reproduce the CI gates locally (diff-aware ruff format check, shell + compile-check + ruff + tsc; lint:python needs `pip install ruff`)
 - `bash scripts/prune-worktrees.sh [--prune]` — sweep stale worktrees (report-only by default). After a PR merges, remove its worktree and delete the branch the same turn; never leave merged worktrees behind. The script only removes clean trees whose branch landed, never the main checkout, dirty trees, or unmerged work.
