@@ -24,8 +24,7 @@
 # or a developer's credential helper); this script adds no auth of its own.
 # Without access to a private source provisioning fails.
 #
-# Tracked project skills (e.g. swarm, and locked ones such as td-tools and
-# independent-tests) are skipped: their
+# Tracked project skills (e.g. swarm) are skipped: their
 # .agents/skills/<name> is git-tracked and is never overwritten (#1176).
 # Their lock pins record the upstream copy and are checked by
 # verify-skills.sh --check-upstream.

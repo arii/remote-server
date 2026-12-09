@@ -5,8 +5,8 @@
       "source": "arii/skills",
       "sourceType": "github",
       "skillPath": "skills/ari-workspace-quickstart/SKILL.md",
-      "computedHash": "94f6a7fce146646bfdacbff83d60d6c5c1aded7a62794e3c41b688ed6a9c9cce",
-      "ref": "699a242aa3253351f7372bb875a63b7c69ec85a4"
+      "computedHash": "40910c8231654f41ad04172827a8d7b3a29142b81ad528bfc06a56e951305fb2",
+      "ref": "b57de5b198aca3050af28ca1ffb3e701385bfbb3"
     },
     "chrome-extensions": {
       "source": "GoogleChrome/modern-web-guidance",
@@ -19,8 +19,8 @@
       "source": "arii/skills",
       "sourceType": "github",
       "skillPath": "skills/hostile-anti-slop-audit/SKILL.md",
-      "computedHash": "9a17d9535f4382301bb640595d6e9c28d5a2e4f8d33855c88f6055859a09df04",
-      "ref": "699a242aa3253351f7372bb875a63b7c69ec85a4"
+      "computedHash": "b58af1de16d626651660653a0eb16a2f5eced2f5be454054cefed5be1ca9061f",
+      "ref": "b57de5b198aca3050af28ca1ffb3e701385bfbb3"
     },
     "impeccable": {
       "source": "pbakaus/impeccable",
@@ -33,8 +33,8 @@
       "source": "arii/skills",
       "sourceType": "github",
       "skillPath": "skills/independent-tests/SKILL.md",
-      "computedHash": "e2cd2e2660256dd4592bc2217b6ce6f9fc9ae77cc2f93ba8fd725d6299bb8a0e",
-      "ref": "699a242aa3253351f7372bb875a63b7c69ec85a4"
+      "computedHash": "047b13cb247d832382bbc306c7e5a40cfb5a49ea6b295baf8dff0866c0c580bc",
+      "ref": "b57de5b198aca3050af28ca1ffb3e701385bfbb3"
     },
     "karpathy-guidelines": {
       "source": "nvidia/nemo-fabric",
@@ -48,14 +48,14 @@
       "sourceType": "github",
       "skillPath": "skills/remote-server-computer-browser/SKILL.md",
       "computedHash": "645ace7fee0165bd0ad630d4304a7a44c090618d23ffe9f656de14073e1f39dc",
-      "ref": "699a242aa3253351f7372bb875a63b7c69ec85a4"
+      "ref": "b57de5b198aca3050af28ca1ffb3e701385bfbb3"
     },
     "td-tools": {
       "source": "arii/skills",
       "sourceType": "github",
       "skillPath": "skills/td-tools/SKILL.md",
-      "computedHash": "24de19d8166002319044c7bf65a54e4dc733137bbd0d36939369bb2e9c655350",
-      "ref": "699a242aa3253351f7372bb875a63b7c69ec85a4"
+      "computedHash": "98c7d671c26acf7982f9b6ca7930b7df8345e36fc1d4475fdc5a37b5649ea8b2",
+      "ref": "b57de5b198aca3050af28ca1ffb3e701385bfbb3"
     }
   }
 }
