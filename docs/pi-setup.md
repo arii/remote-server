@@ -1,8 +1,8 @@
 # Pi + open model — first agentic tool (active 2026-10-27)
 
 Pi (Zechner's terminal coding harness, `@earendil-works/pi-coding-agent`)
-against a local open-weights model on the S5. No cloud API, no new
-infrastructure: Pi runs inside the phone terminal, Ollama serves the model.
+runs inside the phone terminal. It defaults to TwT's `route:strong`;
+the local Ollama models remain available via `/model`.
 
 ## What runs where
 
@@ -12,11 +12,9 @@ infrastructure: Pi runs inside the phone terminal, Ollama serves the model.
 - **`terminal`** (compose service): ttyd + zellij image now also carries
   Node 24.16.0 + Pi 1.4.0 (pinned in `terminal/Dockerfile` via build args,
   smoke-tested with `--version` at build time). Pi's config (`terminal/pi-config/`)
-  is baked into the image and bind-mounted directly into `/root/.pi/agent/` so
-  edits apply across recreates without losing sessions in `pi-data`.
-- **Models** (`OLLAMA_MODELS` in `.env`): `qwen2.5-coder:7b` (default — snappier
-  on the phone, 0.5s warm response, 16k context) and `qwen2.5-coder:14b` (stronger,
-  16k context). `qwen3:8b` and `qwen3:14b` remain available.
+  seeds `/root/.pi/agent/` when the `pi-data` volume is first created.
+- **Local models** (`OLLAMA_MODELS` in `.env`): `qwen2.5-coder:7b`,
+  `qwen2.5-coder:14b`, `qwen3:8b`, and `qwen3:14b`.
   Switch mid-session with `/model`.
   Unrelated to pi: the Buttons console's chat default is `qwen3:8b`, defined
   once in `backend/exec/turn_engine.py` (`DEFAULT_MODEL`) and surfaced through
@@ -39,7 +37,7 @@ docker compose exec ollama ollama list # confirm both tags are there
 Open the terminal in the browser, then:
 
 ```bash
-pi                             # interactive TUI, default model qwen2.5-coder:7b
+pi                             # interactive TUI, default route:strong via TwT
 pi --model qwen2.5-coder:14b     # stronger model for a hard task
 ```
 
@@ -294,21 +292,18 @@ After a CI rebuild, verify the base layer on the S5 with:
 ## Config changes
 
 Pi's provider config lives in `terminal/pi-config/` (baked into the
-image). To change models or the provider:
+image). The TwT extension adapts buffered completions to the event stream
+Pi expects. It uses the private `TWT_UDS` socket, sends `route:strong` (not
+a specific provider model), and enforces a $0.01 ceiling per TwT request.
+Use TwT receipts for actual costs.
 
-1. Edit `terminal/pi-config/models.json` / `settings.json`.
-2. Rebuild + recreate: `docker compose build terminal && docker compose up -d terminal`.
-3. Note: the `pi-data` volume is **not** re-seeded on recreate — it keeps
-   the old config. To force the new config in, either edit the files
-   inside the volume (`docker exec terminal cat /root/.pi/agent/models.json`)
-   or recreate the volume (`docker compose down -v`, which also loses
-   sessions).
-
-If Pi ever rejects the config (schema drift between Pi versions), check
-`pi --help` and `https://pi.dev` — the provider block shape above
-(`baseUrl` → Ollama `/v1`, `api: "openai-completions"`, `compat` flags
-for the `developer` role / `reasoning_effort`) comes from the 2026-10-22
-evaluation and is the first thing to re-verify.
+- `settings.json` selects the default provider and model; `models.json`
+  configures Ollama.
+- For an existing `pi-data` volume, install `twt-route.js` under
+  `/root/.pi/agent/extensions/` and set `defaultProvider` to `twt` and
+  `defaultModel` to `route:strong` in `/root/.pi/agent/settings.json`.
+  Preserve the rest of the settings and the volume. New Pi sessions load
+  the changes without restarting the terminal container.
 
 ## What's still on hold
 

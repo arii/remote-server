@@ -207,12 +207,15 @@ RUN touch /root/.bashrc \
 # Rebuild after editing: docker compose build terminal && docker compose up -d terminal
 COPY terminal/config.kdl /root/.config/zellij/config.kdl
 
-# Pi config (Ollama provider, see docs/pi-setup.md). A named volume
+# Pi config (TwT default, see docs/pi-setup.md). A named volume
 # (pi-data, see docker-compose.yml) persists sessions; the image content
 # below seeds that volume on first use. To pick up config changes later,
 # edit inside the volume or recreate it (recreating loses sessions).
 COPY terminal/pi-config/models.json /root/.pi/agent/models.json
 COPY terminal/pi-config/settings.json /root/.pi/agent/settings.json
+COPY terminal/pi-config/twt-route.js /root/.pi/agent/extensions/twt-route.js
+RUN TWT_UDS=/run/twt/gateway.sock pi --no-mcp --list-models strong \
+    | grep -E '^twt[[:space:]]+route:strong[[:space:]]'
 # Agent brief: standing instructions for Pi (see docs/pi-setup.md § Agent brief).
 # Same volume-seeding caveat: copy it into an existing pi-data volume.
 COPY terminal/pi-config/APPEND_SYSTEM.md /root/.pi/agent/APPEND_SYSTEM.md
