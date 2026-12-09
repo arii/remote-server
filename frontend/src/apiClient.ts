@@ -514,6 +514,31 @@ export function fetchSystemHealth(): Promise<SystemHealthResponse> {
   return getJson<SystemHealthResponse>('api/system/health');
 }
 
+type StackCheck = { status: 'ok' | 'error' | 'blocked'; diagnostic: string | null };
+
+interface StackHealthResponse {
+  status: 'ok' | 'error';
+  checks: {
+    google_oauth_refresh: StackCheck;
+    agent_ledger_inbox: StackCheck;
+    factory_plan_tracker: StackCheck;
+    form_responses_1: StackCheck & { PENDING: number | null; FAILED: number | null };
+    twt_models: StackCheck;
+    twt_receipts: StackCheck;
+    terminal_td_mcp_parity: StackCheck;
+  };
+}
+
+export async function fetchStackHealth(): Promise<StackHealthResponse> {
+  const path = 'api/system/stack-health';
+  const response = await fetchApi(path);
+  if (response.status === 503) {
+    const data = await response.json() as StackHealthResponse | { detail: string };
+    if ('checks' in data) return data;
+    throw new Error(data.detail);
+  }
+  return readJson<StackHealthResponse>(response, 'GET', path);
+}
 
 export const TWT_ROUTES = ['route:coding', 'route:strong', 'route:fast', 'route:default'] as const;
 

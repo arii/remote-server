@@ -38,6 +38,11 @@ request, persist the refreshed token, or write to Docs or Sheets. It returns
 nonzero if any check fails. To exercise failure handling, run with
 `--inbox-doc-id invalid` or `--twt-socket /run/twt/nonexistent.sock`; both should fail.
 
+Buttons → Now → **Stack & Ledger Health** uses the same probe in the terminal
+container via `GET /api/system/stack-health`. A failed check returns HTTP 503
+with per-check diagnostics; an unreachable terminal or a probe timeout is also
+reported as unavailable, not as zero Ledger counts.
+
 ## Not verifiable in the sandbox
 
 ### Browser profile persistence (#1546)
