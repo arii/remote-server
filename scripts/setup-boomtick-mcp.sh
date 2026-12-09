@@ -24,6 +24,8 @@ SERVER_COMMAND="$(command -v boomtick-mcp)" || fail "boomtick-mcp not found on P
 [[ -d "$BOOMTICK_REPO_PATH" ]] || fail "repository directory not found: $BOOMTICK_REPO_PATH"
 BOOMTICK_REPO_PATH="$(cd "$BOOMTICK_REPO_PATH" && pwd -P)"
 command -v python3 >/dev/null || fail "python3 not found"
+TD_BIN_DIR="/opt/venvs/td/bin"
+[[ -x "$TD_BIN_DIR/td" ]] || fail "canonical td not found: $TD_BIN_DIR/td"
 mkdir -p "$MCP_DIR"
 if [[ -L "$MCP_DIR/boomtick-mcp" ]]; then
   rm -- "$MCP_DIR/boomtick-mcp"
@@ -37,14 +39,7 @@ PI_AGENT_DIR="${PI_CODING_AGENT_DIR:-$TARGET_HOME/.pi/agent}"
 MUSE_DIR="${XDG_CONFIG_HOME:-$TARGET_HOME/.config}/muse"
 export MCP_MANIFEST PI_AGENT_DIR MUSE_DIR
 export BOOMTICK_REPO_PATH GITHUB_OWNER GITHUB_REPO
-# PATH for the server: start from this shell's live PATH (on the S5 that
-# already includes /opt/venvs/td/bin where `td` lives — never replace it
-# with a static list or the server fails with `td ENOENT`), then prepend
-# the checkout venv when one exists.
-SERVER_PATH="${PATH}"
-if [ -n "${BOOMTICK_DIR}" ] && [ -d "${BOOMTICK_DIR}/.venv/bin" ]; then
-  SERVER_PATH="${BOOMTICK_DIR}/.venv/bin:${SERVER_PATH}"
-fi
+SERVER_PATH="$TD_BIN_DIR:$PATH"
 export SERVER_PATH
 
 python3 - <<'EOF'
@@ -54,15 +49,12 @@ from pathlib import Path
 
 manifest = Path(os.environ["MCP_MANIFEST"])
 base = json.loads(manifest.read_text())["mcpServers"]
-drive = base["google-drive"]
-drive["args"] = [
-    str(manifest.parent.parent / arg) for arg in drive["args"]
-]
 boomtick = base["boomtick"]
 boomtick["command"] = os.environ["SERVER_COMMAND"]
 env = boomtick["env"]
 env.update({key: os.environ[key] for key in ("BOOMTICK_REPO_PATH", "GITHUB_OWNER", "GITHUB_REPO")})
 env["PATH"] = os.environ["SERVER_PATH"]
+env["PLAYWRIGHT_BROWSERS_PATH"] = "/opt/ms-playwright"
 base["browser-mcp"]["env"]["BROWSER_MCP_HOME"] = str(
     Path(os.environ["TARGET_HOME"]) / ".local/share/browsermcp"
 )
@@ -79,6 +71,8 @@ def managed(entry, client):
     if client == "pi":
         return {key: value for key, value in entry.items() if key != "$comment"}
     result = {key: entry[key] for key in ("command", "args", "env")}
+    if client == "agy" and entry is base["google-drive"]:
+        result["enabledTools"] = ["drive_read_doc"]
     if client == "muse":
         result["type"] = "stdio"
         if entry is boomtick:
