@@ -20,6 +20,24 @@ Last verified: 2026-11-21 on `main` at #1521, Python 3.11, Node 22, no Docker, n
 | scripts (`scripts/`) | working | `bash -n` and shellcheck run in `npm run lint` and CI. `scripts/check-no-shadow-skills.sh` passes. |
 | root tests (`tests/`) | working | Unit suites removed from CI ([#1827](https://github.com/arii/remote-server/issues/1827)); `tests/` now holds the integration remainder (`tests/e2e/`). The blocking gate is console-e2e. |
 
+## Live S5 health check
+
+Run inside `remote-terminal-1` (with its normal CLI and OAuth environment):
+
+```sh
+make s5-stack-health
+python3 scripts/s5-stack-health.py --json
+```
+
+The check refreshes OAuth in memory, reads both Ledger/Tracker Docs and counts
+`PENDING` and `FAILED` rows using the lowercase automation `status` column of
+`Form Responses 1` (not the form's `Status` column). It checks the live TwT
+model listing and read-only receipt lookup over the Unix socket, then runs the
+terminal image's installed CLI/MCP parity check. It does not dispatch a model
+request, persist the refreshed token, or write to Docs or Sheets. It returns
+nonzero if any check fails. To exercise failure handling, run with
+`--inbox-doc-id invalid` or `--twt-socket /run/twt/nonexistent.sock`; both should fail.
+
 ## Not verifiable in the sandbox
 
 ### Browser profile persistence (#1546)
