@@ -294,7 +294,9 @@ After a CI rebuild, verify the base layer on the S5 with:
 Pi's provider config lives in `terminal/pi-config/` (baked into the
 image). The TwT extension adapts buffered completions to the event stream
 Pi expects. It uses the private `TWT_UDS` socket, sends `route:strong` (not
-a specific provider model), and enforces a $0.01 ceiling per TwT request.
+a specific provider model), and requests a $0.25 ceiling per TwT request.
+TwT enforces a $1.00 session cap against settled spend and reservations.
+Resuming the same Pi session uses the same TwT budget.
 Use TwT receipts for actual costs.
 
 - `settings.json` selects the default provider and model; `models.json`

@@ -583,6 +583,7 @@ services:
       - path: twt.env
         required: false
     environment:
+      TWT_SESSION_CAP_USD: "1.00"
       TWT_DISABLED_PROVIDERS: ""
       TWT_ENABLED_PROVIDERS: openai
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
