@@ -35,7 +35,7 @@ ARG COPILOT_VERSION=1.0.109
 # Kiro CLI stable at time of wiring (manifest https://prod.download.cli.kiro.dev/stable/latest/manifest.json).
 ARG KIRO_CLI_VERSION=3.5.0
 ARG ARCHIL_VERSION=0.10.9-1796255752
-ARG BOOMTICK_CLI_REF=eaa5f179971b168667caadb11d026475ed861c83
+ARG BOOMTICK_CLI_REF=9d21a1da0ba9c8b8b6c0bb4eb1ce5489757a380f
 
 ENV DEBIAN_FRONTEND=noninteractive \
     SHELL=/bin/bash \
