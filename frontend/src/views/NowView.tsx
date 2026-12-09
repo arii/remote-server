@@ -25,7 +25,7 @@ import type { AttentionItem } from '../attentionTypes';
 import { deriveCardLabels, isActionableAttention } from '../attentionFilters';
 import type { DeferredRow } from '../reviewTypes';
 import { loadInbox, loadInboxEmpty } from '../mocks/inbox';
-import { ContainerPills, HostTelemetry, relativeStamp } from './ObservabilitySection';
+import { ContainerPills, HostTelemetry, relativeStamp, TwTObservability } from './ObservabilitySection';
 import DirtyReposStrip from './DirtyReposStrip';
 import type { RepoAction, RepoActionResponse } from '../apiClient';
 import InboxStrips from './InboxStrips';
@@ -1654,6 +1654,7 @@ export default function NowView({
         </section>
       )}
       {composer}
+      <TwTObservability />
       <details data-testid="now-system">
         <summary>Repos &amp; system ({repos.length} repos, {health ? health.containers.length : '…'} containers)</summary>
         <DirtyReposStrip
