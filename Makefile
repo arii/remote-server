@@ -13,7 +13,7 @@ include mk/common.mk
 SCRIPTS := scripts
 
 .PHONY: help check-env setup-gh-auth setup-boomtick-mcp setup-browser-mcp \
-	setup-hooks setup-mcp setup-all bootstrap lint
+	setup-hooks setup-mcp setup-all bootstrap lint s5-stack-health
 
 help:
 	@echo "Targets:"
@@ -26,6 +26,10 @@ help:
 	@echo "  setup-all            setup-mcp + setup-hooks (full workstation setup)"
 	@echo "  bootstrap            first-boot hardening (must run as root)"
 	@echo "  lint                 bash -n + shellcheck over scripts/"
+	@echo "  s5-stack-health      verify live S5 dependencies (read-only)"
+
+s5-stack-health:
+	@python3 $(SCRIPTS)/s5-stack-health.py
 
 setup-gh-auth: check-gh
 	@$(call LOG,setup-gh-auth)

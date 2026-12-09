@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Check live S5 dependencies without modifying credentials, Docs or Sheets."""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from collections import Counter
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote
+from urllib.request import Request, urlopen
+
+from ledger_post import (
+    DEFAULT_SHEET_ID,
+    DEFAULT_TOKEN_PATH,
+    INTAKE_TAB,
+    access_token,
+    require_container_on_s5,
+)
+
+INBOX_ID = "1Ilt0n4MxgWBbuiMEYul0Mt0yJwJp28jHHAHS3kbB-K4"
+TRACKER_ID = "1O9GiOpbFNJwDxJXkTX9LvOFEEAOM6TBCrcHOokkmHjc"
+TIMEOUT = 15
+
+
+class CheckFailure(Exception):
+    """A diagnostic safe to print without exposing response data."""
+
+
+def google_get(url, token):
+    request = Request(url, headers={"Authorization": f"Bearer {token}"})
+    with urlopen(request, timeout=TIMEOUT) as response:
+        return json.load(response)
+
+
+def read_doc(doc_id, title_prefix, token):
+    doc = google_get(
+        f"https://docs.googleapis.com/v1/documents/{quote(doc_id, safe='')}"
+        "?fields=title,body(content(startIndex,endIndex))",
+        token,
+    )
+    if not doc.get("title", "").startswith(title_prefix) or not doc.get("body", {}).get(
+        "content"
+    ):
+        raise CheckFailure("unexpected document title or missing body")
+    return {}
+
+
+def sheet_column(index):
+    column = ""
+    while index >= 0:
+        index, digit = divmod(index, 26)
+        column = chr(ord("A") + digit) + column
+        index -= 1
+    return column
+
+
+def ledger_counts(token):
+    def values(address):
+        return google_get(
+            f"https://sheets.googleapis.com/v4/spreadsheets/{DEFAULT_SHEET_ID}/values/"
+            + quote(f"'{INTAKE_TAB}'!{address}", safe=""),
+            token,
+        ).get("values", [])
+
+    rows = values("1:1")
+    header = rows[0] if rows else []
+    if header.count("status") != 1:
+        raise CheckFailure("expected exactly one lowercase automation 'status' header")
+    column = sheet_column(header.index("status"))
+    counts = Counter(row[0] for row in values(f"{column}2:{column}") if row)
+    return {status: counts[status] for status in ("PENDING", "FAILED")}
+
+
+def twt_request(socket_path, endpoint, payload=None):
+    command = [
+        "curl",
+        "--disable",
+        "--silent",
+        "--fail",
+        "--max-time",
+        str(TIMEOUT),
+        "--unix-socket",
+        socket_path,
+        "--noproxy",
+        "*",
+        f"http://twt/v1/{endpoint}",
+    ]
+    if payload is not None:
+        command += [
+            "--header",
+            "Content-Type: application/json",
+            "--data-binary",
+            payload,
+        ]
+    result = subprocess.run(
+        command, capture_output=True, timeout=TIMEOUT + 1, check=False
+    )
+    if result.returncode:
+        raise CheckFailure(
+            f"TwT /v1/{endpoint} failed (curl exit {result.returncode}); check socket and gateway"
+        )
+    return json.loads(result.stdout)
+
+
+def twt_health(socket_path):
+    models = twt_request(socket_path, "models")
+    if (
+        models.get("object") != "list"
+        or not isinstance(models.get("data"), list)
+        or not models["data"]
+    ):
+        raise CheckFailure("TwT /v1/models returned no models")
+    return {}
+
+
+def twt_receipts(socket_path):
+    receipts = twt_request(
+        socket_path,
+        "receipts",
+        '{"trace_ids":["00000000-0000-0000-0000-000000000000"]}',
+    )
+    if not isinstance(receipts.get("receipts"), list):
+        raise CheckFailure("TwT /v1/receipts did not return a receipt list")
+    return {}
+
+
+def terminal_parity():
+    result = subprocess.run(
+        ["node", "terminal/check-boomtick-parity.cjs"],
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    if result.returncode or not result.stdout.startswith(b"BoomTick terminal parity:"):
+        raise CheckFailure(
+            "installed td/MCP parity probe failed; check the terminal image pin and executable paths"
+        )
+    return {}
+
+
+def run_check(results, name, action):
+    try:
+        detail = action()
+    except CheckFailure as error:
+        message = str(error)
+    except HTTPError as error:
+        message = f"Google returned HTTP {error.code}; check access and resource configuration"
+    except (URLError, TimeoutError, subprocess.TimeoutExpired):
+        message = (
+            "request failed or timed out; check connectivity and service availability"
+        )
+    except (OSError, ValueError, KeyError, AttributeError, TypeError) as error:
+        message = (
+            f"{type(error).__name__}; check runtime files or endpoint response format"
+        )
+    else:
+        results[name] = {"status": "ok", **detail}
+        return
+    results[name] = {"status": "error", "diagnostic": message}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", action="store_true", help="emit a JSON summary")
+    parser.add_argument("--inbox-doc-id", default=INBOX_ID)
+    parser.add_argument("--tracker-doc-id", default=TRACKER_ID)
+    parser.add_argument(
+        "--twt-socket", default=os.environ.get("TWT_UDS") or "/run/twt/gateway.sock"
+    )
+    args = parser.parse_args()
+    checks = {}
+    token = None
+
+    def refresh():
+        nonlocal token
+        try:
+            token = access_token(DEFAULT_TOKEN_PATH)
+        except RuntimeError:
+            raise CheckFailure(
+                "Google OAuth refresh returned no access token"
+            ) from None
+        return {}
+
+    try:
+        require_container_on_s5()
+    except SystemExit as error:
+        print(error, file=sys.stderr)
+        return 1
+    run_check(checks, "google_oauth_refresh", refresh)
+    for name, action in (
+        (
+            "agent_ledger_inbox",
+            lambda: read_doc(args.inbox_doc_id, "Agent Ledger Inbox", token),
+        ),
+        (
+            "factory_plan_tracker",
+            lambda: read_doc(args.tracker_doc_id, "Factory Plan Tracker", token),
+        ),
+        ("form_responses_1", lambda: ledger_counts(token)),
+    ):
+        if token:
+            run_check(checks, name, action)
+        else:
+            checks[name] = {"status": "blocked", "diagnostic": "OAuth refresh failed"}
+    run_check(checks, "twt_models", lambda: twt_health(args.twt_socket))
+    run_check(checks, "twt_receipts", lambda: twt_receipts(args.twt_socket))
+    run_check(checks, "terminal_td_mcp_parity", terminal_parity)
+    healthy = all(check["status"] == "ok" for check in checks.values())
+    if args.json:
+        print(json.dumps({"status": "ok" if healthy else "error", "checks": checks}))
+    else:
+        for name, check in checks.items():
+            details = ", ".join(
+                f"{key}={value}" for key, value in check.items() if key != "status"
+            )
+            print(f"{name}: {check['status']}" + (f" ({details})" if details else ""))
+    return 0 if healthy else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
