@@ -6,6 +6,37 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+const overflowSocket = process.env.PI_TWT_OVERFLOW_CANARY_UDS;
+
+test("native Pi surfaces context exhaustion without sending a one-token request to TwT", { skip: !overflowSocket }, () => {
+  const agentDir = mkdtempSync(join(tmpdir(), "pi-twt-test-"));
+  const since = new Date().toISOString();
+  try {
+    const extension = fileURLToPath(new URL("./twt-route.js", import.meta.url));
+    const output = spawnSync("pi", [
+      "--no-session", "--no-extensions", "--no-tools", "--extension", extension,
+      "--provider", "twt", "--model", "route:strong", "--mode", "json", "-p",
+      `Reply OK. Context:\n${"const row = { id: 12345, status: 'open' };\n".repeat(2800)}`,
+    ], { env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, TWT_UDS: overflowSocket }, encoding: "utf8", timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
+    assert.ifError(output.error);
+    const events = output.stdout.trim().split("\n").map((line) => JSON.parse(line));
+    assert.ok(events.some(({ type, message }) => type === "message_end" &&
+      message.stopReason === "error" && message.errorMessage.includes(
+        "Context length exceeded: Pi has no output token budget left"
+      )), "Native Pi did not surface the context-length error");
+    assert.ok(!events.some(({ type }) => type === "auto_retry_start"), "Pi retried the rejected request unchanged");
+    const query = new URLSearchParams({ since, until: new Date().toISOString() });
+    const report = JSON.parse(execFileSync("curl", [
+      "--fail", "--silent", "--show-error", "--max-time", "5", "--unix-socket", overflowSocket,
+      `http://localhost/v1/observability?${query}`,
+    ], { encoding: "utf8" }));
+    assert.deepEqual(report.receipts, []);
+    console.info("Native Pi reported context length exceeded; zero gateway requests or upstream dispatches");
+  } finally {
+    rmSync(agentDir, { recursive: true, force: true });
+  }
+});
+
 const socket = process.env.PI_TWT_BUDGET_CANARY_UDS;
 
 test("native Pi preserves a real TwT zero-dispatch budget rejection", { skip: !socket }, () => {

@@ -52,6 +52,10 @@ Caveats carried over from `docs/agent-harness.md` §3:
 
 - Keep prompts diff-scoped: feed Pi the diff plus excerpts, never whole
   repos. Cap context at 8K–16K for review jobs.
+- With `route:strong`, a context-length error means Pi reduced the output
+  allowance to its one-token floor. The adapter stops before dispatching to
+  TwT. If Pi cannot compact automatically, use `/compact` or start a new
+  session with a smaller prompt and narrower file reads.
 - Expect triage-grade output from the 8B model (summaries, nits,
   first-pass bug spotting). Cross-file reasoning and subtle
   concurrency/security flaws are where it misses — verify anything
