@@ -514,6 +514,29 @@ export function fetchSystemHealth(): Promise<SystemHealthResponse> {
   return getJson<SystemHealthResponse>('api/system/health');
 }
 
+
+export const TWT_ROUTES = ['route:coding', 'route:strong', 'route:fast', 'route:default'] as const;
+
+interface TwTReceipt {
+  trace_id: string;
+  timestamp: string;
+  http_status: number;
+}
+
+interface TwTObservabilityResponse {
+  spend_by_provider: {
+    provider: string;
+    settled_cost_usd: number;
+    unsettled_attempts: number;
+  }[];
+  routes: Record<(typeof TWT_ROUTES)[number], (TwTReceipt & { model: string | null }) | null>;
+  rejections: (TwTReceipt & { route: string; reason: string })[];
+}
+
+export function fetchTwTObservability(): Promise<TwTObservabilityResponse> {
+  return getJson<TwTObservabilityResponse>('api/system/twt/observability');
+}
+
 // Per-container live CPU/RAM for the header drawer (issue #663).
 // status/health ride along from compose ps (#928); optional so
 // rows derived from older backends still typecheck.

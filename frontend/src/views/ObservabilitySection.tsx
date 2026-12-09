@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { fetchWorkflowHealth } from '../apiClient';
+import { fetchTwTObservability, fetchWorkflowHealth, TWT_ROUTES } from '../apiClient';
 import type {
   ContainerStatus,
   SystemHealthResponse,
@@ -7,6 +7,68 @@ import type {
   WorkflowRun,
 } from '../apiClient';
 import { loadWorkflowHealth, useMock } from './mockViews';
+
+export function TwTObservability() {
+  const [snapshot, setSnapshot] = useState<Awaited<ReturnType<typeof fetchTwTObservability>>>();
+  const [error, setError] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void fetchTwTObservability().then(
+      (data) => { if (active) setSnapshot(data); },
+      () => { if (active) setError(true); },
+    );
+    return () => { active = false; };
+  }, []);
+
+  return (
+    <section aria-label="Tokens with Taste" data-testid="now-twt">
+      <h2>Tokens with Taste</h2>
+      {error ? (
+        <p role="alert">TwT observability unavailable.</p>
+      ) : !snapshot ? (
+        <p role="status">Loading TwT observability…</p>
+      ) : (
+        <div className="row-meta">
+          <h3>Today’s settled spend (UTC)</h3>
+          {snapshot.spend_by_provider.length === 0 ? <p>No provider calls recorded today.</p> : (
+            <ul>
+              {snapshot.spend_by_provider.map((row) => (
+                <li key={row.provider}>
+                  {row.provider}: ${row.settled_cost_usd.toFixed(8)}
+                  {row.unsettled_attempts > 0 && ` · ${row.unsettled_attempts} unsettled`}
+                </li>
+              ))}
+            </ul>
+          )}
+          <h3>Last recorded route outcomes</h3>
+          <ul>
+            {TWT_ROUTES.map((route) => {
+              const outcome = snapshot.routes[route];
+              return (
+                <li key={route}>
+                  {route}: {outcome ? (
+                    <>HTTP {outcome.http_status} · {outcome.model ?? 'no model'} · <code>{outcome.trace_id}</code></>
+                  ) : 'No recorded outcomes'}
+                </li>
+              );
+            })}
+          </ul>
+          <h3>Recent rejections today</h3>
+          {snapshot.rejections.length === 0 ? <p>No rejections recorded today.</p> : (
+            <ul>
+              {snapshot.rejections.map((receipt) => (
+                <li key={receipt.trace_id}>
+                  {receipt.route} · HTTP {receipt.http_status}: {receipt.reason} · <code>{receipt.trace_id}</code>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
 
 export function ContainerPills({
   containers,

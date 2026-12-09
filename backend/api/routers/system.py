@@ -1,5 +1,9 @@
 """system router: read-only box health + per-container ops (#928)."""
 
+import os
+from datetime import UTC, datetime
+
+import httpx
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
@@ -12,6 +16,8 @@ from backend.core.containers import (
 )
 from backend.core.validation import require_confirm
 from backend.ledger import append as ledger_append
+from backend.shared.model_router import DEFAULT_TWT_BASE_URL
+from backend.shared.twt_transport import client_kwargs
 
 router = APIRouter(prefix="/api/system", tags=["system"])
 
@@ -52,6 +58,65 @@ class SystemHealth(BaseModel):
 @router.get("/health", response_model=SystemHealth)
 def health() -> dict:
     return get_system_health()
+
+
+class TwTSpend(BaseModel):
+    provider: str
+    settled_cost_usd: float
+    unsettled_attempts: int
+
+
+class TwTRouteOutcome(BaseModel):
+    trace_id: str
+    timestamp: datetime
+    http_status: int
+    model: str | None
+    provider: str | None
+
+
+class TwTRoutes(BaseModel):
+    coding: TwTRouteOutcome | None = Field(alias="route:coding")
+    strong: TwTRouteOutcome | None = Field(alias="route:strong")
+    fast: TwTRouteOutcome | None = Field(alias="route:fast")
+    default: TwTRouteOutcome | None = Field(alias="route:default")
+
+
+class TwTRejection(BaseModel):
+    trace_id: str
+    timestamp: datetime
+    route: str
+    http_status: int
+    reason: str
+
+
+class TwTObservability(BaseModel):
+    since: datetime
+    until: datetime
+    spend_by_provider: list[TwTSpend]
+    routes: TwTRoutes
+    rejections: list[TwTRejection]
+
+
+@router.get("/twt/observability", response_model=TwTObservability)
+def twt_observability() -> TwTObservability:
+    until = datetime.now(UTC)
+    since = until.replace(hour=0, minute=0, second=0, microsecond=0)
+    base = os.environ.get("TWT_BASE_URL", DEFAULT_TWT_BASE_URL).rstrip("/")
+    params = {"since": since.isoformat(), "until": until.isoformat(), "limit": 5}
+    try:
+        with httpx.Client(timeout=5, **client_kwargs()) as client:
+            response = client.get(f"{base}/observability", params=params)
+            response.raise_for_status()
+        return TwTObservability.model_validate(response.json())
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(
+            503,
+            f"TwT observability unavailable: gateway HTTP {exc.response.status_code}",
+        ) from exc
+    except (httpx.RequestError, httpx.InvalidURL, ValueError) as exc:
+        raise HTTPException(
+            503, f"TwT observability unavailable: {type(exc).__name__}"
+        ) from exc
 
 
 class ContainerStats(BaseModel):
@@ -101,8 +166,7 @@ def container_logs(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except KeyError:
-        raise HTTPException(
-            status_code=404, detail=f"unknown container: {service!r}")
+        raise HTTPException(status_code=404, detail=f"unknown container: {service!r}")
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc)[:500])
 
@@ -115,10 +179,8 @@ def container_restart(service: str, body: RestartRequest) -> dict:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except KeyError:
-        raise HTTPException(
-            status_code=404, detail=f"unknown container: {service!r}")
+        raise HTTPException(status_code=404, detail=f"unknown container: {service!r}")
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc)[:500])
-    ledger_append({"kind": "system",
-                   "event": f"container {service} restarted"})
+    ledger_append({"kind": "system", "event": f"container {service} restarted"})
     return result
