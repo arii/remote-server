@@ -1,30 +1,49 @@
 #!/usr/bin/env bash
-# Link provisioned skills into CLI agent engines:
-# - Antigravity CLI (AGY): ~/.gemini/config/skills/
-# - Pi: ~/.pi/agent/skills/
-# - Muse: ~/.config/muse/skills/
+# Link public skills and the optional local overlay into CLI agent engines.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SOURCE_DIR="${AGENT_SKILLS_SOURCE:-$ROOT/.agents/skills}"
+if [[ "$ROOT" == */.worktrees/* ]]; then
+  ROOT="$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)")"
+fi
+SOURCE_DIR="$ROOT/.agents/skills"
+BOOMTICK_SOURCE="${BOOMTICK_CHECKOUT:-/srv/repos/boomtick}/.agents/skills"
+OVERLAY_SOURCE="${AGENT_SKILLS_OVERLAY:-/srv/repos/skills/skills}"
 
 if [[ ! -d "$SOURCE_DIR" ]]; then
   echo "setup-agent-skills: skill source directory not found: $SOURCE_DIR" >&2
   exit 1
 fi
-SOURCE_DIR="$(cd "$SOURCE_DIR" && pwd -P)"
-
 shopt -s nullglob
-skills=()
-for skill_path in "$SOURCE_DIR"/*; do
-  if [[ ! -d "$skill_path" && ! -L "$skill_path" ]]; then
-    continue
-  fi
-  if [[ ! -f "$skill_path/SKILL.md" ]]; then
-    echo "setup-agent-skills: skill file not found: $skill_path/SKILL.md" >&2
+declare -A skills=()
+add_skill() {
+  local path="$1" canonical
+  canonical="$(realpath -- "$path")"
+  if [[ "$canonical" == */.worktrees/* || ! -f "$canonical/SKILL.md" ]]; then
+    echo "setup-agent-skills: invalid skill source: $path" >&2
     exit 1
   fi
-  skills+=("$skill_path")
+  skills["${path##*/}"]="$canonical"
+}
+
+locked="$(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["skills"]))' "$ROOT/skills-lock.json")"
+tracked="$(git -C "$ROOT" ls-files '.agents/skills/*/SKILL.md')"
+while IFS= read -r name; do
+  [[ -n "$name" ]] && add_skill "$SOURCE_DIR/$name"
+done <<<"$locked"
+while IFS= read -r file; do
+  [[ -n "$file" ]] && add_skill "$ROOT/${file%/SKILL.md}"
+done <<<"$tracked"
+if [[ -d "$BOOMTICK_SOURCE" ]]; then
+  for name in issue-coder actions-health-check add-boomtick-review; do
+    add_skill "$BOOMTICK_SOURCE/$name"
+  done
+fi
+for file in "$OVERLAY_SOURCE"/*/SKILL.md; do
+  path="${file%/SKILL.md}"
+  if [[ -z "${skills[${path##*/}]:-}" ]]; then
+    add_skill "$path"
+  fi
 done
 if [[ "${#skills[@]}" -eq 0 ]]; then
   echo "setup-agent-skills: no skills found in $SOURCE_DIR" >&2
@@ -38,6 +57,7 @@ TARGET_DIRS=(
   "${XDG_CONFIG_HOME:-$TARGET_HOME/.config}/muse/skills"
   "$TARGET_HOME/.claude/skills"
   "$TARGET_HOME/.copilot/skills"
+  "$TARGET_HOME/.agents/skills"
 )
 
 linked=0
@@ -45,12 +65,27 @@ for target_dir in "${TARGET_DIRS[@]}"; do
   mkdir -p "$target_dir"
   for link in "$target_dir"/*; do
     [[ -L "$link" ]] || continue
-    case "$(readlink "$link")" in
-      /srv/repos/hello/.agents/skills/*) rm -- "$link" ;;
+    link_source="$(readlink -- "$link")"
+    if [[ "$link_source" != /* ]]; then
+      link_source="$target_dir/$link_source"
+    fi
+    link_source="$(realpath -ms -- "$link_source")"
+    case "$link_source" in
+      */.worktrees/*|/srv/repos/hello/.agents/skills/*) rm -- "$link" ;;
+      "$BOOMTICK_SOURCE"/*)
+        if [[ ! -f "$link/SKILL.md" ]]; then
+          rm -- "$link"
+        fi
+        ;;
+      "$SOURCE_DIR"/*|"$OVERLAY_SOURCE"/*)
+        if [[ -z "${skills[${link##*/}]:-}" ]]; then
+          rm -- "$link"
+        fi
+        ;;
     esac
   done
-  for skill_path in "${skills[@]}"; do
-    skill_name="${skill_path##*/}"
+  for skill_name in "${!skills[@]}"; do
+    skill_path="${skills[$skill_name]}"
     dest="$target_dir/$skill_name"
     if [[ -d "$dest" && ! -L "$dest" ]] && diff -qr "$skill_path" "$dest" >/dev/null; then
       rm -r -- "$dest"

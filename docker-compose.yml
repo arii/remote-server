@@ -240,10 +240,9 @@ services:
   # bring-up. The terminal waits for successful provisioning.
   skills-provisioner:
     image: ${TERMINAL_IMAGE:-ghcr.io/arii/remote-server-terminal:latest}
-    environment:
-      GH_TOKEN: ${BOOMTICK_GITHUB_TOKEN:-}
     volumes:
       - .:/srv/remote-server
+      - ${HOST_HOME:-/home/ari}/repos:/srv/repos:ro
     command: ["bash", "/srv/remote-server/scripts/provision-skills.sh"]
     deploy:
       resources:

@@ -135,7 +135,7 @@ pnpm --filter @arii/boomtick-mcp run build
 ## 3. Shared container agent setup
 
 Inside the terminal container, provision the same skills and MCP servers for agy,
-Pi, and Muse:
+Pi, Muse, and Copilot:
 
 ```bash
 bash scripts/provision-skills.sh
@@ -157,6 +157,7 @@ checkout and generates the managed entries in:
   out of the Antigravity CLI config and preserves non-MCP settings.
 - Pi: `~/.pi/agent/mcp.json` (or `$PI_CODING_AGENT_DIR/mcp.json`).
 - Muse: `~/.config/muse/settings.json` (or `$XDG_CONFIG_HOME/muse/settings.json`).
+- Copilot: `~/.copilot/mcp-config.json`.
 
 The default checkout is `/srv/repos/boomtick`. agy discovers tool schemas
 from the server, so setup does not write a separate schema cache.
@@ -322,15 +323,12 @@ bash scripts/verify-skills.sh
 ```
 
 The Compose `skills-provisioner` must succeed before terminal startup.
-The terminal startup runs the shared skill linker and MCP generator.
-To link from another checkout, set `AGENT_SKILLS_SOURCE` when running
-`bash scripts/setup-agent-skills.sh`.
+The terminal startup runs the shared skill linker and MCP generator. Invoking
+the linker from a worktree still links to the primary checkout.
 
-**Private skills source (`arii/skills`, owner Ari).** Five skills are pinned from
-the private repo `arii/skills` (layout `skills/<name>/SKILL.md`) in
-`skills-lock.json` at a full commit `ref`. `provision-skills.sh` fetches them
-over HTTPS Git and fails without credentials that can read that repo. Configure
-your Git credential helper for manual setup and `BOOMTICK_GITHUB_TOKEN` for Compose.
+**Optional local overlay.** If the mounted repos directory has a checkout at
+`/srv/repos/skills`, the linker adds skills from its `skills/` directory.
+Public provisioning never fetches that checkout or requires its credentials.
 
 - Skills whose `.agents/skills/<name>` is git-tracked (such as `swarm`) are never
   overwritten by provisioning, and local `verify-skills.sh` and `--repin` leave
@@ -340,8 +338,5 @@ your Git credential helper for manual setup and `BOOMTICK_GITHUB_TOKEN` for Comp
 - Bump a pin: set the new 40-char `ref` and SHA-256 `computedHash` of
   that commit's `SKILL.md`, then run `bash scripts/provision-skills.sh`,
   review the lock diff and commit it.
-- CI `skills-lock` job: the default `GITHUB_TOKEN` cannot read `arii/skills`, so
-  `--check-upstream` prints `SKIPPED` for that source only. Mismatches on
-  readable sources, and any failure on other sources, still fail. Run
-  `bash scripts/verify-skills.sh --check-upstream` locally with access to
-  check the private pins.
+- CI `skills-lock` checks every public pin with
+  `bash scripts/verify-skills.sh --check-upstream`.

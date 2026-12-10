@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 from collections import Counter
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -137,6 +138,34 @@ def terminal_parity():
         raise CheckFailure(
             "installed td/MCP parity probe failed; check the terminal image pin and executable paths"
         )
+    for command, key, expected in (
+        ("mcp", "mcpServers", ("boomtick", "browser-mcp", "google-drive")),
+        ("skill", None, ("browser", "issue-coder")),
+    ):
+        listing = subprocess.run(
+            ["copilot", command, "list", "--json"],
+            cwd="/",
+            capture_output=True,
+            timeout=TIMEOUT,
+            check=False,
+        )
+        if listing.returncode:
+            raise CheckFailure(f"copilot {command} list failed")
+        config = json.loads(listing.stdout)
+        if key:
+            enabled = {name for name, item in config[key].items() if item["enabled"]}
+        else:
+            enabled = {
+                item["name"]
+                for item in config
+                if item["enabled"]
+                and Path(item["path"]).resolve().is_relative_to("/srv")
+                and ".worktrees" not in Path(item["path"]).resolve().parts
+            }
+        if missing := set(expected) - enabled:
+            raise CheckFailure(
+                f"copilot {command} missing: {', '.join(sorted(missing))}"
+            )
     return {}
 
 
