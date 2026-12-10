@@ -55,6 +55,13 @@ export function StackHealth() {
   );
 }
 
+const settledUsd = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  useGrouping: false,
+  maximumSignificantDigits: 21,
+});
+
 export function TwTObservability() {
   const [snapshot, setSnapshot] = useState<Awaited<ReturnType<typeof fetchTwTObservability>>>();
   const [error, setError] = useState(false);
@@ -82,7 +89,7 @@ export function TwTObservability() {
             <ul>
               {snapshot.spend_by_provider.map((row) => (
                 <li key={row.provider}>
-                  {row.provider}: ${row.settled_cost_usd.toFixed(8)}
+                  {row.provider}: {settledUsd.format(row.settled_cost_usd)}
                   {row.unsettled_attempts > 0 && ` · ${row.unsettled_attempts} unsettled`}
                 </li>
               ))}
