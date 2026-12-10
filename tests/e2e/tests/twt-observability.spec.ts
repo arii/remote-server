@@ -3,6 +3,19 @@
 import { expect, test } from '@playwright/test';
 import { existsSync } from 'node:fs';
 
+test('Now preserves settled spend below eight decimal places', async ({ page }) => {
+  await page.route('**/api/system/twt/observability', (route) => route.fulfill({
+    json: {
+      spend_by_provider: [{ provider: 'nebius', settled_cost_usd: 0.000000001, unsettled_attempts: 1 }],
+      routes: { 'route:coding': null, 'route:strong': null, 'route:fast': null, 'route:default': null },
+      rejections: [],
+    },
+  }));
+  await page.goto('/');
+  await page.getByTestId('nav-now').click();
+  await expect(page.getByTestId('now-twt').getByText('nebius: $0.000000001 · 1 unsettled', { exact: true })).toBeVisible();
+});
+
 test('Now reports the live TwT ledger or an explicit outage', async ({ page }) => {
   const socket = process.env.TWT_UDS;
   test.skip(!socket, 'Set TWT_UDS to the isolated TwT canary socket or an absent socket to test an outage');
@@ -27,7 +40,11 @@ test('Now reports the live TwT ledger or an explicit outage', async ({ page }) =
   expect(new Date(report.since).toISOString()).toMatch(/T00:00:00\.000Z$/);
   expect(report.spend_by_provider.some((row: { settled_cost_usd: number }) => row.settled_cost_usd > 0)).toBe(true);
   for (const row of report.spend_by_provider) {
-    await expect(section.getByText(`${row.provider}: $${row.settled_cost_usd.toFixed(8)}`, { exact: row.unsettled_attempts === 0 })).toBeVisible();
+    const item = section.getByRole('listitem').filter({ hasText: `${row.provider}: $` });
+    await expect(item).toBeVisible();
+    const displayed = (await item.innerText()).match(/: \$(\d+(?:\.\d+)?)(?: ·|$)/)?.[1];
+    expect(displayed).toBeDefined();
+    expect(Number(displayed)).toBe(row.settled_cost_usd);
   }
   const routes = ['route:coding', 'route:strong', 'route:fast', 'route:default'];
   expect(Object.keys(report.routes).sort()).toEqual([...routes].sort());
