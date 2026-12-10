@@ -34,7 +34,7 @@ When using BoomTick MCP tools:
 
 ## Shared MCP and product feedback
 
-Inside `remote-terminal-1`, agy, Pi and Muse use
+Inside `remote-terminal-1`, agy, Pi, Muse and Copilot use
 [`terminal/mcp-servers.json`](terminal/mcp-servers.json), installed by
 `bash scripts/setup-boomtick-mcp.sh`. See [onboarding](docs/workstation-onboarding.md).
 

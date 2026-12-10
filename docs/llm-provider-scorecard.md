@@ -6,8 +6,8 @@ Read this before routing agent work to a provider.
 
 Rule (standing): reviews and approvals flow through the existing framework —
 the repo's `AI Review & Impact Analysis` CI check and the lane reviewer
-protocol (`audit-gemini-talker` skill for Gemini). This file records
-outcomes; it does not create a parallel review framework.
+protocol (`audit-gemini-talker` from the optional skill overlay for Gemini).
+This file records outcomes; it does not create a parallel review framework.
 
 ## #1294 routing check (keyless)
 

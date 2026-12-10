@@ -13,25 +13,14 @@
 # Our lock pins raw SKILL.md SHA-256 (written by `muse skills`);
 # the npx tool uses incompatible lock semantics and would rewrite it.
 #
-# swarm is intentionally NOT in this lock: it is a project skill now
-# (tracked at .agents/skills/swarm/SKILL.md with the quickjs-missing
-# fallback), reviewed via PRs — provisioning must never
-# overwrite the tracked copy with upstream (#1176).
-#
-# Sources: public GitHub repos plus arii/skills (PRIVATE, owner Ari, standard
-# layout skills/<name>/SKILL.md). Fetches use plain HTTPS git, so private
-# access comes from the caller's git credentials (the sandbox gateway helper
-# or a developer's credential helper); this script adds no auth of its own.
-# Without access to a private source provisioning fails.
-#
-# Tracked project skills (e.g. swarm) are skipped: their
+# The lock contains only public sources. The local overlay is linked, not fetched.
+# Tracked project skills are skipped: their
 # .agents/skills/<name> is git-tracked and is never overwritten (#1176).
 # Their lock pins record the upstream copy and are checked by
 # verify-skills.sh --check-upstream.
 #
 # Bumping a pin: update both ref and computedHash from the new source commit
-# before provisioning. CI (--check-upstream) skips arii/skills because
-# its default token cannot read it; run it locally with access.
+# before provisioning.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -96,6 +85,21 @@ while IFS='|' read -r name source skill_path want ref; do
   installed=$((installed + 1))
 done <<<"$entries"
 
+archive=""
+for name in ari-workspace-quickstart hostile-anti-slop-audit independent-tests remote-server-computer-browser td-tools; do
+  path="$SKILLS_DIR/$name"
+  [[ -d "$path" && ! -L "$path" ]] || continue
+  if git -C "$ROOT" ls-files --error-unmatch -- ".agents/skills/$name/SKILL.md" >/dev/null 2>&1; then
+    continue
+  fi
+  if [[ -z "$archive" ]]; then
+    archive="$(mktemp -d "$ROOT/.agents/legacy-skills.XXXXXX")"
+  fi
+  mv -- "$path" "$archive/"
+done
+if [[ -n "$archive" ]]; then
+  echo "provision-skills: preserved previously installed overlay copies at $archive"
+fi
 bash "$ROOT/scripts/verify-skills.sh" || fail "post-install verification failed"
 bash "$ROOT/scripts/setup-agent-skills.sh" || fail "agent-level skill setup failed"
 echo "provision-skills: $installed installed, $skipped already satisfied"

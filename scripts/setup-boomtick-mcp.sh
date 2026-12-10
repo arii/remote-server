@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generate the shared MCP configuration for agy, Pi and Muse.
+# Generate the shared MCP configuration for agy, Pi, Muse and Copilot.
 # Idempotent — safe to re-run.
 set -euo pipefail
 
@@ -73,6 +73,8 @@ def managed(entry, client):
     result = {key: entry[key] for key in ("command", "args", "env")}
     if client == "agy" and entry is base["google-drive"]:
         result["enabledTools"] = ["drive_read_doc"]
+    if client == "copilot":
+        result.update(type="local", tools=["*"])
     if client == "muse":
         result["type"] = "stdio"
         if entry is boomtick:
@@ -97,6 +99,7 @@ targets = {
     "agy": (config, agy_config),
     "pi": (Path(os.environ["PI_AGENT_DIR"]) / "mcp.json", None),
     "muse": (Path(os.environ["MUSE_DIR"]) / "settings.json", None),
+    "copilot": (Path(os.environ["TARGET_HOME"]) / ".copilot/mcp-config.json", None),
 }
 for client, (path, cfg) in targets.items():
     if cfg is None:
