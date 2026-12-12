@@ -31,7 +31,7 @@ trigger_nodes:
    the slot for every later run.
 
 ## 3. Preferred path: let the driver do it
-- `td audit-impact --preview-url <url> --json` opens its own Grid
+- `python3 -m dev_tools.maintenance --json audit-impact --preview-url <url>` opens its own Grid
   session, snapshots DOM + screenshot, and always deletes the
   session. `browser_cdp` is the underlying driver.
 - Agent sessions carry `--enable-features=WebMCP`, so consume

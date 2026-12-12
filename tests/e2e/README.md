@@ -37,7 +37,7 @@ The suite touches **no product code**. Hermeticity comes from two
 - `docker` — provider probes report present; `muse exec` (the
   mock provider seam) prints a canned answer, or a slow drip
   when the prompt carries `SLOWTURN` so the abort spec has a
-  live turn to kill; `td doctor` prints a canned green report.
+  live turn to kill; `python3 -m dev_tools.maintenance doctor` prints a canned green report.
 - Env: the stack, job and notification state are scoped to the checkout;
   push notification targets are disabled.
 

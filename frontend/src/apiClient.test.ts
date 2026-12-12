@@ -1032,7 +1032,7 @@ describe('job re-run (issue #630)', () => {
     expect(fetch).toHaveBeenCalledWith('/api/jobs/run-td', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': expect.any(String) },
-      body: JSON.stringify({ command: 'td --json preflight', repo: 'remote-server' }),
+      body: JSON.stringify({ command: 'python3 -m dev_tools.maintenance --json preflight', repo: 'remote-server' }),
       signal: expect.any(AbortSignal),
     });
   });
@@ -1132,11 +1132,11 @@ describe('explicit action branch (issue #708)', () => {
       body: JSON.stringify({ action: 'logs', repo: 'remote-server', branch: 'main' }),
       signal: expect.any(AbortSignal),
     });
-    await startTdRun('td context-warm', 'remote-server', 'feat/x');
+    await startTdRun('td read-repo-context', 'remote-server', 'feat/x');
     expect(fetch).toHaveBeenCalledWith('/api/jobs/run-td', {
       ...postHeaders,
       body: JSON.stringify({
-        command: 'td context-warm',
+        command: 'td read-repo-context',
         repo: 'remote-server',
         branch: 'feat/x',
       }),
@@ -1150,7 +1150,7 @@ describe('explicit action branch (issue #708)', () => {
     expect(fetch).toHaveBeenCalledWith('/api/jobs/run-td', {
       ...postHeaders,
       body: JSON.stringify({
-        command: 'td context-warm',
+        command: 'td read-repo-context',
         repo: 'remote-server',
         branch: 'main',
       }),

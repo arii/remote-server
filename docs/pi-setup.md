@@ -102,14 +102,14 @@ Baked into the terminal image (`/usr/local/bin/`):
    ```bash
    pi-review "review the latest PR diff"
    ```
-   Runs `pi --tools read,bash,mcp__boomtick__github_pr,mcp__boomtick__github_issue "$@"`.
+   Runs `pi --tools read,bash,mcp__boomtick__read_pr,mcp__boomtick__read_issue "$@"`.
    Scopes tools strictly to PR diffs (via `include: ["diff"]`), reviews, and posting findings (via `github_issue { comment }`).
 3. **`pi-triage`** (issue & CI triage):
    ```bash
    pi-triage "triage failing runs on tech-dancer"
    ```
-   Runs `pi --tools read,bash,mcp__boomtick__github_pr,mcp__boomtick__github_issue "$@"`.
-   Scopes tools to PR inspection (incl. CI logs via `include: ["ciLogs"]`) and posting findings (open-PR search goes through `gh pr list` on bash).
+   Runs `pi --tools read,bash,mcp__boomtick__read_pr,mcp__boomtick__read_issue "$@"`.
+   Scopes tools to PR inspection (use `gh run view --log` for CI logs) and posting findings (open-PR search goes through `gh pr list` on bash).
 
 ### Selective tool exposure in `mcp.json`
 
@@ -122,18 +122,17 @@ the shared `terminal/mcp-servers.json` template (generated inside the container 
     "boomtick": {
       "exposure": "direct",
       "toolExposure": {
-        "repo_context": "direct",
-        "repo_test": "direct",
-        "github_pr": "direct",
-        "github_issue": "direct",
-        "github_create_issue": "direct",
-        "agent_submit_pr": "direct",
-        "td_init": "direct",
-        "td_rag": "direct",
-        "td_validate_issue": "direct",
-        "td_verify_scope": "direct",
-        "td_audit_worktree": "direct",
-        "*.*": "hidden"
+        "check_issue": "direct",
+        "diff_ux": "direct",
+        "issue_status": "direct",
+        "read_issue": "direct",
+        "read_pr": "direct",
+        "read_repo_context": "direct",
+        "review_issue": "direct",
+        "search_context": "direct",
+        "start_issue": "direct",
+        "submit_issue": "direct",
+        "validate_spec": "direct"
       }
     }
   }
@@ -142,7 +141,7 @@ the shared `terminal/mcp-servers.json` template (generated inside the container 
 
 Pi flags can also override tool visibility on demand:
 - `--no-mcp`: disables all MCP servers and their schemas.
-- `--tools <list>`: explicitly allowlists tools (e.g. `pi --tools read,bash,mcp__boomtick__github_pr`).
+- `--tools <list>`: explicitly allowlists tools (e.g. `pi --tools read,bash,mcp__boomtick__read_pr`).
 
 ## BoomTick MCP tools (active 2026-11-13)
 

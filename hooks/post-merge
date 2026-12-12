@@ -72,8 +72,8 @@ if printf '%s\n' "$changed" | grep -Eq '^(backend/|frontend/|Dockerfile|docker-c
       HOST_HOME=/home/ari HOME=/home/ari docker compose -f "$COMPOSE_FILE" up -d --build buttons \
         || echo "[post-merge] buttons rebuild failed (page may be stale)"
       if command -v td >/dev/null 2>&1; then
-        echo "[post-merge] refreshing warm checkout in background (td init)..."
-        (td init --json >> "${TMPDIR:-/tmp}/td-init-post-merge.log" 2>&1 || true) &
+        echo "[post-merge] refreshing warm checkout in background (python3 -m dev_tools.maintenance initialize)..."
+        (python3 -m dev_tools.maintenance initialize --json >> "${TMPDIR:-/tmp}/td-init-post-merge.log" 2>&1 || true) &
         disown 2>/dev/null || true
       fi
     else

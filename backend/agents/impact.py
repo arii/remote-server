@@ -127,7 +127,13 @@ def run_ux_capture(
         raise ValueError("route and all_routes are exclusive")
     if desktop and mobile:
         raise ValueError("desktop and mobile are exclusive")
-    argv = ["td", "--json", "ux", "screenshots" if screenshots_only else "audit"]
+    argv = [
+        "python3",
+        "-m",
+        "dev_tools.maintenance",
+        "--json",
+        "ux-screenshots" if screenshots_only else "ux-audit",
+    ]
     if route:
         argv += ["--route", route]
     if all_routes and not screenshots_only:

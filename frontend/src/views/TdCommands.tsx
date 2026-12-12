@@ -20,21 +20,21 @@ const TD_COMMANDS: TdCommand[] = [
     label: 'Read PR reviews',
     desc: 'Review verdicts and threads for the PR.',
     needsPr: true,
-    build: (pr) => `td gh read-pr-reviews --pr ${pr}`,
+    build: (pr) => `python3 -m dev_tools.maintenance list-pr-reviews --pr ${pr}`,
   },
   {
     slug: 'read-comments',
     label: 'Read PR comments',
     desc: 'All comments on the PR.',
     needsPr: true,
-    build: (pr) => `td gh read-pr-comments --pr ${pr}`,
+    build: (pr) => `python3 -m dev_tools.maintenance list-pr-comments --pr ${pr}`,
   },
   {
     slug: 'resolve-conflicts',
     label: 'Resolve conflicts',
     desc: 'Attempts merge-conflict resolution on the PR.',
     needsPr: true,
-    build: (pr) => `td gh resolve-conflicts --pr ${pr}`,
+    build: (pr) => `python3 -m dev_tools.maintenance resolve-conflicts --pr ${pr}`,
   },
   // #1016: doctor/preflight demoted out of the Jobs whole-repo grid —
   // they live on in the command palette (run-doctor/run-preflight) and
@@ -44,14 +44,14 @@ const TD_COMMANDS: TdCommand[] = [
     label: 'Audit PR',
     desc: 'Headless PR audit: context plus findings. Never submits.',
     needsPr: true,
-    build: (pr) => `td gh audit-pr --pr ${pr} --fetch --audit`,
+    build: (pr) => `python3 -m dev_tools.maintenance audit-pr --pr ${pr} --fetch --audit`,
   },
   {
     slug: 'ai-review',
     label: 'AI review',
     desc: 'Quick heuristic review pass.',
     needsPr: true,
-    build: (pr) => `td ai review ${pr}`,
+    build: (pr) => `python3 -m dev_tools.maintenance review-pr ${pr}`,
   },
 ];
 

@@ -27,7 +27,7 @@ Agents inside `remote-terminal-1` can read/write Google Docs and Sheets and sear
 - Never print, log, or commit `token.json`, `.env`, or `client_secret*.json`.
 - Never raw-delete rows from the Agent Ledger Sheet (`Form Responses 1`) via the Sheets API while Apps Script `scanPendingRows` is active.
 
-When using BoomTick MCP tools:
+When using the flat BoomTick MCP tools:
 - The default MCP server configuration points to `arii/tech-dancer`.
 - If you are in `/srv/remote-server` or another repository under `/srv/repos/`, provide the `repo` parameter override in `"owner/repo"` format (for example: `"repo": "arii/remote-server"`).
 - Never pass placeholder string `"org/repo"` or null values to optional schema fields.
@@ -41,7 +41,7 @@ Inside `remote-terminal-1`, agy, Pi, Muse and Copilot use
 - `boomtick`: repo and GitHub tools. Use the explicit repo override above.
 - `browser-mcp`: interact with a paired browser; follow the [pairing guide](docs/browser-mcp-pairing.md).
 - `google-drive`: read-only Drive tools, including `drive_read_doc` for the Factory Plan Tracker. Use the separate [container Docs CLI](gdocs-access/README.md) for authorized writes.
-- `td_ux_diff` (BoomTick) or `td ux diff --base <url> --head <url> --routes <paths>`: compare already-served revisions with screenshots and UX/SEO checks. For product feedback, reproduce in the browser, capture the affected route and evidence, and record it in the relevant issue. After a fix, compare the served base/head and attach the verification evidence.
+- `diff_ux` (BoomTick) or `td diff-ux --base <url> --head <url> --routes <paths>`: compare already-served revisions with screenshots and UX/SEO checks. For product feedback, reproduce in the browser, capture the affected route and evidence, and record it in the relevant issue. After a fix, compare the served base/head and attach the verification evidence.
 
 ## Code discipline
 

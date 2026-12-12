@@ -52,11 +52,11 @@ See [the integration guide](agent-integration-guide.md) for the streaming contra
 
 Two paths exist — know which one you are debugging:
 
-- **Forward path (agents use this):** `td rag query` reads the repo
+- **Forward path (agents use this):** `td search-context` reads the repo
   vector index at `<repo>/.td_rag/chroma_db`; `backend/agents/retrieval.py`
   (`query_td_repo` / `search_td`) shells to it, and the `search_docs`
   agent tool goes through the same path. Build/update by commit SHA
-  via `td rag index` (markdown-aware chunking); `td init` refreshes
+  via `python3 -m dev_tools.maintenance index-context` (markdown-aware chunking); `python3 -m dev_tools.maintenance initialize` refreshes
   it as part of worktree provisioning. Coverage: repo docs plus
   Python/TS/TSX sources (`backend/`,
   `frontend/src/`; tests, fixtures, venvs, `node_modules/`, `dist/`,
@@ -70,14 +70,14 @@ Two paths exist — know which one you are debugging:
 Rebuild after docs or code change:
 
 ```
-td rag index --repo-root /srv/remote-server --json
+python3 -m dev_tools.maintenance index-context --repo-root /srv/remote-server --json
 ```
 
 Requirements (both verified 2026-11-06): the `td` doing the
 index/query must ship the `rag` command (installed td 0.19.2+ does;
 the buttons image lagged on 0.19.1 without it — remote-server#1011),
 and `chromadb` + `sentence_transformers` must be importable where the
-command runs (the terminal venv lacks them: `td rag index` then
+command runs (the terminal venv lacks them: `python3 -m dev_tools.maintenance index-context` then
 reports chunk counts but persists nothing and queries come back
 empty — boomtick#1139 tracks failing loudly instead).
 

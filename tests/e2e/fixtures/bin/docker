@@ -9,7 +9,7 @@ Emulates the two terminal-container paths the specs drive:
   terminal muse exec --session-id <sid> <prompt>` prints a canned
   answer (fast), or a slow drip when the prompt carries SLOWTURN,
   so the abort spec has a live turn to kill;
-- run-td steps: `... exec -T terminal bash -c "<prefix> td doctor"`
+- run-td steps: `... exec -T terminal bash -c "<prefix> python3 -m dev_tools.maintenance doctor"`
   prints a canned green report;
 - read-only probes: `compose ps` (table + --format json) and
   `images` return one healthy container row.
@@ -28,7 +28,7 @@ LOG_FILE = os.environ.get("E2E_DOCKER_LOG", "")
 
 SLOW_MARKER = "SLOWTURN"
 
-DOCTOR_REPORT = """e2e stub td doctor
+DOCTOR_REPORT = """e2e stub python3 -m dev_tools.maintenance doctor
 repository: remote-server (stub)
 providers: muse ok, agy ok
 queue: idle
@@ -113,7 +113,7 @@ def handle_exec(args):
         if "command -v agy" in shell:
             print("/usr/local/bin/agy")
             return
-        if "td doctor" in shell:
+        if "python3 -m dev_tools.maintenance doctor" in shell:
             print(DOCTOR_REPORT, end="")
             return
         if shell.strip().startswith("git "):

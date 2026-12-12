@@ -12,13 +12,14 @@ Environment (all optional)::
     AGENT_API          agent-control API base (default http://buttons:8000/api/agent)
     PREVIEW_URL        page the visual audit loads (default
                        http://caddy:8080/buttons/ -- the console itself)
-    TD_BIN             td entrypoint, shlex-split (default "td").
-                       The installed td must know --preview-url; when it is
+    TD_BIN             maintenance entrypoint, shlex-split (default
+                       "python3 -m dev_tools.maintenance").
+                       The installed CLI must support --preview-url; when it is
                        stale (see docs/follow-ups.md section 3) point at a
-                       checkout, e.g. TD_BIN="python3 dev_tools/cli.py"
+                       checkout, e.g. TD_BIN="python3 -m dev_tools.maintenance"
                        with TD_CWD=/srv/repos/boomtick/cli.
     TD_CWD             working directory for TD_BIN (default: none)
-    REPO               repo to probe with td audit-impact (default /srv/remote-server)
+    REPO               repo to probe with the audit-impact maintenance job (default /srv/remote-server)
 
 Exit 0: all stages pass. Exit 1: a stage failed. Exit 2: a required
 tool is missing (playwright/td) or the stack is unreachable.
@@ -40,7 +41,7 @@ import urllib.request
 BROWSER_HTTP = os.environ.get("BROWSER_HTTP", "http://browser:4444")
 AGENT_API = os.environ.get("AGENT_API", "http://buttons:8000/api/agent")
 PREVIEW_URL = os.environ.get("PREVIEW_URL", "http://caddy:8080/buttons/")
-TD_BIN = os.environ.get("TD_BIN", "td")
+TD_BIN = os.environ.get("TD_BIN", "python3 -m dev_tools.maintenance")
 TD_CWD = os.environ.get("TD_CWD") or None
 REPO = os.environ.get("REPO", "/srv/remote-server")
 
@@ -288,13 +289,11 @@ def _td_supports_preview():
 
 
 def stage_td_impact(repo, out_dir):
-    """Stage 6: td audit-impact attaches a visual_diff from the live
+    """Stage 6: the audit-impact maintenance job attaches a visual_diff from the live
     head (stdout stays pure JSON)."""
     if not _td_supports_preview():
         raise MissingTool(
-            "installed td predates --preview-url (stale td); set TD_BIN "
-            "to a checkout entrypoint, e.g. TD_BIN='python3 "
-            "dev_tools/cli.py' TD_CWD=/srv/repos/boomtick/cli"
+            "The installed audit-impact maintenance job must support --preview-url."
         )
     worktree = os.path.join(out_dir, "vis-preflight")
     css_rel = os.path.join("frontend", "src", "index.css")
@@ -335,7 +334,7 @@ def stage_td_impact(repo, out_dir):
         # browser_cdp opens its own Grid session from this base URL.
         env.setdefault("BROWSER_ENDPOINT", BROWSER_HTTP)
         if TD_CWD:
-            # Checkout entrypoints (TD_BIN="python3 dev_tools/cli.py")
+            # Checkout entrypoints (TD_BIN="python3 -m dev_tools.maintenance")
             # must resolve dev_tools from the checkout, not the stale
             # installed td in /opt/venvs/td.
             env["PYTHONPATH"] = TD_CWD + (

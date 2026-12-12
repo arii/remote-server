@@ -418,7 +418,7 @@ def create_issue(body: CreateIssueRequest) -> dict:
     return {"ok": True, "url": (lines[-1] if lines else "")[:500]}
 
 
-# Scaffold sections required by the lane gate (td gh validate-issue,
+# Scaffold sections required by the lane gate (maintenance validate-github-issue,
 # `td gh scaffold-issue` skeleton). issue_draft must emit every one so
 # the generated body validates clean as generated (#437).
 DRAFT_SCAFFOLD_SECTIONS = (

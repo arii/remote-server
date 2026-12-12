@@ -520,12 +520,12 @@ const cleanPath = path.normalize(rawPath);
 
 
 
-2. **Unified Preflight Command (`td preflight`):**
+2. **Unified Preflight Command (`python3 -m dev_tools.maintenance preflight`):**
 * Package local checks into one deterministic offline command:
 
 
 ```bash
-td preflight
+python3 -m dev_tools.maintenance preflight
 
 ```
 
