@@ -18,12 +18,12 @@ Never raises.
 import os
 
 # Model-id substring -> ($/1M in, $/1M out). Longest match wins so
-# GLM-5.3-Flash never falls into the full-size GLM-5 bucket.
+# GLM-5.3-Flash never falls into the full-size GLM-5 bucket; Nebius
+# deprecated the GLM-5 family, so only the exact 5.3-Flash entry stays.
 RATE_CARD = {
     "zai-org/GLM-5.3-Flash": (0.15, 0.50),
     "Qwen/Qwen3-235B-A22B-Instruct-2507": (0.20, 0.60),
     "Qwen/Qwen3-30B-A3B-Instruct-2507": (0.10, 0.30),
-    "zai-org/GLM-5": (1.40, 4.40),
     # Nemotron rates verified 2026-11-06 against the live Token
     # Factory catalog (per-token pricing.prompt/completion x 1M).
     # Missing these fail-closed the whole Nebius fallback on one
