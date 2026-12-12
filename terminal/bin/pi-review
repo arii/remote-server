@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
 # Task-scoped Pi profile: pr-review
-# Scoped tools for reviewing PR diffs (github_pr include:["diff","reviews"])
-# and posting triage summaries via github_issue { comment }. The old
-# get_pr_diff / comment_triage_summary tools never existed on the MCP surface.
-set -euo pipefail
-
-exec pi --tools read,bash,mcp__boomtick__github_pr,mcp__boomtick__github_issue "$@"
+# Read a numbered PR or issue; use gh for diffs, comments and reviews.
+exec pi --tools read,bash,mcp__boomtick__read_pr,mcp__boomtick__read_issue "$@"

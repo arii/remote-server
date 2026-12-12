@@ -19,8 +19,9 @@ without inference:
 docker compose exec -T terminal curl --fail --unix-socket /run/twt/gateway.sock http://twt/v1/models
 ```
 
-Configure provider credentials and `TWT_DAILY_BUDGET_USD` in the untracked
-`twt.env` (mode 0600). Recreate only `twt` when changing its environment,
+Configure provider credentials in the untracked `twt.env` (mode 0600).
+Compose sets `TWT_DAILY_BUDGET_USD` to $5.00.
+Recreate only `twt` when changing its environment,
 with the queue idle. The service does not accept a static strong-model
 list: `route:strong` selects eligible models from the live catalog.
 For configuration or catalog changes, use Compose rather than host

@@ -303,7 +303,7 @@ def start_run(body: RunRequest) -> dict:
 @router.post("/run-td", response_model=RunStarted)
 def start_run_td(body: RunTdRequest) -> dict:
     # Preflight runs here for editors/agents only
-    # ({"command": "td --json preflight"}); no SPA view references it.
+    # ({"command": "python3 -m dev_tools.maintenance --json preflight"}); no SPA view references it.
     tokens = validate_td_command(body.command)
     if not tokens:
         raise HTTPException(status_code=400, detail="bad repo or command")

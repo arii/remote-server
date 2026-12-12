@@ -109,7 +109,7 @@ def _fetch_annotations(gh: str, check_id) -> list:
 
 
 def fetch_workflow_health(repo: str, gh: str) -> dict:
-    """Live workflow-health analysis via td/gh. Injectable for tests.
+    """Live workflow-health analysis via BoomTick and GitHub. Injectable for tests.
 
     Mirrors buttons/server.py: list workflow runs, keep failures,
     then per failing run (max 5) collect failed jobs/steps and
@@ -128,7 +128,8 @@ def fetch_workflow_health(repo: str, gh: str) -> dict:
     # from the worker cwd (a missing github_repo reads as a silent
     # exit-1 with empty stderr in CI).
     runs_out = td_run(
-        f"td --json repo workflow-runs --repo {shlex.quote(gh)}", timeout=45
+        f"python3 -m dev_tools.maintenance --json workflow-runs --repo {shlex.quote(gh)}",
+        timeout=45,
     )
     runs_data = json.loads(runs_out)
     runs_list = runs_data.get("workflow_runs") or runs_data.get("workflowRuns") or []

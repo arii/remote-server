@@ -7,7 +7,7 @@ import { expect, test } from '@playwright/test';
 // stub terminal and lands green. Dispatched via the command palette
 // (#1016 demoted the Jobs whole-repo buttons).
 test.describe('jobs run', () => {
-  test('td doctor dispatch finishes green', async ({ page }) => {
+  test('python3 -m dev_tools.maintenance doctor dispatch finishes green', async ({ page }) => {
     await page.goto('/');
     await page.getByTestId('palette-open').click();
     await page.getByTestId('palette-input').fill('doctor');

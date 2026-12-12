@@ -129,8 +129,8 @@ describe('buildCommands', () => {
     const byId = new Map(cmds.map((c) => [c.id, c]));
     byId.get('run-doctor')!.run();
     byId.get('run-preflight')!.run();
-    expect(ctx.runCheck).toHaveBeenCalledWith('td doctor');
-    expect(ctx.runCheck).toHaveBeenCalledWith('td preflight');
+    expect(ctx.runCheck).toHaveBeenCalledWith('python3 -m dev_tools.maintenance doctor');
+    expect(ctx.runCheck).toHaveBeenCalledWith('python3 -m dev_tools.maintenance preflight');
   });
 
   it('appends a switch command per other repo, skipping the current one', () => {

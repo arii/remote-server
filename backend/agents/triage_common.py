@@ -3,7 +3,7 @@
 triage_fanout.py (Nebius orchestrator + one scout subagent per repo) and
 triage_explainer.py (local single-repo explainer) are two phases of the
 same triage lifecycle. Both validate owner/name repos, shell out to
-`td agent suggest` for deterministic counts, and count tool calls the
+`python3 -m dev_tools.maintenance suggest-issues` for deterministic counts, and count tool calls the
 same way; that shared logic lives here so the callers stay thin.
 
 Stdlib only (plus s5tools, also stdlib-only): system-python tests
@@ -22,11 +22,11 @@ TRIAGE_OUTPUT_LIMIT = 1500
 
 
 def fetch_triage_counts(repo):
-    """Run `td agent suggest` for one repo; capped stdout+stderr text."""
+    """Run `python3 -m dev_tools.maintenance suggest-issues` for one repo; capped stdout+stderr text."""
     if not valid_repo(repo):
         return REJECTED_REPO
     proc = subprocess.run(
-        ["td", "agent", "suggest", "-r", repo],
+        ["python3", "-m", "dev_tools.maintenance", "suggest-issues", "-r", repo],
         capture_output=True,
         text=True,
         timeout=TRIAGE_TIMEOUT,

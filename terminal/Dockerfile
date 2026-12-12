@@ -35,7 +35,7 @@ ARG COPILOT_VERSION=1.0.109
 # Kiro CLI stable at time of wiring (manifest https://prod.download.cli.kiro.dev/stable/latest/manifest.json).
 ARG KIRO_CLI_VERSION=3.5.0
 ARG ARCHIL_VERSION=0.10.9-1796255752
-ARG BOOMTICK_CLI_REF=9d21a1da0ba9c8b8b6c0bb4eb1ce5489757a380f
+ARG BOOMTICK_CLI_REF=388110fe0401ee83667495ac09f344aa646ab411
 
 ENV DEBIAN_FRONTEND=noninteractive \
     SHELL=/bin/bash \
@@ -108,9 +108,9 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store apt-get update \
  && (cd /tmp/boomtick && pnpm install --frozen-lockfile --filter @arii/boomtick-mcp... --store-dir /pnpm/store) \
  && (cd /tmp/boomtick/mcp && PATH="/opt/venvs/td/bin:${PATH}" pnpm run build) \
  && test -f /tmp/boomtick/mcp/dist/mcp/server.js \
- && test "$(find /tmp/boomtick/mcp/.mcp/schemas -name '*.json' | wc -l)" -ge 13 \
- && test -s /tmp/boomtick/mcp/.mcp/schemas/td_ux_diff.json \
- && echo "boomtick ${BOOMTICK_CLI_REF} ships at least 13 MCP schemas, including td_ux_diff" \
+ && test "$(find /tmp/boomtick/mcp/.mcp/schemas -name '*.json' | wc -l)" -eq 11 \
+ && test -s /tmp/boomtick/mcp/.mcp/schemas/diff_ux.json \
+ && echo "boomtick ${BOOMTICK_CLI_REF} ships 11 MCP schemas, including diff_ux" \
  # pnpm pack resolves workspace:* deps (npm pack cannot); mcp depends on the
  # unpublished workflows workspace package, so both tarballs must be packed and
  # co-installed for boomtick-mcp's runtime import to resolve.
@@ -140,7 +140,7 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store apt-get update \
  && python3 -m venv /tmp/venv-smoke \
  && /tmp/venv-smoke/bin/python --version \
  && rm -rf /tmp/venv-smoke \
- && /opt/venvs/td/bin/td audit-impact --help > /dev/null \
+ && /opt/venvs/td/bin/python -m dev_tools.maintenance audit-impact --help > /dev/null \
  && /opt/venvs/td/bin/python -c "import fastapi, pydantic, pytest; print('terminal deps ok')" \
  && mkdir -p /home/ari && ln -sfn /srv/remote-server /home/ari/remote-server \
  && apt-get purge -y gnupg xz-utils \

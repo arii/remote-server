@@ -47,12 +47,12 @@ one section, never the whole briefing):
   gh pr view N --json ...statusCheckRollup,reviewDecision,mergeable...
       CI from statusCheckRollup (failing / pending / passing /
       no checks), reviewDecision, mergeable.
-  td --json gh status-board   work board (branch / issue / status)
-  td --json gh detect-conflicts --all   overlap scan (shape varies;
+  maintenance status-board   work board (branch / issue / status)
+  Overlap scan (shape varies;
       parsed defensively, see _overlap_prs). NOTE: despite the command
       name this reports PR-vs-PR file overlap, not merge conflicts.
-  td --json repo workflow-runs   recent runs; failures only shown.
-  td --json gh read-pr-reviews --pr N   per-PR review substance
+  maintenance workflow-runs   recent runs; failures only shown.
+  GitHub PR reviews   per-PR review substance
       (GitHub review objects: user.login, state, body). The v1
       briefing used only reviewDecision (the verdict); v2 shows what
       reviewers actually said, because the local agent's job is to
@@ -211,7 +211,18 @@ def _target_checkout_cwd():
 def fetch_pr_diff(pr_number: int, max_file_lines: int = 200) -> str:
     """Fetch PR diff via td and pre-filter using context_filter.filter_diff()."""
     data, _, _ = run_json(
-        ["td", "--json", "gh", "pr-diff", "--pr", str(pr_number), "--repo", REPO_GH], 30
+        [
+            "python3",
+            "-m",
+            "dev_tools.maintenance",
+            "--json",
+            "pr-diff",
+            "--pr",
+            str(pr_number),
+            "--repo",
+            REPO_GH,
+        ],
+        30,
     )
     text = (data or {}).get("diffText") or ""
     if not text:
@@ -409,7 +420,9 @@ def fetch():
         data["board"], data["board_raw"], data["board_err"] = None, "", unscoped
     else:
         data["board"], data["board_raw"], data["board_err"] = run_json(
-            ["td", "--json", "gh", "status-board"], 60, cwd=scoped_cwd
+            ["python3", "-m", "dev_tools.maintenance", "--json", "status-board"],
+            60,
+            cwd=scoped_cwd,
         )
     if isinstance(prs, list):
         data["conf"], data["conf_raw"], data["conf_err"] = _fetch_overlaps(
@@ -422,7 +435,16 @@ def fetch():
             data["prs_err"] or "unexpected open PR response",
         )
     data["runs"], data["runs_raw"], data["runs_err"] = run_json(
-        ["td", "--json", "repo", "workflow-runs", "--repo", REPO_GH], 60
+        [
+            "python3",
+            "-m",
+            "dev_tools.maintenance",
+            "--json",
+            "workflow-runs",
+            "--repo",
+            REPO_GH,
+        ],
+        60,
     )
     # Per-PR enrichment, capped (#487): both loops share one bound
     # and one most-recently-updated-first order, so subprocess count

@@ -63,11 +63,11 @@ describe('extracted jobs sections (issue #363)', () => {
         repo="remote-server"
         draft={null}
         initialSchedules={[]}
-        initialDraft={{ action: 'run-td', td_argv: ['td', 'context-warm'], repo: 'remote-server' }}
+        initialDraft={{ action: 'run-td', td_argv: ['td', 'read-repo-context'], repo: 'remote-server' }}
       />,
     );
     expect(drafted).toContain('data-testid="jobs-schedule-draft"');
-    expect(drafted).toContain('td context-warm');
+    expect(drafted).toContain('td read-repo-context');
     expect(drafted).toContain('data-testid="jobs-schedule-cadence"');
     expect(drafted).toContain('data-testid="jobs-schedule-confirm"');
     expect(drafted).toContain('data-testid="jobs-schedule-cancel"');
@@ -101,7 +101,7 @@ describe('extracted jobs sections (issue #363)', () => {
     expect(draftLabel({ action: 'logs', td_argv: [], repo: 'remote-server' })).toBe('logs');
     expect(
       draftLabel({ action: 'run-td', td_argv: ['td', 'doctor'], repo: 'remote-server' }),
-    ).toBe('td doctor');
+    ).toBe('python3 -m dev_tools.maintenance doctor');
   });
 
   it('danger zone reports when no runs can be cleared', () => {

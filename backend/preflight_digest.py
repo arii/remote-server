@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Compact digest of `td --json preflight` output.
+"""Compact digest of `python3 -m dev_tools.maintenance --json preflight` output.
 
-`td preflight` returns 30KB+ of nested JSON (doctor, typecheck, lint
+`python3 -m dev_tools.maintenance preflight` returns 30KB+ of nested JSON (doctor, typecheck, lint
 reports from oxlint/pylint/semgrep, overlap detection, merge
 simulation). Nobody reads that on a phone. This prints one line per
 check — OK / FAIL — plus a one-line detail on failures, then a
@@ -29,13 +29,19 @@ NAME_KEYS = ("name", "title", "check", "step", "id")
 STATUS_KEYS = ("status", "state", "result")
 BOOL_KEYS = ("ok", "passed", "pass", "success", "clean")
 DETAIL_KEYS = ("message", "error", "detail", "summary")
-COUNT_KEYS = ("errors", "errorCount", "warnings", "warningCount",
-              "issues", "failures")
+COUNT_KEYS = ("errors", "errorCount", "warnings", "warningCount", "issues", "failures")
 
-OK_WORDS = {"ok", "pass", "passed", "success", "successful", "clean",
-            "healthy", "up-to-date"}
-FAIL_WORDS = {"fail", "failed", "failure", "error", "errored", "dirty",
-              "conflicted"}
+OK_WORDS = {
+    "ok",
+    "pass",
+    "passed",
+    "success",
+    "successful",
+    "clean",
+    "healthy",
+    "up-to-date",
+}
+FAIL_WORDS = {"fail", "failed", "failure", "error", "errored", "dirty", "conflicted"}
 SKIP_WORDS = {"skip", "skipped", "ignore", "ignored", "disabled"}
 WARN_WORDS = {"warn", "warning", "warnings"}
 
@@ -119,8 +125,9 @@ def _collect(node, checks, depth=0, key_name=None):
             checks.append((name or "check", status, _detail(node)))
         else:
             for k, v in node.items():
-                _collect(v, checks, depth + 1,
-                         key_name=k if isinstance(k, str) else None)
+                _collect(
+                    v, checks, depth + 1, key_name=k if isinstance(k, str) else None
+                )
     elif isinstance(node, list):
         for v in node:
             _collect(v, checks, depth + 1)

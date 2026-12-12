@@ -582,6 +582,7 @@ services:
       - path: twt.env
         required: false
     environment:
+      TWT_DAILY_BUDGET_USD: "5.00"
       TWT_SESSION_CAP_USD: "1.00"
       TWT_DISABLED_PROVIDERS: ""
       TWT_ENABLED_PROVIDERS: openai
