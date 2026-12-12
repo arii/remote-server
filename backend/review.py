@@ -2,8 +2,8 @@
 """review — local-model PR review: review plans + Ollama/Nebius diff reviews.
 
 Why this lives here, not in td: td's review tooling is
-deterministic-only — `td ai review` scores heuristics plus the CI
-verdict and always returns ``findings: []``, `td gh audit-pr` runs an
+deterministic-only: the `review-pr` maintenance job scores heuristics plus the CI
+verdict and always returns ``findings: []``, while `audit-pr` runs an
 antipattern audit (verified against boomtick_cli 0.19.1) — and the
 Gemini reviewer is paused to save credits. This wraps td's own
 fetch/post primitives with a local-LLM synthesis path humans can run
@@ -84,7 +84,7 @@ def _td_cwd(repo):
 
 
 def _td_json(argv, timeout=TD_TIMEOUT, cwd=None):
-    """Run td --json; return the merged payload dict or raise ReviewError."""
+    """Run the JSON command and return its payload or raise ReviewError."""
     try:
         proc = subprocess.run(
             argv,
@@ -95,18 +95,18 @@ def _td_json(argv, timeout=TD_TIMEOUT, cwd=None):
             cwd=cwd,
         )
     except subprocess.TimeoutExpired:
-        raise ReviewError(f"td {' '.join(argv)} timed out after {timeout}s")
+        raise ReviewError(f"{' '.join(argv)} timed out after {timeout}s")
     except OSError as exc:
-        raise ReviewError(f"td exec failed: {_short(exc)}")
+        raise ReviewError(f"{argv[0]} exec failed: {_short(exc)}")
     try:
         payload = json.loads(proc.stdout or "")
     except Exception:
         detail = (proc.stderr or "").strip().splitlines()
         detail = detail[-1][:160] if detail else f"exit {proc.returncode}"
-        raise ReviewError(f"td {' '.join(argv)}: bad JSON ({detail})")
+        raise ReviewError(f"{' '.join(argv)}: bad JSON ({detail})")
     if not isinstance(payload, dict) or payload.get("status") != "success":
         msg = payload.get("message", "") if isinstance(payload, dict) else ""
-        raise ReviewError(f"td {' '.join(argv)}: {msg[:160] or 'failed'}")
+        raise ReviewError(f"{' '.join(argv)}: {msg[:160] or 'failed'}")
     return payload
 
 
@@ -525,7 +525,7 @@ def post_body(repo, pr, body):
         except subprocess.TimeoutExpired:
             raise ReviewError(f"gh pr comment timed out after {TD_TIMEOUT}s")
         except OSError as exc:
-            raise ReviewError(f"td exec failed: {_short(exc)}")
+            raise ReviewError(f"{argv[0]} exec failed: {_short(exc)}")
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout or "").strip()
             if len(detail) > 2000:

@@ -1,6 +1,6 @@
 """Shared RAG helpers for S5 agent slices (deep-agent/). Stdlib-only.
 
-The one indexer is ``td rag``: query_td_repo()/search_td() shell to
+The maintenance CLI builds the index. query_td_repo()/search_td() shell to
 ``td search-context`` and never raise (failures degrade to an explanatory
 string). Live Chroma users consult the readiness
 helpers: marker files in the index dir carry the build state —
@@ -295,7 +295,7 @@ def query_td_repo(query, repo_path, top_k=8, timeout=120):
         )
     return [
         hit
-        for hit in payload["hits"]
+        for hit in payload["hits"][:top_k]
         if not os.path.normpath(hit.get("filepath", "")).startswith("docs/archive/")
     ]
 

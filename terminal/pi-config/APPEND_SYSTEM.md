@@ -53,4 +53,4 @@ You run behind the S5 stack: terminal (ttyd + zellij), buttons page (`/buttons`:
 - Triage state: run `python3 -m dev_tools.maintenance suggest-issues -r <owner/repo>` (deterministic JSON) instead of composing counts from raw API calls.
 - One repo per run: for cross-repo questions, investigate each repo separately and merge results — never hold three repos in one context.
 - Runbook grounding: query `td search-context "<question>" --repo /srv/remote-server` instead of guessing from names.
-- Tool-heavy loops: prefer `qwen3:8b` or larger; `qwen2.5-coder:7b` may narrate tool calls as text instead of invoking them.
+- Tool-heavy loops: use a model with tool support listed in the live provider catalog.

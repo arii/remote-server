@@ -63,7 +63,7 @@ describe('extracted jobs sections (issue #363)', () => {
         repo="remote-server"
         draft={null}
         initialSchedules={[]}
-        initialDraft={{ action: 'run-td', td_argv: ['td', 'context-warm'], repo: 'remote-server' }}
+        initialDraft={{ action: 'run-td', td_argv: ['td', 'read-repo-context'], repo: 'remote-server' }}
       />,
     );
     expect(drafted).toContain('data-testid="jobs-schedule-draft"');

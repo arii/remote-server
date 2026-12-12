@@ -47,12 +47,12 @@ one section, never the whole briefing):
   gh pr view N --json ...statusCheckRollup,reviewDecision,mergeable...
       CI from statusCheckRollup (failing / pending / passing /
       no checks), reviewDecision, mergeable.
-  td --json gh status-board   work board (branch / issue / status)
-  td --json gh detect-conflicts --all   overlap scan (shape varies;
+  maintenance status-board   work board (branch / issue / status)
+  Overlap scan (shape varies;
       parsed defensively, see _overlap_prs). NOTE: despite the command
       name this reports PR-vs-PR file overlap, not merge conflicts.
-  td --json repo workflow-runs   recent runs; failures only shown.
-  td --json gh read-pr-reviews --pr N   per-PR review substance
+  maintenance workflow-runs   recent runs; failures only shown.
+  GitHub PR reviews   per-PR review substance
       (GitHub review objects: user.login, state, body). The v1
       briefing used only reviewDecision (the verdict); v2 shows what
       reviewers actually said, because the local agent's job is to

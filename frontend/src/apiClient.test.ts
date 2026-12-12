@@ -1146,7 +1146,7 @@ describe('explicit action branch (issue #708)', () => {
 
   it('passes the branch through re-runs', async () => {
     vi.stubGlobal('fetch', mockFetchJson({ id: 'abc123def456' }));
-    await rerunJob('run-td', 'remote-server', ['td', 'context-warm'], false, 'main');
+    await rerunJob('run-td', 'remote-server', ['td', 'read-repo-context'], false, 'main');
     expect(fetch).toHaveBeenCalledWith('/api/jobs/run-td', {
       ...postHeaders,
       body: JSON.stringify({
