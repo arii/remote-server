@@ -11,7 +11,7 @@ pre-push and lanes/auditors can run anytime, at zero marginal cost.
 
 Pipeline:
   1. fetch: `maintenance pr-diff` (files + diff) and
-     `td --json read-pr` (title/state, best-effort) — td
+     `td --json read-pr` (title/state, best-effort); td
      primitives, never raw gh.
   2. plan: per-file entries (risk prompts, test-coverage check,
      scope-vs-title inputs).
