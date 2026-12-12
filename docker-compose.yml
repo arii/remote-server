@@ -572,9 +572,9 @@ services:
 
   twt:
     build:
-      context: https://github.com/arii/boomtick.git#0447caea5c551675e51555162133e1a21f4aa48d:tokens-with-taste
+      context: https://github.com/arii/boomtick.git#b97f6152ec5976b2d4ae32808dab30c1128e073d:tokens-with-taste
       labels:
-        org.opencontainers.image.revision: 0447caea5c551675e51555162133e1a21f4aa48d
+        org.opencontainers.image.revision: b97f6152ec5976b2d4ae32808dab30c1128e073d
       dockerfile: Dockerfile
     image: remote-twt:local
     user: "1000:1000"
@@ -585,7 +585,7 @@ services:
       TWT_DAILY_BUDGET_USD: "5.00"
       TWT_SESSION_CAP_USD: "1.00"
       TWT_DISABLED_PROVIDERS: ""
-      TWT_ENABLED_PROVIDERS: openai
+      TWT_ENABLED_PROVIDERS: groq,nvidia,openrouter,sambanova,cloudflare,google,nebius
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     volumes:
       - twt-data:/data
