@@ -59,7 +59,7 @@ jobs:
       # The backend shells out to td; install the pinned revision
       # (same immutable revision as the Dockerfiles).
       - name: install boomtick td CLI
-        run: pip install "git+https://github.com/arii/boomtick.git@b33036f58fbc35b45227b8f98ced9d108030f09a#subdirectory=cli"
+        run: pip install "git+https://github.com/arii/boomtick.git@4dd65644081eb7d6103aaefdc05a69380e079dc1#subdirectory=cli"
 
       - name: cache e2e npm store
         uses: actions/cache@v6
