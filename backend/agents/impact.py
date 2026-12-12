@@ -154,7 +154,10 @@ def run_ux_capture(
         payload = json.loads(proc.stdout or "")
     except (json.JSONDecodeError, ValueError):
         tail = ((proc.stdout or "") + (proc.stderr or "")).strip()[-300:]
-        return {"ok": False, "error": f"UX capture returned invalid JSON (rc={proc.returncode}): {tail}"}
+        return {
+            "ok": False,
+            "error": f"UX capture returned invalid JSON (rc={proc.returncode}): {tail}",
+        }
     if not isinstance(payload, dict) or payload.get("status") != "success":
         msg = ""
         if isinstance(payload, dict):
