@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import BrowserView, { bannerTextFor } from './BrowserView';
+import BrowserView, { bannerTextFor, persistenceStatusText } from './BrowserView';
 
 function renderDrawer(over: Record<string, unknown> = {}): string {
   return renderToStaticMarkup(
@@ -129,4 +129,39 @@ describe('co-browsing drawer (follow_up Issue 11)', () => {
     expect(html).toContain('data-testid="cobrowse-notes"');
     expect(html).toContain('aria-label="Browser notebook"');
   });
+
+  it('renders the persistence check button in the grid tab', () => {
+    const html = renderDrawer({});
+    expect(html).toContain('data-testid="cobrowse-persist-status"');
+    expect(html).toContain('data-testid="cobrowse-persist-check"');
+    expect(html).toContain('Check sign-in persistence');
+  });
 });
+
+describe('persistenceStatusText', () => {
+  it('returns empty string when probe has never run', () => {
+    expect(persistenceStatusText(null)).toBe('');
+  });
+
+  it('returns empty string while probe is in flight', () => {
+    expect(persistenceStatusText('running')).toBe('');
+  });
+
+  it('returns "Sign-ins persist" when probe result is present', () => {
+    expect(
+      persistenceStatusText({ result: { status: 'present' }, at: Date.now() }),
+    ).toBe('Sign-ins persist');
+  });
+
+  it('returns the lost-session line when probe result is absent', () => {
+    expect(
+      persistenceStatusText({ result: { status: 'absent' }, at: Date.now() }),
+    ).toContain('Sign-ins are lost');
+    expect(
+      persistenceStatusText({ result: { status: 'absent' }, at: Date.now() }),
+    ).toContain('#1391');
+  });
+});
+
+
+

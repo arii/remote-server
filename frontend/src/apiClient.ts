@@ -1929,6 +1929,20 @@ export async function triggerBrowserLearn(): Promise<BrowserLearnResult> {
   return readJson<BrowserLearnResult>(resp, 'POST', 'api/browser/learn');
 }
 
+export interface PersistenceProbeResult {
+  status: 'present' | 'absent';
+}
+
+// POST /api/browser/profile-probe — runs the cookie persistence probe
+// (issue #1546). Requires the custom header; returns present/absent.
+export async function runPersistenceProbe(): Promise<PersistenceProbeResult> {
+  const resp = await fetchApi('api/browser/profile-probe', {
+    method: 'POST',
+    headers: { 'x-profile-probe': '1' },
+  });
+  return readJson<PersistenceProbeResult>(resp, 'POST', 'api/browser/profile-probe');
+}
+
 export function postAgentTurn(
   provider: string,
   repo: string,
