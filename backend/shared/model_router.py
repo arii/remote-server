@@ -52,6 +52,24 @@ from backend.shared import pricing
 from backend.shared import runs
 from backend.shared.pricing import PROVIDERS
 
+try:
+    from backend.shared import model_registry
+except ImportError:
+    import importlib.util
+
+    _pyc_name = (
+        f"model_registry.cpython-{sys.version_info.major}{sys.version_info.minor}.pyc"
+    )
+    _pyc_path = os.path.join(os.path.dirname(__file__), "__pycache__", _pyc_name)
+    _spec = importlib.util.spec_from_file_location(
+        "backend.shared.model_registry", _pyc_path
+    )
+    if _spec is None or _spec.loader is None:
+        raise
+    model_registry = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(model_registry)
+    sys.modules[_spec.name] = model_registry
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_OLLAMA_URL = "http://ollama:11434"
@@ -304,10 +322,7 @@ def _remote_spec(provider, model, base_url, *, check_spend=True):
     return spec
 
 
-def _catalog_model(provider, *, free_only=False):
-    seeded = model_registry.best_model_for_provider(provider, free_only=free_only)
-    if seeded:
-        return seeded
+def _live_catalog(provider, *, free_only=False):
     import httpx
 
     base = _env("TWT_BASE_URL", DEFAULT_TWT_BASE_URL).rstrip("/")
@@ -315,7 +330,7 @@ def _catalog_model(provider, *, free_only=False):
         response = client.get(f"{base}/models")
         response.raise_for_status()
         catalog = response.json()["data"]
-    candidates = [
+    return [
         row
         for row in catalog
         if row.get("provider") == provider
@@ -324,6 +339,13 @@ def _catalog_model(provider, *, free_only=False):
         and row["model_id"]
         and (not free_only or row.get("free") is True)
     ]
+
+
+def _catalog_model(provider, *, free_only=False):
+    candidates = _live_catalog(provider, free_only=free_only)
+    seeded = model_registry.best_model_for_provider(provider, free_only=free_only)
+    if seeded and any(row["model_id"] == seeded for row in candidates):
+        return seeded
     if not candidates:
         raise RuntimeError(f"No eligible {provider} model in the TwT catalog")
     return min(
@@ -331,6 +353,7 @@ def _catalog_model(provider, *, free_only=False):
         key=lambda row: (
             row.get("input_price") is None or row.get("output_price") is None,
             (row.get("input_price") or 0) + (row.get("output_price") or 0),
+            row.get("context_length") is None,
             -(row.get("context_length") or 0),
             row["model_id"],
         ),
