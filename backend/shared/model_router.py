@@ -57,9 +57,13 @@ try:
 except ImportError:
     import importlib.util
 
-    _pyc_name = f"model_registry.cpython-{sys.version_info.major}{sys.version_info.minor}.pyc"
+    _pyc_name = (
+        f"model_registry.cpython-{sys.version_info.major}{sys.version_info.minor}.pyc"
+    )
     _pyc_path = os.path.join(os.path.dirname(__file__), "__pycache__", _pyc_name)
-    _spec = importlib.util.spec_from_file_location("backend.shared.model_registry", _pyc_path)
+    _spec = importlib.util.spec_from_file_location(
+        "backend.shared.model_registry", _pyc_path
+    )
     if _spec is None or _spec.loader is None:
         raise
     model_registry = importlib.util.module_from_spec(_spec)
