@@ -47,6 +47,7 @@ import urllib.request
 from typing import ClassVar
 
 from backend.shared import ledger
+from backend.shared import model_registry
 from backend.shared import pricing
 from backend.shared import runs
 from backend.shared.pricing import PROVIDERS
@@ -189,13 +190,12 @@ class _BoundedHistory:
 
 
 def _default_ollama_model():
-    """The one default model name (D2): defined in
-    backend/exec/turn_engine.py; this module only surfaces it
-    through ASK_MODEL. Import is lazy so the module stays
+    """The one default model name (D2): registry-backed with a
+    lazy fallback to backend/exec/turn_engine.py so the module stays
     importable where the repo root is not on sys.path."""
     from backend.exec.turn_engine import DEFAULT_MODEL
 
-    return DEFAULT_MODEL
+    return model_registry.pin_for("default") or DEFAULT_MODEL
 
 
 def _env(name, default=""):
@@ -305,6 +305,9 @@ def _remote_spec(provider, model, base_url, *, check_spend=True):
 
 
 def _catalog_model(provider, *, free_only=False):
+    seeded = model_registry.best_model_for_provider(provider, free_only=free_only)
+    if seeded:
+        return seeded
     import httpx
 
     base = _env("TWT_BASE_URL", DEFAULT_TWT_BASE_URL).rstrip("/")
@@ -337,7 +340,9 @@ def _catalog_model(provider, *, free_only=False):
 def _nebius_spec():
     return _remote_spec(
         "nebius",
-        _env("NEBIUS_MODEL") or _catalog_model("nebius"),
+        _env("NEBIUS_MODEL")
+        or model_registry.pin_for("triage")
+        or _catalog_model("nebius"),
         _env("NEBIUS_BASE_URL", DEFAULT_NEBIUS_BASE_URL),
     )
 

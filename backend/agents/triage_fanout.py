@@ -19,13 +19,14 @@ from deepagents import create_deep_agent
 
 from backend.shared import cli
 from backend.shared import ledger
+from backend.shared import model_registry
 from backend.shared import model_router
 from backend.agents import observe
 from backend.agents import triage_common
 
 ChatOpenAI = None
 
-FANOUT_MODEL_PIN = "nvidia/Nemotron-3_5-Lightning"
+FANOUT_MODEL_PIN = model_registry.pin_for("triage") or "nvidia/Nemotron-3_5-Lightning"
 # Blank-tolerant: a set-but-empty NEBIUS_MODEL falls back to the pin
 # instead of sending model='' to the provider (#620).
 MODEL_ID = model_router._env("NEBIUS_MODEL", FANOUT_MODEL_PIN)
