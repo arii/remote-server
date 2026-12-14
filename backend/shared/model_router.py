@@ -421,8 +421,10 @@ def resolve_llm(prefer=None):
     NEBIUS_ONLY, or S5_ISSUE_PROVIDER), the spec also carries
     ``requested``, ``served_by`` and ``substituted`` and a warning is logged.
 
-    ``prefer`` selects a provider strictly. Default order is local Ollama,
-    then TwT. TwT owns the free-tier/paid waterfall.
+    ``prefer`` selects a provider strictly. Default is TwT per-task routing
+    from the catalog; TwT owns the free-tier/paid waterfall. Ollama is
+    last-resort only with no gateway configured (or forced by
+    S5_LOCAL_ONLY=1 / prefer="ollama").
     OLLAMA_STRICT=1 disables the fallback on the default path too.
     """
     requested = (
