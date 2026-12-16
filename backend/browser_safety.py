@@ -16,7 +16,13 @@ class HumanWheelPaused(HTTPException, BrowserDriverError):
 
 
 def require_human_not_driving() -> None:
-    state = agent_control.read_control_state()
+    try:
+        state = agent_control.read_control_state()
+    except agent_control.ControlStateError as exc:
+        raise HumanWheelPaused(
+            status_code=409,
+            detail="agent control state unreadable; refusing to drive",
+        ) from exc
     if state.state == "PAUSED_BY_USER":
         raise HumanWheelPaused(
             status_code=409,

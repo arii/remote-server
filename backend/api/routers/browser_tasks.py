@@ -126,7 +126,11 @@ def _check_stop(task_id: str) -> None:
     run = jobs.registry.get_run(task_id)
     if run is None or run.get("cancel_requested") or run.get("exit_code") == 130:
         raise TaskStopped("cancelled")
-    if agent_control.read_control_state().state == "PAUSED_BY_USER":
+    try:
+        paused = agent_control.read_control_state().state == "PAUSED_BY_USER"
+    except Exception:
+        paused = True  # Untrusted control state parks automation (#2027).
+    if paused:
         raise TaskStopped("paused_by_user")
 
 
@@ -210,7 +214,11 @@ async def _worker(report: dict) -> None:
         report["status"] = "cancelled"
         code = 130
     except Exception as exc:
-        if agent_control.read_control_state().state == "PAUSED_BY_USER":
+        try:
+            paused = agent_control.read_control_state().state == "PAUSED_BY_USER"
+        except Exception:
+            paused = True  # Untrusted control state parks automation (#2027).
+        if paused:
             report["status"] = "paused_by_user"
             code = 130
         else:

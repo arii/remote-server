@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 router = APIRouter(prefix="/api/agent", tags=["agent_control"])
@@ -58,28 +58,56 @@ class HandoffResolve(BaseModel):
     note: str | None = None
 
 
+class ControlStateError(Exception):
+    """The persisted control state exists but cannot be trusted."""
+
+
 def read_control_state() -> AgentControlState:
+    """Read the shared control state.
+
+    A missing file is a fresh IDLE state. An existing file that is
+    unreadable, malformed, or fails validation raises ControlStateError:
+    mapping damage to IDLE would let automation drive while a human
+    pause sits unread in the file (#2027).
+    """
     path = state_file()
     if not path.exists():
         return AgentControlState(updated_at=time.time())
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         return AgentControlState(**data)
-    except Exception:
-        return AgentControlState(updated_at=time.time())
+    except Exception as exc:
+        raise ControlStateError(
+            f"agent control state at {path} is unreadable: {exc}"
+        ) from exc
+
+
+def _current_for_update() -> AgentControlState:
+    """State a write endpoint starts from. A write establishes a known
+    state, so a damaged file is replaced rather than propagated."""
+    try:
+        return read_control_state()
+    except ControlStateError:
+        return AgentControlState()
 
 
 def write_control_state(state: AgentControlState) -> AgentControlState:
     state.updated_at = time.time()
     path = state_file()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state.model_dump(), indent=2), encoding="utf-8")
+    # Atomic publish: readers never see a partial write (#2027).
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(state.model_dump(), indent=2), encoding="utf-8")
+    os.replace(tmp, path)
     return state
 
 
 @router.get("/state")
 def get_agent_state() -> dict[str, Any]:
-    state = read_control_state()
+    try:
+        state = read_control_state()
+    except ControlStateError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     now = time.time()
     data = state.model_dump()
     data["phase_duration"] = (
@@ -93,7 +121,7 @@ def get_agent_state() -> dict[str, Any]:
 
 @router.post("/pause")
 def pause_agent(reason: str = "user_takeover") -> dict[str, Any]:
-    current = read_control_state()
+    current = _current_for_update()
     current.state = "PAUSED_BY_USER"
     current.current_step = f"Paused ({reason})"
     current.requires_dom_refresh = True
@@ -102,7 +130,7 @@ def pause_agent(reason: str = "user_takeover") -> dict[str, Any]:
 
 @router.post("/resume")
 def resume_agent() -> dict[str, Any]:
-    current = read_control_state()
+    current = _current_for_update()
     current.state = "RUNNING"
     current.current_step = "Resuming - mandatory DOM re-snapshot scheduled"
     current.requires_dom_refresh = True
@@ -122,10 +150,8 @@ def request_handoff(body: HandoffRequest) -> dict[str, Any]:
     """
     reason = (body.reason or "").strip()
     if not reason:
-        from fastapi import HTTPException
-
         raise HTTPException(status_code=400, detail="reason is required")
-    current = read_control_state()
+    current = _current_for_update()
     current.state = "PAUSED_BY_USER"
     current.current_step = f"Waiting for human handoff: {reason[:120]}"
     current.requires_dom_refresh = True
@@ -140,9 +166,13 @@ def request_handoff(body: HandoffRequest) -> dict[str, Any]:
 def resolve_handoff(body: HandoffResolve) -> dict[str, Any]:
     """Human acted: clear the handoff and resume with a mandatory DOM
     re-snapshot so the viewer shows the post-handoff state. Idempotent:
-    resolving with nothing pending is a no-op success.
+    resolving with nothing pending is a true no-op — it must not clear
+    a manual pause by resuming a state that never handed off (#2027).
     """
-    current = read_control_state()
+    current = _current_for_update()
+    if not handoff_pending(current):
+        current.handoff_pending = False
+        return current.model_dump()
     current.handoff_reason = None
     current.handoff_url = None
     current.handoff_requested_at = None

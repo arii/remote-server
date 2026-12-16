@@ -49,12 +49,13 @@ from backend.api.routers.agent_control import read_control_state
 def _human_paused() -> bool:
     """True while the human holds the shared-browser wheel.
 
-    Best-effort: an unreadable control file never stalls a turn.
+    An unreadable control file parks the turn (#2027): the state cannot
+    be trusted to say the human is *not* paused.
     """
     try:
         return read_control_state().state == "PAUSED_BY_USER"
     except Exception:
-        return False
+        return True
 
 
 PROVIDERS = ("muse", "agy")
