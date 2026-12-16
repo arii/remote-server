@@ -103,6 +103,11 @@ services:
       - |
         bash /srv/remote-server/scripts/setup-agent-skills.sh
         bash /srv/remote-server/scripts/setup-boomtick-mcp.sh
+        # Hermes on hermes-data (#2025): best-effort so a failed agent
+        # provision can never take down the terminal. The script fails
+        # loudly itself and reruns cleanly by hand.
+        bash /srv/remote-server/scripts/setup-hermes.sh \
+          || echo "WARNING: Hermes provision failed; terminal continues without Hermes (issue #2025)"
         exec ttyd "$$@"
       - --
     command:
@@ -151,6 +156,11 @@ services:
       # gh CLI login (hosts.yml) persists across recreates so MCP
       # servers and agents find authenticated gh on every boot.
       - gh-data:/root/.config/gh
+      # Hermes Agent home persists across recreates (#2025): without
+      # this volume a live-installed Hermes is wiped on every recreate.
+      # First boot after a volume recreate runs scripts/setup-hermes.sh
+      # (see entrypoint); later boots are a no-op presence check.
+      - hermes-data:/root/.hermes
       # Other checkouts, cloned on the host (see docs/pi-setup.md § repos).
       # HOST_HOME defaults to /home/ari (host user path).
       - ${HOST_HOME:-/home/ari}/repos:/srv/repos
@@ -191,6 +201,9 @@ services:
       OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
       TWT_BASE_URL: http://twt/v1
       TWT_UDS: /run/twt/gateway.sock
+      # Pi OpenAI provider key (#2025): burns the December grant. Present
+      # in .env but never reached the running container until recreate.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       OPENROUTER_MODEL: ${OPENROUTER_MODEL:-openrouter/free}
       OPENROUTER_ALLOW_PAID: ${OPENROUTER_ALLOW_PAID:-0}
@@ -594,6 +607,7 @@ services:
 
 volumes:
   ollama-data:
+  hermes-data:
   pi-data:
   gemini-data:
   local-data:
