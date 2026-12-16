@@ -15,19 +15,17 @@
       },
       "exposure": "direct",
       "toolExposure": {
-        "repo_context": "direct",
-        "repo_test": "direct",
-        "github_pr": "direct",
-        "github_issue": "direct",
-        "github_create_issue": "direct",
-        "agent_submit_pr": "direct",
-        "td_init": "direct",
-        "td_rag": "direct",
-        "td_validate_issue": "direct",
-        "td_verify_scope": "direct",
-        "td_audit_worktree": "direct",
-        "run_workflow": "direct",
-        "*.*": "hidden"
+        "check_issue": "direct",
+        "diff_ux": "direct",
+        "issue_status": "direct",
+        "read_issue": "direct",
+        "read_pr": "direct",
+        "read_repo_context": "direct",
+        "review_issue": "direct",
+        "search_context": "direct",
+        "start_issue": "direct",
+        "submit_issue": "direct",
+        "validate_spec": "direct"
       }
     },
     "google-drive": {

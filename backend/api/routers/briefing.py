@@ -34,6 +34,7 @@ from backend.core.env_config import (
 from backend.core.intake_risk import risk_categories
 from backend.core.validation import require_confirm, validate_repo_name
 from backend.exec import turn_engine
+from backend.shared import model_registry
 from backend.exec.engine import stack_dir
 from backend.ledger import LEDGER_KINDS, append as ledger_append, clear as ledger_clear
 from backend.ledger import read as ledger_read
@@ -99,9 +100,13 @@ NARRATOR_SKIP_KEYS = frozenset(
 )
 DEFAULT_NARRATOR_OLLAMA_URL = "http://ollama:11434"
 # The one default model name (D2): turn_engine owns it.
-DEFAULT_NARRATOR_OLLAMA_MODEL = turn_engine.DEFAULT_MODEL
+DEFAULT_NARRATOR_OLLAMA_MODEL = (
+    model_registry.pin_for("briefing") or turn_engine.DEFAULT_MODEL
+)
 DEFAULT_NARRATOR_NEBIUS_URL = "https://api.tokenfactory.nebius.com/v1"
-DEFAULT_NARRATOR_NEBIUS_MODEL = "zai-org/GLM-5.3-Flash"
+DEFAULT_NARRATOR_NEBIUS_MODEL = (
+    model_registry.pin_for("briefing_nebius") or "zai-org/GLM-5.3-Flash"
+)
 
 
 class Briefing(BaseModel):

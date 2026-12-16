@@ -137,6 +137,29 @@ class TestCutoffDrill(unittest.TestCase):
                     )
         catalog.assert_not_called()
 
+    def test_catalog_model_requires_live_presence_before_using_seed(self):
+        with (
+            mock.patch.object(
+                model_router.model_registry,
+                "best_model_for_provider",
+                return_value="registry-seed",
+            ),
+            mock.patch.object(
+                model_router,
+                "_live_catalog",
+                return_value=[
+                    {
+                        "provider": "nebius",
+                        "model_id": "live-candidate",
+                        "chat": True,
+                        "tools": True,
+                        "json_schema": True,
+                    }
+                ],
+            ),
+        ):
+            self.assertEqual(model_router._catalog_model("nebius"), "live-candidate")
+
     def test_proof_workflow_wires_drill(self):
         path = Path(".github/workflows/cutoff-proof.yml")
         self.assertTrue(path.is_file(), "cutoff-proof.yml missing")

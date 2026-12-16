@@ -269,7 +269,7 @@ def guard_prompt(prompt: str) -> str:
 
 # Spec-task skill injection (issue #1034): ad-hoc provider turns run
 # skill-less, so spec requests drift from the canonical template and
-# fail td validate-issue downstream. When the prompt asks for a spec,
+# fail td validate-spec downstream. When the prompt asks for a spec,
 # append the canonical template; every other prompt passes through
 # untouched, and a missing template file degrades to no-op.
 SPEC_TASK_MARKERS = (

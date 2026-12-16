@@ -55,7 +55,7 @@ User testing confirmed that button feedback on mobile needs targeted refinement:
    - **Recommendation:** Extract the top-level error line or JSON `"message"` from the output and display it directly in the `#state` banner.
 
 3. **Preflight JSON Digest:**
-   - `td preflight` returns 30KB+ of nested JSON with oxlint/pylint/semgrep reports.
+   - `python3 -m dev_tools.maintenance preflight` returns 30KB+ of nested JSON with oxlint/pylint/semgrep reports.
    - **Recommendation:** Render a compact checklist (`Doctor: OK, Typecheck: OK, Lint: Warnings`) instead of dumping raw JSON into the output pre-block.
 
 ---

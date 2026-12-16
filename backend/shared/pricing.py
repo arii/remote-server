@@ -17,13 +17,15 @@ Never raises.
 
 import os
 
+from backend.shared import model_registry
+
 # Model-id substring -> ($/1M in, $/1M out). Longest match wins so
-# GLM-5.3-Flash never falls into the full-size GLM-5 bucket.
+# GLM-5.3-Flash never falls into the full-size GLM-5 bucket; Nebius
+# deprecated the GLM-5 family, so only the exact 5.3-Flash entry stays.
 RATE_CARD = {
     "zai-org/GLM-5.3-Flash": (0.15, 0.50),
     "Qwen/Qwen3-235B-A22B-Instruct-2507": (0.20, 0.60),
     "Qwen/Qwen3-30B-A3B-Instruct-2507": (0.10, 0.30),
-    "zai-org/GLM-5": (1.40, 4.40),
     # Nemotron rates verified 2026-11-06 against the live Token
     # Factory catalog (per-token pricing.prompt/completion x 1M).
     # Missing these fail-closed the whole Nebius fallback on one
@@ -130,15 +132,19 @@ def _tokens(usage):
 def rate_for(model):
     """(in, out) $/1M card rate for a metered model, else None.
 
-    Same precedence as quote(): longest card substring wins, then
-    the METERED_RATE_* env override. Free (ollama:) models and
-    unrated models yield None — the caller shows 'free' or a bare
-    'metered' tag instead of an invented number. Never raises."""
+    DB rows win first; the hardcoded card and env override remain the
+    fallback so the tree still works before the registry is seeded.
+    Free (ollama:) models and unrated models yield None — the caller
+    shows 'free' or a bare 'metered' tag instead of an invented
+    number. Never raises."""
     try:
         if not isinstance(model, str) or not model:
             return None
         if model.startswith(FREE_PREFIX):
             return None
+        row = model_registry.pricing_row(model)
+        if row is not None:
+            return (float(row["prompt_per_1m"]), float(row["completion_per_1m"]))
         return _model_rate(model)
     except Exception:
         return None

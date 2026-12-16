@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
 # Task-scoped Pi profile: triage
-# Scoped tools for inspecting PRs (incl. diffs via github_pr include:["diff"]),
-# checking CI logs (github_pr include:["ciLogs"]), and posting findings via
-# github_issue { comment }. Open-PR search goes through `gh pr list` on bash;
-# PR search through the MCP surface is github_pr { search }.
-set -euo pipefail
-
-exec pi --tools read,bash,mcp__boomtick__github_pr,mcp__boomtick__github_issue "$@"
+# Read a numbered PR or issue; use gh for open-PR search and CI logs.
+exec pi --tools read,bash,mcp__boomtick__read_pr,mcp__boomtick__read_issue "$@"

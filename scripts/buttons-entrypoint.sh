@@ -133,7 +133,7 @@ echo "started $(date -u +%FT%TZ)" > "$BUILDING"
   # missing, thin, or behind HEAD, so incremental state (stale SHA
   # with wiped artifacts, changed embedding backend) must not
   # no-op the build.
-  if ! td rag index --repo-root "${BUTTONS_STACK:-$APP_ROOT}" --full; then
+  if ! python3 -m dev_tools.maintenance index-context --repo-root "${BUTTONS_STACK:-$APP_ROOT}" --full; then
     echo "buttons-entrypoint: ERROR: index build failed; queries degrade until the index is rebuilt" >&2
     echo "index build failed (see $LOG)" > "$FAILED"
     rm -f "$BUILDING"

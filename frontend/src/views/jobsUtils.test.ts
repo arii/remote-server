@@ -25,12 +25,12 @@ import {
 
 describe('td command labels', () => {
   it('names the Doctor and Preflight checks', () => {
-    expect(tdCommandLabel('td doctor')).toBe('Doctor');
-    expect(tdCommandLabel('td preflight')).toBe('Preflight');
+    expect(tdCommandLabel('python3 -m dev_tools.maintenance doctor')).toBe('Doctor');
+    expect(tdCommandLabel('python3 -m dev_tools.maintenance preflight')).toBe('Preflight');
   });
 
   it('passes anything else through untouched', () => {
-    expect(tdCommandLabel('td context-warm')).toBe('td context-warm');
+    expect(tdCommandLabel('td read-repo-context')).toBe('td read-repo-context');
   });
 });
 

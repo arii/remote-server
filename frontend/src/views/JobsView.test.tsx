@@ -61,7 +61,7 @@ describe('re-entry guard (issue #1070)', () => {
     }, 'load jobs');
     await run(async () => {
       calls.push('launch');
-    }, 'td doctor');
+    }, 'python3 -m dev_tools.maintenance doctor');
     expect(calls).toEqual(['poll', 'launch']);
     release();
     await first;

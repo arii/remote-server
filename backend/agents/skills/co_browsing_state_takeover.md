@@ -25,5 +25,5 @@ trigger_nodes:
 ## 3. Mandatory Post-Takeover Resumption Protocol
 - When `POST /api/agent/resume` is received:
   1. **DO NOT** reuse prior element references, CSS selectors, or snapshot IDs (`e1`, `e2`, etc.) — the user may have navigated, filled forms, or opened new tabs.
-  2. **Mandatory Re-Snapshot**: Immediately capture a fresh DOM footprint (`snapshot -i` or `td audit-impact --json`).
+  2. **Mandatory Re-Snapshot**: Immediately capture a fresh DOM footprint (`snapshot -i` or `python3 -m dev_tools.maintenance --json audit-impact`).
   3. **Re-Plan From Fresh State**: Re-evaluate the active task against the updated page state before resuming automated execution.

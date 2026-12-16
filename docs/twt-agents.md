@@ -19,8 +19,12 @@ without inference:
 docker compose exec -T terminal curl --fail --unix-socket /run/twt/gateway.sock http://twt/v1/models
 ```
 
-Configure provider credentials and `TWT_DAILY_BUDGET_USD` in the untracked
-`twt.env` (mode 0600). Recreate only `twt` when changing its environment,
+Configure provider credentials in the untracked `twt.env` (mode 0600).
+Compose enables Groq, NVIDIA, OpenRouter, SambaNova, Cloudflare, Google,
+and Nebius. TwT reserves each paid attempt against the configured $5.00
+UTC-day cap before dispatch. Factory routing prefers eligible free catalog
+rows, then paid Google, then paid Nebius.
+Recreate only `twt` when changing its environment,
 with the queue idle. The service does not accept a static strong-model
 list: `route:strong` selects eligible models from the live catalog.
 For configuration or catalog changes, use Compose rather than host

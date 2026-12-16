@@ -22,12 +22,15 @@ from deepagents.backends import FilesystemBackend
 
 from backend.shared import cli
 from backend.shared import ledger
+from backend.shared import model_registry
 from backend.shared import model_router
 from backend.agents import observe
 
 ChatOpenAI = None
 
-MODEL_ID = os.environ.get("NEBIUS_MODEL", "nvidia/Nemotron-3_5-Lightning")
+MODEL_ID = os.environ.get(
+    "NEBIUS_MODEL", model_registry.pin_for("triage") or "nvidia/Nemotron-3_5-Lightning"
+)
 DEFAULT_BASE = "origin/main"
 DEFAULT_TIMEOUT = 1800
 RECURSION_LIMIT = 100

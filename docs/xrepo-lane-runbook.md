@@ -12,10 +12,10 @@ On the S5 home server, run **all** worktree creation, file edits, `td`, MCP, and
 2. List concrete repository-relative allowed files, marking new files as creates; list out-of-scope files separately. Keep URLs and line citations out of both lists.
 3. Give a short implementation plan and measurable acceptance criteria, including the expected failure behavior where relevant. Avoid placeholders and speculative abstractions.
 4. Name executable Verify commands and what they prove. Use existing focused functional checks; don't paste unreviewed commands into the runner.
-5. Run `td validate-issue --file <spec> --repo-root <checkout> --json` (MCP: `td_validate_issue`). Fix the spec or send it back to the owner on failure; don't retry the same inputs or infer broader scope.
+5. Run `td validate-spec <spec>` (MCP: `validate_spec`). Fix the spec or send it back to the owner on failure; don't retry the same inputs or infer broader scope.
 
 ## Verify and hand off
 
-Run the approved Verify in the scoped worktree, then `td verify-scope` and `bash scripts/check-format-diff.sh && npm run lint`. Submit only when authorized; include exact-head functional evidence and the receipt described in the skill. Review and merge remain human decisions.
+Run the approved Verify in the scoped worktree, then `td check-issue --spec-file <spec>` and `bash scripts/check-format-diff.sh && npm run lint`. Submit only when authorized; include exact-head functional evidence and the receipt described in the skill. Review and merge remain human decisions.
 
 Console lane history, readiness diagnostics and cancellation remain available. Enqueue, dispatch, retry and repair scheduling return HTTP 410. Existing queue receipts and status records remain available without initiating a new run.

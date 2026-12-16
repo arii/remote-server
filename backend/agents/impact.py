@@ -1,6 +1,6 @@
-"""Visual impact analysis: td ux capture + local-model diff tools.
+"""Visual impact analysis using maintenance captures and local-model diff tools.
 
-Zero-Gemini path for pre-merge UI verification: capture via ``td ux``
+Zero-Gemini path for pre-merge UI verification: capture via the maintenance CLI
 (Playwright stays there; this module never screenshots anything
 itself), diff DOM/audit JSON + screenshot pairs across two captures,
 and interrogate the diff with a local model (Ollama first, Nebius
@@ -11,7 +11,7 @@ capture/diff/PNG/lighthouse helpers and finding shape import under
 system python; only ask_diff's real-model path needs the venv
 (langchain via deep_chat), and tests inject a stub model instead.
 
-Capture layout (written by td ux in the target checkout):
+Capture layout in the target checkout:
   artifacts/ux-audit/results/<slug>-<viewport>.json
   artifacts/ux-audit/screenshots/<slug>-<viewport>.png
   artifacts/ux-audit/lighthouse/<slug>.json
@@ -54,7 +54,7 @@ CAPTURE_TIMEOUT = 600
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 _SEV_RANK = {name: rank for rank, name in enumerate(SEVERITIES)}
 
-# Route arg for td ux: absolute path, no whitespace/controls, no
+# Capture route: absolute path, no whitespace/controls, no
 # traversal. td passes it to the audit runner, which joins it onto
 # baseUrl — validation here keeps one bad arg from escaping that.
 ROUTE_RE = re.compile(r"^/[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]*$")
@@ -79,7 +79,7 @@ LIGHTHOUSE_DROP_HIGH = 0.25
 
 
 def valid_route(route):
-    """True for a td ux --route value safe to pass through."""
+    """Validate a route for the maintenance capture job."""
     return (
         isinstance(route, str)
         and 1 <= len(route) <= MAX_ROUTE
@@ -90,7 +90,7 @@ def valid_route(route):
 
 
 def capture_paths(checkout):
-    """Artifact dirs for a checkout's td ux output."""
+    """Artifact directories for a checkout's captures."""
     base = os.path.join(checkout, UX_DIR)
     return {
         "base": base,
@@ -109,14 +109,14 @@ def run_ux_capture(
     screenshots_only=False,
     timeout=CAPTURE_TIMEOUT,
 ):
-    """Run td ux capture in a checkout. Never raises on td failure.
+    """Run a maintenance capture in a checkout.
 
     Returns {"ok": True, "status": ..., "results": [...],
     "artifacts": capture_paths(checkout)} on success, or
-    {"ok": False, "error": ...} when td is missing, times out, or
+    {"ok": False, "error": ...} when the command is missing, times out, or
     reports an error. Raises ValueError only on programmer errors
     (bad checkout dir, bad route): those are caller bugs, not runs.
-    The target checkout must carry scripts/ux-*.ts (td shells to
+    The target checkout must carry scripts/ux-*.ts (the maintenance job shells to
     them); baseUrl comes from its scripts/config/ux-audit.config.json.
     """
     if not isinstance(checkout, str) or not os.path.isdir(checkout):
@@ -127,7 +127,13 @@ def run_ux_capture(
         raise ValueError("route and all_routes are exclusive")
     if desktop and mobile:
         raise ValueError("desktop and mobile are exclusive")
-    argv = ["td", "--json", "ux", "screenshots" if screenshots_only else "audit"]
+    argv = [
+        "python3",
+        "-m",
+        "dev_tools.maintenance",
+        "--json",
+        "ux-screenshots" if screenshots_only else "ux-audit",
+    ]
     if route:
         argv += ["--route", route]
     if all_routes and not screenshots_only:
@@ -148,14 +154,17 @@ def run_ux_capture(
         payload = json.loads(proc.stdout or "")
     except (json.JSONDecodeError, ValueError):
         tail = ((proc.stdout or "") + (proc.stderr or "")).strip()[-300:]
-        return {"ok": False, "error": f"td ux bad json (rc={proc.returncode}): {tail}"}
+        return {
+            "ok": False,
+            "error": f"UX capture returned invalid JSON (rc={proc.returncode}): {tail}",
+        }
     if not isinstance(payload, dict) or payload.get("status") != "success":
         msg = ""
         if isinstance(payload, dict):
             msg = str(payload.get("message", ""))[:300]
         if not msg:
             msg = (proc.stderr or "").strip()[:300] or f"rc={proc.returncode}"
-        return {"ok": False, "error": f"td ux error: {msg}"}
+        return {"ok": False, "error": f"UX capture failed: {msg}"}
     return {
         "ok": True,
         "status": "success",

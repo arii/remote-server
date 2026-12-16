@@ -1,7 +1,7 @@
 """Shared RAG helpers for S5 agent slices (deep-agent/). Stdlib-only.
 
-The one indexer is ``td rag``: query_td_repo()/search_td() shell to
-``td rag query`` and never raise (failures degrade to an explanatory
+The maintenance CLI builds the index. query_td_repo()/search_td() shell to
+``td search-context`` and never raise (failures degrade to an explanatory
 string). Live Chroma users consult the readiness
 helpers: marker files in the index dir carry the build state —
 .index_building while a build runs, .index_failed when the last
@@ -25,7 +25,7 @@ SQLITE_NAME = "chroma.sqlite3"
 
 WARMING_MESSAGE = "RAG index is warming, retry shortly"
 FAILED_MESSAGE = "RAG index build failed; doc search unavailable"
-MISSING_MESSAGE = "RAG index is missing; rebuild it with td rag index"
+MISSING_MESSAGE = "RAG index is missing; rebuild it with python3 -m dev_tools.maintenance index-context"
 
 
 def index_chunks():
@@ -202,7 +202,7 @@ def write_manifest(repo_path, manifest):
 
 
 def reindex_repo(repo_path, timeout=RAG_REINDEX_TIMEOUT):
-    """Run ``td rag index`` for a checkout. Raises RuntimeError on failure.
+    """Run ``python3 -m dev_tools.maintenance index-context`` for a checkout. Raises RuntimeError on failure.
 
     Success is the process exit code (rc 0); the JSON report is best
     effort. Mirrors query_td_repo's error style.
@@ -211,16 +211,26 @@ def reindex_repo(repo_path, timeout=RAG_REINDEX_TIMEOUT):
 
     try:
         proc = _sp.run(
-            ["td", "rag", "index", "--repo-root", str(repo_path), "--json"],
+            [
+                "python3",
+                "-m",
+                "dev_tools.maintenance",
+                "index-context",
+                "--repo-root",
+                str(repo_path),
+                "--json",
+            ],
             capture_output=True,
             text=True,
             timeout=timeout,
         )
     except (_sp.TimeoutExpired, OSError) as exc:
-        raise RuntimeError(f"td rag index failed for {repo_path}: {exc}") from exc
+        raise RuntimeError(
+            f"python3 -m dev_tools.maintenance index-context failed for {repo_path}: {exc}"
+        ) from exc
     if proc.returncode != 0:
         raise RuntimeError(
-            f"td rag index exited {proc.returncode} for {repo_path}: "
+            f"python3 -m dev_tools.maintenance index-context exited {proc.returncode} for {repo_path}: "
             f"{((proc.stderr or proc.stdout) or '')[:300]}"
         )
     return True
@@ -243,7 +253,7 @@ def ensure_fresh_index(repo_path, timeout=RAG_REINDEX_TIMEOUT):
 def query_td_repo(query, repo_path, top_k=8, timeout=120):
     """Query the td-managed vector index for a checkout.
 
-    Shells to ``td rag query --json`` (boomtick capability); returns
+    Shells to ``td search-context --json`` (boomtick capability); returns
     the raw hit list ``[{content, filepath, start_line, score}]``.
     Validates manifest freshness first (#1214): a hash mismatch
     reindexes before serving hits, so edits never read stale. Raises
@@ -257,15 +267,12 @@ def query_td_repo(query, repo_path, top_k=8, timeout=120):
     proc = _sp.run(
         [
             "td",
-            "rag",
-            "query",
-            "--repo-root",
-            str(repo_path),
-            "--query",
-            query,
-            "--top-k",
-            str(top_k),
             "--json",
+            "search-context",
+            "--repo",
+            str(repo_path),
+            "--",
+            query,
         ],
         capture_output=True,
         text=True,
@@ -276,17 +283,19 @@ def query_td_repo(query, repo_path, top_k=8, timeout=120):
         payload = _json.loads(out) if out else {}
     except ValueError as exc:
         raise RuntimeError(
-            f"td rag query returned non-JSON output: {out[:200]}"
+            f"td search-context returned non-JSON output: {out[:200]}"
         ) from exc
     if proc.returncode != 0:
         raise RuntimeError(
-            f"td rag query exited {proc.returncode}: {(proc.stderr or out)[:300]}"
+            f"td search-context exited {proc.returncode}: {(proc.stderr or out)[:300]}"
         )
     if not isinstance(payload, dict) or not isinstance(payload.get("hits"), list):
-        raise RuntimeError(f"td rag query returned unexpected payload: {out[:200]}")
+        raise RuntimeError(
+            f"td search-context returned unexpected payload: {out[:200]}"
+        )
     return [
         hit
-        for hit in payload["hits"]
+        for hit in payload["hits"][:top_k]
         if not os.path.normpath(hit.get("filepath", "")).startswith("docs/archive/")
     ]
 

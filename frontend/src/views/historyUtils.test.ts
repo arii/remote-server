@@ -195,12 +195,12 @@ describe('collapsed outcome clauses (issue #423)', () => {
     const rows = toHistoryRows([], [
       {
         kind: 'run-td',
-        command: 'td --json preflight',
+        command: 'python3 -m dev_tools.maintenance --json preflight',
         ts: 1700000000,
       },
     ]);
     expect(rows).toHaveLength(1);
-    expect(rows[0].summary).toContain('td --json preflight');
+    expect(rows[0].summary).toContain('python3 -m dev_tools.maintenance --json preflight');
   });
 
   it('leaves routine rows bare', () => {
@@ -406,7 +406,7 @@ describe('exit-aware failures (issue #473)', () => {
   const failedJob = (id: string, at: number) => ({
     id,
     kind: 'run-td',
-    name: 'td preflight',
+    name: 'python3 -m dev_tools.maintenance preflight',
     done: true,
     exit_code: 1,
     at,
@@ -435,7 +435,7 @@ describe('exit-aware failures (issue #473)', () => {
   it('leaves exit-0 and pending jobs green', () => {
     const rows = toHistoryRows(
       [
-        { id: 'ok', kind: 'run-td', name: 'td preflight', done: true, exit_code: 0, at: 3000 },
+        { id: 'ok', kind: 'run-td', name: 'python3 -m dev_tools.maintenance preflight', done: true, exit_code: 0, at: 3000 },
         { id: 'run', kind: 'run-td', name: 'td lint', done: false, exit_code: null, at: 2000 },
         { id: 'early', kind: 'run-td', name: 'td test', done: false, exit_code: 1, at: 1000 },
       ],

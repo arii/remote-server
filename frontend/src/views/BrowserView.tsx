@@ -13,6 +13,8 @@ import {
   fetchPairedBrowserState,
   browserTaskShotUrl,
   startAuthedInterval,
+  runPersistenceProbe,
+  type PersistenceProbeResult,
 } from '../apiClient';
 import AgentDrawer from './AgentDrawer';
 import BrowserTasks from './BrowserTasks';
@@ -172,6 +174,50 @@ function LearnPanels() {
   );
 }
 
+// Probe result state: null = never run, 'running' = in flight,
+// PersistenceProbeResult = last result with timestamp.
+type ProbeState =
+  | null
+  | 'running'
+  | { result: PersistenceProbeResult; at: number };
+
+export function persistenceStatusText(state: ProbeState): string {
+  if (state === null || state === 'running') return '';
+  return state.result.status === 'present'
+    ? 'Sign-ins persist'
+    : 'Sign-ins are lost when the session ends (#1391)';
+}
+
+function PersistenceStatus() {
+  const [probe, setProbe] = useState<ProbeState>(null);
+
+  async function checkPersistence() {
+    setProbe('running');
+    try {
+      const result = await runPersistenceProbe();
+      setProbe({ result, at: Date.now() });
+    } catch {
+      setProbe(null);
+    }
+  }
+
+  const text = persistenceStatusText(probe);
+  return (
+    <p className="row-meta" data-testid="cobrowse-persist-status">
+      {text && <span data-testid="cobrowse-persist-text">{text}</span>}
+      {text && ' '}
+      <button
+        type="button"
+        data-testid="cobrowse-persist-check"
+        onClick={() => void checkPersistence()}
+        disabled={probe === 'running'}
+      >
+        {probe === 'running' ? 'Checking…' : 'Check sign-in persistence'}
+      </button>
+    </p>
+  );
+}
+
 export default function BrowserView({
   browserState,
   currentStep,
@@ -303,6 +349,7 @@ export default function BrowserView({
             the page anytime to take over.
           </p>
           <AgentDrawer repo="" />
+          <PersistenceStatus />
           <LearnPanels />
           </>}
         </aside>

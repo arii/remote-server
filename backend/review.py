@@ -2,16 +2,16 @@
 """review — local-model PR review: review plans + Ollama/Nebius diff reviews.
 
 Why this lives here, not in td: td's review tooling is
-deterministic-only — `td ai review` scores heuristics plus the CI
-verdict and always returns ``findings: []``, `td gh audit-pr` runs an
+deterministic-only: the `review-pr` maintenance job scores heuristics plus the CI
+verdict and always returns ``findings: []``, while `audit-pr` runs an
 antipattern audit (verified against boomtick_cli 0.19.1) — and the
 Gemini reviewer is paused to save credits. This wraps td's own
 fetch/post primitives with a local-LLM synthesis path humans can run
 pre-push and lanes/auditors can run anytime, at zero marginal cost.
 
 Pipeline:
-  1. fetch: `td --json gh pr-diff` (files + diff) and
-     `td --json gh pr-view` (title/state, best-effort) — td
+  1. fetch: `maintenance pr-diff` (files + diff) and
+     `td --json read-pr` (title/state, best-effort); td
      primitives, never raw gh.
   2. plan: per-file entries (risk prompts, test-coverage check,
      scope-vs-title inputs).
@@ -21,7 +21,7 @@ Pipeline:
   4. output: findings JSON [{file, line, severity, claim,
      suggestion}] plus a markdown body with the Gemini review
      sections (Summary / Findings / Verdict).
-  5. --post only: `td gh post-comment --body` with the markdown
+  5. --post only: `gh pr comment --body` with the markdown
      body (chunked when over the comment size cap).
 
 Modes:
@@ -84,10 +84,10 @@ def _td_cwd(repo):
 
 
 def _td_json(argv, timeout=TD_TIMEOUT, cwd=None):
-    """Run td --json; return the merged payload dict or raise ReviewError."""
+    """Run the JSON command and return its payload or raise ReviewError."""
     try:
         proc = subprocess.run(
-            ["td", "--json", *argv],
+            argv,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=timeout,
@@ -95,25 +95,36 @@ def _td_json(argv, timeout=TD_TIMEOUT, cwd=None):
             cwd=cwd,
         )
     except subprocess.TimeoutExpired:
-        raise ReviewError(f"td {' '.join(argv)} timed out after {timeout}s")
+        raise ReviewError(f"{' '.join(argv)} timed out after {timeout}s")
     except OSError as exc:
-        raise ReviewError(f"td exec failed: {_short(exc)}")
+        raise ReviewError(f"{argv[0]} exec failed: {_short(exc)}")
     try:
         payload = json.loads(proc.stdout or "")
     except Exception:
         detail = (proc.stderr or "").strip().splitlines()
         detail = detail[-1][:160] if detail else f"exit {proc.returncode}"
-        raise ReviewError(f"td {' '.join(argv)}: bad JSON ({detail})")
+        raise ReviewError(f"{' '.join(argv)}: bad JSON ({detail})")
     if not isinstance(payload, dict) or payload.get("status") != "success":
         msg = payload.get("message", "") if isinstance(payload, dict) else ""
-        raise ReviewError(f"td {' '.join(argv)}: {msg[:160] or 'failed'}")
+        raise ReviewError(f"{' '.join(argv)}: {msg[:160] or 'failed'}")
     return payload
 
 
 def fetch_pr_diff(repo, pr):
     """(files, diff_text, truncated) via td's diff primitive."""
     payload = _td_json(
-        ["gh", "pr-diff", "--pr", str(pr), "--repo", repo], cwd=_td_cwd(repo)
+        [
+            "python3",
+            "-m",
+            "dev_tools.maintenance",
+            "--json",
+            "pr-diff",
+            "--pr",
+            str(pr),
+            "--repo",
+            repo,
+        ],
+        cwd=_td_cwd(repo),
     )
     files = payload.get("files")
     files = [f for f in files if isinstance(f, dict)] if isinstance(files, list) else []
@@ -124,7 +135,7 @@ def fetch_pr_view(repo, pr):
     """PR title/state snapshot via td; {} when unavailable (best-effort)."""
     try:
         return _td_json(
-            ["gh", "pr-view", "--pr", str(pr), "--repo", repo], cwd=_td_cwd(repo)
+            ["td", "--json", "read-pr", str(pr), "--repo", repo], cwd=_td_cwd(repo)
         )
     except ReviewError as exc:
         print(f"review: pr-view unavailable ({exc}); continuing", file=sys.stderr)
@@ -493,10 +504,9 @@ def post_body(repo, pr, body):
             else f"{part.rstrip()}\n\n_(review part {index} of {total})_\n"
         )
         argv = [
-            "td",
             "gh",
-            "post-comment",
-            "--pr",
+            "pr",
+            "comment",
             str(pr),
             "--repo",
             repo,
@@ -513,14 +523,14 @@ def post_body(repo, pr, body):
                 cwd=_td_cwd(repo),
             )
         except subprocess.TimeoutExpired:
-            raise ReviewError(f"td post-comment timed out after {TD_TIMEOUT}s")
+            raise ReviewError(f"gh pr comment timed out after {TD_TIMEOUT}s")
         except OSError as exc:
-            raise ReviewError(f"td exec failed: {_short(exc)}")
+            raise ReviewError(f"{argv[0]} exec failed: {_short(exc)}")
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout or "").strip()
             if len(detail) > 2000:
                 detail = detail[:2000] + "…"
-            raise ReviewError(f"td post-comment: {detail or f'exit {proc.returncode}'}")
+            raise ReviewError(f"gh pr comment: {detail or f'exit {proc.returncode}'}")
 
 
 def build_parser():

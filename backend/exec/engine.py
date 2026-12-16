@@ -31,18 +31,18 @@ MAX_OUTPUT = 200_000
 # whose backend is dead (#428); list-sessions and
 # run-feedback-check shelled to the retired agent backend (#102).
 ALLOWED_TD_COMMANDS = [
-    "td gh read-pr-reviews --pr N",
-    "td gh read-pr-comments --pr N",
-    "td gh resolve-conflicts --pr N",
-    "td context-warm",
-    "td --json preflight",
+    "python3 -m dev_tools.maintenance list-pr-reviews --pr N",
+    "python3 -m dev_tools.maintenance list-pr-comments --pr N",
+    "python3 -m dev_tools.maintenance resolve-conflicts --pr N",
+    "td read-repo-context",
+    "python3 -m dev_tools.maintenance --json preflight",
     # One-tap phone diagnostics (#393): read-only shapes only. audit-pr
     # pins the read-only stages; --submit is never allowlisted, and the
     # bare no-flag form is a server-side no-op so it stays rejected.
-    "td doctor",
-    "td preflight",
-    "td gh audit-pr --pr N --fetch --audit",
-    "td ai review N",
+    "python3 -m dev_tools.maintenance doctor",
+    "python3 -m dev_tools.maintenance preflight",
+    "python3 -m dev_tools.maintenance audit-pr --pr N --fetch --audit",
+    "python3 -m dev_tools.maintenance review-pr N",
 ]
 ALLOWED_TD_SHAPES = [cmd.split() for cmd in ALLOWED_TD_COMMANDS]
 
@@ -230,7 +230,7 @@ def validate_td_command(text):
         tokens = shlex.split(text or "")
     except Exception:
         return None
-    if not tokens or tokens[0] != "td":
+    if not tokens:
         return None
     for shape in ALLOWED_TD_SHAPES:
         if len(tokens) != len(shape):
@@ -271,7 +271,7 @@ def build_plan_argv(plan, pr="", prs=None, target=""):
     buttons/server.py run-plan handler. Returns (argv, error)."""
     if plan not in ALLOWED_PLANS:
         return None, "bad repo or plan"
-    argv = ["td", "--json", "agent"]
+    argv = ["python3", "-m", "dev_tools.maintenance", "--json"]
     if plan == "issue-audit":
         argv += ["plan-issue-audit", "--all-open"]
     elif plan == "workflow-audit":
@@ -303,14 +303,14 @@ def validate_plan_argv(tokens):
     command. Structural mirror of the builder: the run-plan action
     step execs the attached argv directly, so anything the builder
     could not have produced is rejected here."""
-    if not isinstance(tokens, (list, tuple)) or len(tokens) < 4:
+    if not isinstance(tokens, (list, tuple)) or len(tokens) < 5:
         return False
     tokens = list(tokens)
-    if tokens[0:3] != ["td", "--json", "agent"]:
+    if tokens[:4] != ["python3", "-m", "dev_tools.maintenance", "--json"]:
         return False
     if not all(isinstance(t, str) for t in tokens):
         return False
-    sub, rest = tokens[3], tokens[4:]
+    sub, rest = tokens[4], tokens[5:]
     if sub == "plan-issue-audit":
         return rest == ["--all-open"]
     if sub == "plan-workflow-audit":
@@ -507,11 +507,14 @@ def action_steps(action, repo, gh, td_cwd, td_argv=None):
             ),
         ], None
     if action == "warm-context":
-        return [exec_argv(prefix + "td context-warm")], None
+        return [
+            exec_argv(prefix + "python3 -m dev_tools.maintenance warm-context")
+        ], None
     if action == "preflight":
         return [
             exec_argv(
-                prefix + "set -o pipefail; td --json preflight | "
+                prefix
+                + "set -o pipefail; python3 -m dev_tools.maintenance --json preflight | "
                 "python3 /srv/remote-server/backend/preflight_digest.py"
             ),
         ], None
