@@ -60,7 +60,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      # Linting of shell scripts is now handled by CI's ruff configuration; these steps have been removed.
+      - name: install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - name: lint shell scripts
+        run: bash scripts/lint-shell.sh
 
   compose:
     name: validate compose file

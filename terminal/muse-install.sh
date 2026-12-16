@@ -15,7 +15,7 @@ die() {
 
 display_path() {
   if [[ -n "${HOME:-}" && "$1" == "$HOME"/* ]]; then
-    printf '~/%s\n' "${1#"$HOME"/}"
+    printf '%s/%s\n' '~' "${1#"$HOME"/}"
   else
     printf '%s\n' "$1"
   fi
