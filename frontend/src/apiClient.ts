@@ -1769,6 +1769,7 @@ export interface BudgetStatus {
   spent_usd: number;
   remaining_usd: number | null;
   blocked: boolean;
+  blocked_reason?: string;
   unknown: number;
 }
 
