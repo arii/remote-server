@@ -1,17 +1,19 @@
 """Allowlist for repair verification commands (issue #483).
 
-The repair worker executes the Verification Command parsed from an
-issue body. Issue text is untrusted, so only known test/typecheck
-verbs run: everything else is rejected before the worktree stage,
-and runs are bounded by VERIFY_TIMEOUT. Trailing args pass through
-to the tool (shell=False, worktree cwd), mirroring the exact-shape
-anchoring of backend/exec/engine.py::validate_td_command.
+The repair verification preview (GET /api/repair/verify-command)
+checks the Verification Command parsed from an issue body against
+this allowlist; no worker executes it. Issue text is untrusted, so
+only known test/typecheck verbs pass: everything else is rejected.
+Trailing args pass through to the tool (shell=False, worktree cwd),
+mirroring the exact-shape anchoring of
+backend/exec/engine.py::validate_td_command. VERIFY_TIMEOUT bounds
+each verification attempt for callers that do run a command.
 """
 
 import shlex
 
-# A hung verify must not hold the worker: the worker-level timeout
-# (#435) bounds the whole run; this bounds each verification attempt.
+# A hung verify must not hold a caller forever: this bounds each
+# verification attempt for any caller that runs an allowlisted command.
 VERIFY_TIMEOUT = 300
 
 # Allowed leading argv shapes. pytest/unittest run the test suite,
@@ -32,8 +34,7 @@ VERIFY_VERBS = (
     ("npx", "vitest"),
 )
 
-VERIFY_VERB_HELP = ("pytest, python[3] -m pytest/unittest, "
-                    "tsc, vitest, npx vitest")
+VERIFY_VERB_HELP = "pytest, python[3] -m pytest/unittest, tsc, vitest, npx vitest"
 
 
 def validate_verify_command(text) -> list | None:
@@ -48,6 +49,6 @@ def validate_verify_command(text) -> list | None:
     except Exception:
         return None
     for verb in VERIFY_VERBS:
-        if tokens[:len(verb)] == list(verb):
+        if tokens[: len(verb)] == list(verb):
             return tokens
     return None
