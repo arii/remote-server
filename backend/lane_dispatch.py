@@ -41,8 +41,11 @@ def queue_list() -> list[dict]:
             item["added_at"] = now
         if item.get("state") == "running":
             item.update(state="failed", detail=RESTART_DETAIL)
-        elif item.get("state") not in ("queued", "done", "failed"):
-            item["state"] = "queued"
+        elif item.get("state") not in ("done", "failed"):
+            # Dispatch is retired (#2019/#2041): nothing in the frozen
+            # snapshot will ever run, so a queued or unknown state is
+            # terminal history, not work waiting forever (#2044).
+            item["state"] = "retired"
         for field in ("detail", "title", "artifact_url"):
             if not isinstance(item.get(field), str):
                 item[field] = ""

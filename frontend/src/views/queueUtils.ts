@@ -35,11 +35,38 @@ export function queueListActive(items: DispatchItem[]): boolean {
   return items.some((i) => i.state === 'queued' || i.state === 'running');
 }
 
+// The one count source for badge, header and drawer (#2044):
+// active means waiting or in flight; total is the history size.
+export function queueCounts(items: DispatchItem[]): { active: number; total: number } {
+  return {
+    active: items.filter((i) => i.state === 'queued' || i.state === 'running').length,
+    total: items.length,
+  };
+}
+
+// Short age for a queue row, e.g. "added 3d ago". Empty when the
+// snapshot carries no usable timestamp.
+function queueAge(addedAt: number | null | undefined, nowMs: number = Date.now()): string {
+  if (!addedAt) return '';
+  const days = Math.floor((nowMs - addedAt * 1000) / 86_400_000);
+  if (days < 0) return '';
+  if (days === 0) return 'added today';
+  if (days === 1) return 'added 1d ago';
+  return `added ${days}d ago`;
+}
+
 // Human state line for a queue row. Terminal rows surface the
-// recorded detail; live rows stay terse.
+// recorded detail; every row names its age when known.
 export function queueRowMeta(item: DispatchItem): string {
-  if (item.state === 'queued') return 'queued';
-  if (item.state === 'running') return 'running';
-  if (item.detail) return `${item.state} · ${item.detail}`;
-  return item.state;
+  const age = queueAge(item.added_at);
+  const suffix = age ? ` · ${age}` : '';
+  if (item.state === 'retired') {
+    // Frozen history: no cancel or retry exists, and the row says
+    // so instead of implying controls are merely missing (#2044).
+    return `retired · dispatch retired, no cancel or retry${suffix}`;
+  }
+  if (item.state === 'queued') return `queued${suffix}`;
+  if (item.state === 'running') return `running${suffix}`;
+  if (item.detail) return `${item.state} · ${item.detail}${suffix}`;
+  return `${item.state}${suffix}`;
 }

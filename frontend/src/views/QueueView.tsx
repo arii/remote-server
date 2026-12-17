@@ -3,15 +3,17 @@ import { fetchDispatchQueue, startAuthedInterval } from '../apiClient';
 import type { DispatchItem } from '../apiTypes';
 import { isTabVisible, onTabVisible } from './jobsUtils';
 import { loadDispatchQueue, useMock } from './mockViews';
-import { groupQueueByRepo, queueListActive, queueRowMeta } from './queueUtils';
+import { groupQueueByRepo, queueCounts, queueListActive, queueRowMeta } from './queueUtils';
 
 export function QueueHeader({
-  count,
+  active,
+  total,
   lastUpdated,
   reachError,
   onRefresh,
 }: {
-  count: number;
+  active: number;
+  total: number;
   lastUpdated?: number | null;
   reachError?: string | null;
   onRefresh: () => void;
@@ -25,7 +27,7 @@ export function QueueHeader({
             Issue dispatch is retired. Use the BoomTick issue-coder skill for approved work.
           </p>
           <p className="row-meta">
-            {count} item{count === 1 ? '' : 's'}
+            {active} queued or running · {total} in history
             {lastUpdated ? ` · Updated ${new Date(lastUpdated).toLocaleTimeString()}` : ''}
           </p>
         </div>
@@ -115,7 +117,7 @@ export default function QueueView() {
   return (
     <section data-testid="queue-view" className={items && error ? 'view-stale' : undefined}>
       <QueueHeader
-        count={items?.length ?? 0}
+        {...queueCounts(items ?? [])}
         lastUpdated={lastUpdated}
         reachError={items ? error : null}
         onRefresh={() => void load()}
