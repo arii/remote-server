@@ -870,6 +870,12 @@ export function budgetLine(budget: BudgetStatus): string {
     return 'No spend cap set';
   }
   if (budget.blocked) {
+    // Unverifiable spend is not a hit cap (#2043): say which trip
+    // fired so this line and the Auto block never contradict.
+    const reason = budget.blocked_reason ?? (budget.unknown > 0 ? 'unverifiable' : 'cap_hit');
+    if (reason === 'unverifiable') {
+      return `Metered spend unverifiable — ${budget.unknown} run${budget.unknown === 1 ? '' : 's'} without a rate; metered calls blocked (${usd(budget.spent_usd)} of ${usd(budget.cap_usd)} cap)`;
+    }
     return `Budget cap hit — metered calls blocked (${usd(budget.spent_usd)} of ${usd(budget.cap_usd)} used)`;
   }
   return `Budget ${usd(budget.remaining_usd ?? 0)} left of ${usd(budget.cap_usd)}`;
@@ -1022,8 +1028,10 @@ export function RunsPane({
     <section data-testid="chat-runs" className="chat-module">
       <h3>Past runs</h3>
       <p className="row-meta" data-testid="chat-runs-metered-total">
-        Metered total {usd(metered.total)}
-        {metered.unknown > 0 &&
+        {budget
+          ? `Metered spend ${usd(budget.spent_usd)} (all runs)`
+          : `Metered total ${usd(metered.total)} (shown runs)`}
+        {!budget && metered.unknown > 0 &&
           ` (+${metered.unknown} unknown rate${metered.unknown === 1 ? '' : 's'})`}
       </p>
       {budget && (
