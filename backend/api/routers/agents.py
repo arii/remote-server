@@ -41,6 +41,7 @@ class BudgetStatus(BaseModel):
     spent_usd: float = 0.0
     remaining_usd: float | None = None
     blocked: bool = False
+    blocked_reason: str = ""
     unknown: int = 0
 
 
@@ -67,13 +68,19 @@ def agent_budget() -> dict:
     cap = pricing.spend_cap()
     total = runs.total_metered_spend()
     spent = total["spent"]
-    # Mirror the router trip: unrated rows block when capped.
+    # Mirror the router trip: unrated rows block when capped. The
+    # reason distinguishes the two trips so every surface can say
+    # the same thing (#2043): unverifiable spend is not a hit cap.
     blocked = cap is not None and (spent >= cap or total["unknown"] > 0)
+    blocked_reason = ""
+    if blocked:
+        blocked_reason = "unverifiable" if total["unknown"] > 0 else "cap_hit"
     return {
         "cap_usd": cap,
         "spent_usd": spent,
         "remaining_usd": round(max(0.0, cap - spent), 6) if cap is not None else None,
         "blocked": blocked,
+        "blocked_reason": blocked_reason,
         "unknown": total["unknown"],
     }
 

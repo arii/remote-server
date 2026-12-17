@@ -774,18 +774,17 @@ export function NowHero({
     deployAt,
   });
   const label = heroLabel(status, feed.attention.length);
-  // Screen-reader dedup (issue #1068): when the label repeats the
-  // attention count, the attention segment button already announces
-  // it — hide the label so it is not read twice. Every other label
-  // (Stack clear, Loading, Action needed) stays exposed.
+  // One source for the count (issue #2048): the attention segment
+  // button renders "N needing attention" and owns the tap, so when
+  // the status label would repeat that exact count, it names the
+  // severity instead. The count text then appears exactly once.
   const dupCount =
     feed.attention.length > 0 && label === `${feed.attention.length} needing attention`;
+  const displayLabel = dupCount ? (status === 'crit' ? 'Action needed' : 'Needs attention') : label;
   return (
     <section data-testid="now-hero" aria-label="Status summary" className="health now-hero">
       <span aria-hidden="true" data-testid="now-hero-dot" className={HERO_DOT[status]} />
-      <strong data-testid="now-hero-status" aria-hidden={dupCount || undefined}>
-        {label}
-      </strong>
+      <strong data-testid="now-hero-status">{displayLabel}</strong>
       <span className="row-meta" data-testid="now-hero-counts">
         {segments.map((seg, i) => (
           <Fragment key={seg.key}>

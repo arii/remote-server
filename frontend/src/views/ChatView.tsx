@@ -870,6 +870,12 @@ export function budgetLine(budget: BudgetStatus): string {
     return 'No spend cap set';
   }
   if (budget.blocked) {
+    // Unverifiable spend is not a hit cap (#2043): say which trip
+    // fired so this line and the Auto block never contradict.
+    const reason = budget.blocked_reason ?? (budget.unknown > 0 ? 'unverifiable' : 'cap_hit');
+    if (reason === 'unverifiable') {
+      return `Metered spend unverifiable — ${budget.unknown} run${budget.unknown === 1 ? '' : 's'} without a rate; metered calls blocked (${usd(budget.spent_usd)} of ${usd(budget.cap_usd)} cap)`;
+    }
     return `Budget cap hit — metered calls blocked (${usd(budget.spent_usd)} of ${usd(budget.cap_usd)} used)`;
   }
   return `Budget ${usd(budget.remaining_usd ?? 0)} left of ${usd(budget.cap_usd)}`;
@@ -1022,8 +1028,10 @@ export function RunsPane({
     <section data-testid="chat-runs" className="chat-module">
       <h3>Past runs</h3>
       <p className="row-meta" data-testid="chat-runs-metered-total">
-        Metered total {usd(metered.total)}
-        {metered.unknown > 0 &&
+        {budget
+          ? `Metered spend ${usd(budget.spent_usd)} (all runs)`
+          : `Metered total ${usd(metered.total)} (shown runs)`}
+        {!budget && metered.unknown > 0 &&
           ` (+${metered.unknown} unknown rate${metered.unknown === 1 ? '' : 's'})`}
       </p>
       {budget && (
@@ -1924,6 +1932,14 @@ export default function ChatView({
   // shows under a new selection. Mock mode uses a canned local
   // hint (no network, deterministic ?mock=1).
   const [hint, setHint] = useState<RouteHintResponse | null>(null);
+  // Send gate (#2042): the per-backend preflight above is the
+  // authority — when it reports the selected backend unavailable,
+  // Send stays disabled with the plain reason beside it, instead of
+  // failing instantly after the click.
+  const backendBlocked = hint !== null && !hint.ok;
+  const backendBlockedReason = backendBlocked
+    ? `Send unavailable — ${hint.error.trim().slice(0, 120) || 'backend unavailable'}`
+    : null;
   // Conversation thread id (#467): one id spans the whole visible
   // conversation; aborts reuse it because only one turn streams at a
   // time. New chat resets it (see onClearChat).
@@ -2393,6 +2409,11 @@ export default function ChatView({
         return;
       }
       setError(err instanceof Error ? err.message : String(err));
+      // A failed turn must not strand the sender (#2042): drop the
+      // empty assistant placeholder from state and put the draft
+      // back in the composer so nothing typed is lost.
+      setMessages((m) => settledChatMessages(m));
+      setPrompt(text);
     } finally {
       setStreaming(false);
     }
@@ -2401,7 +2422,7 @@ export default function ChatView({
   async function onSend(e?: React.FormEvent) {
     e?.preventDefault();
     const text = prompt.trim();
-    if (!text || streaming) return;
+    if (!text || streaming || backendBlocked) return;
     await sendText(text);
   }
 
@@ -2911,12 +2932,17 @@ export default function ChatView({
               type="submit"
               data-testid="chat-send"
               title="Send (Ctrl+Enter or Cmd+Enter)"
-              aria-describedby={!prompt.trim() || streaming ? 'chat-send-reason' : undefined}
-              disabled={streaming || !prompt.trim()}
+              aria-describedby={!prompt.trim() || streaming || backendBlocked ? 'chat-send-reason' : undefined}
+              disabled={streaming || !prompt.trim() || backendBlocked}
             >
               {streaming ? 'Sending…' : 'Send'}
             </button>
-            {!streaming && !prompt.trim() && (
+            {!streaming && backendBlocked && prompt.trim() && (
+              <span id="chat-send-reason" className="row-meta control-hint" data-testid="chat-send-reason">
+                {backendBlockedReason}
+              </span>
+            )}
+            {!streaming && !backendBlocked && !prompt.trim() && (
               <span id="chat-send-reason" className="row-meta control-hint" data-testid="chat-send-reason">
                 Enter a prompt to send.
               </span>
