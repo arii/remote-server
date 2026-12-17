@@ -97,7 +97,8 @@ describe('queue resume and freshness handling (issue #1569)', () => {
     const fixedTime = 1700000000000;
     const header = renderToStaticMarkup(
       <QueueHeader
-        count={2}
+        active={1}
+        total={2}
         lastUpdated={fixedTime}
         onRefresh={noop}
       />,
@@ -109,7 +110,8 @@ describe('queue resume and freshness handling (issue #1569)', () => {
   it('renders reachability error banner when server cannot be reached', () => {
     const header = renderToStaticMarkup(
       <QueueHeader
-        count={2}
+        active={0}
+        total={2}
         reachError="Network timeout"
         onRefresh={noop}
       />,
