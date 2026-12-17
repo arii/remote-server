@@ -504,7 +504,7 @@ describe('Now status hero (issue #811)', () => {
     expect(html).toContain('>no recent deploys</button>');
   });
 
-  it('NowHero hides the duplicate count from screen readers (issue #1068)', () => {
+  it('NowHero renders the needing-attention count once, from the segment (issues #1068, #2048)', () => {
     const top = item({ id: 'urgent', severity: 'warn', title: 'Failing workflow' });
     const html = renderToStaticMarkup(
       <NowHero
@@ -520,8 +520,11 @@ describe('Now status hero (issue #811)', () => {
         onHistoryDeploys={() => {}}
       />,
     );
-    // The attention segment button already announces the count.
-    expect(html).toContain('data-testid="now-hero-status" aria-hidden="true"');
+    // The status names the severity; the segment button is the one
+    // place the count text appears, for sighted and SR users alike.
+    expect(html).toContain('>Needs attention</strong>');
+    expect(html.split('1 needing attention')).toHaveLength(2);
+    expect(html).not.toContain('now-hero-status" aria-hidden');
   });
 
   it('NowHero keeps non-count labels exposed to screen readers (issue #1068)', () => {
