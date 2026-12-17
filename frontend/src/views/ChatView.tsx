@@ -2200,25 +2200,33 @@ export default function ChatView({
     });
   }
 
+  // One response handler for fresh sends and reattach (#2031): both
+  // paths consume the stream with the same token, approval, phase,
+  // completion-backfill, and last-event wiring. Callers keep their own
+  // abort and error lifecycle around this pump.
+  async function pumpIntoChat(reader: ReadableStreamDefaultReader<Uint8Array>) {
+    await pumpStream(
+      reader,
+      appendToken,
+      (payload) => {
+        setApproval(payload);
+        setDecided(null);
+      },
+      setPhase,
+      backfillDone,
+      () => {
+        lastEventRef.current = Date.now();
+      },
+    );
+  }
+
   async function streamLive(text: string, sessionId: string) {
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     try {
       const resp = await postChatStream(text, repo, sessionId, backend, ctrl.signal);
       if (!resp.ok || !resp.body) throw new Error(`Chat stream failed: ${resp.status}`);
-      await pumpStream(
-        resp.body.getReader(),
-        appendToken,
-        (payload) => {
-          setApproval(payload);
-          setDecided(null);
-        },
-        setPhase,
-        backfillDone,
-        () => {
-          lastEventRef.current = Date.now();
-        },
-      );
+      await pumpIntoChat(resp.body.getReader());
     } catch (err) {
       if ((err as Error).name !== 'AbortError') throw err;
     } finally {
@@ -2269,19 +2277,7 @@ export default function ChatView({
       try {
         const resp = await reattachChatStream(sid, ctrl.signal);
         if (!resp.ok || !resp.body) throw new Error(`Reattach failed: ${resp.status}`);
-        await pumpStream(
-          resp.body.getReader(),
-          appendToken,
-          (payload) => {
-            setApproval(payload);
-            setDecided(null);
-          },
-          setPhase,
-          backfillDone,
-          () => {
-            lastEventRef.current = Date.now();
-          },
-        );
+        await pumpIntoChat(resp.body.getReader());
         await refreshRunsQuiet(fetchAgentRuns, setRuns);
       } catch (err) {
         if ((err as Error).name !== 'AbortError') {
