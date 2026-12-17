@@ -1688,24 +1688,51 @@ export default function ReviewView({
     }
   }
 
-  async function deferSelected(kind: 'pr' | 'issue', n: number) {
+  // One deferred-mutation lifecycle for single/bulk defer and restore
+  // (#2032): stale-response protection, error surfacing, and the
+  // authoritative server list live here; each caller keeps only its
+  // own selection cleanup, notice, and busy flag. Returns false when a
+  // stale response or an error already handled the outcome, so callers
+  // skip their post-success steps.
+  async function runDeferredMutation(
+    mockApply: () => void,
+    call: () => Promise<{ deferred: DeferredRow[] }>,
+    onBusy?: (busy: boolean) => void,
+  ): Promise<boolean> {
     const generation = deferredMutationGen.current;
     const live = () => generation === deferredMutationGen.current;
     setError(null);
-    if (isRowDeferred(deferred, kind, n)) return;
-    if (useMock()) {
-      setDeferred((prev) => [...prev, { kind, number: n, deferred_at: Date.now() / 1000 }]);
-    } else {
-      try {
-        const r = await deferRow(repo, kind, n);
-        if (!live()) return;
+    onBusy?.(true);
+    try {
+      if (useMock()) {
+        mockApply();
+      } else {
+        const r = await call();
+        if (!live()) return false;
         setDeferred(r.deferred);
-      } catch (err) {
-        if (!live()) return;
-        setError(err instanceof Error ? err.message : String(err));
-        return;
       }
+      return true;
+    } catch (err) {
+      if (!live()) return false;
+      setError(err instanceof Error ? err.message : String(err));
+      return false;
+    } finally {
+      if (onBusy && live()) onBusy(false);
     }
+  }
+
+  async function deferSelected(kind: 'pr' | 'issue', n: number) {
+    setError(null);
+    if (isRowDeferred(deferred, kind, n)) return;
+    const applied = await runDeferredMutation(
+      () =>
+        setDeferred((prev) => [
+          ...prev,
+          { kind, number: n, deferred_at: Date.now() / 1000 },
+        ]),
+      () => deferRow(repo, kind, n),
+    );
+    if (!applied) return;
     if (kind === 'pr' && selected === n) {
       setSelected(null);
       onSelectPr(null);
@@ -1727,14 +1754,10 @@ export default function ReviewView({
   // the selection clears. Pointer-path only — j/k/d still defer the
   // single cursor row via deferSelected.
   async function deferBulk() {
-    const generation = deferredMutationGen.current;
-    const live = () => generation === deferredMutationGen.current;
     const rows = parseBulkSelection(bulkSelected);
     if (rows.length === 0) return;
-    setError(null);
-    setBulkBusy(true);
-    try {
-      if (useMock()) {
+    const applied = await runDeferredMutation(
+      () =>
         setDeferred((prev) => {
           const have = new Set(prev.map((d) => bulkRowKey(d.kind, d.number)));
           const fresh = rows.filter((r) => !have.has(bulkRowKey(r.kind, r.number)));
@@ -1742,44 +1765,27 @@ export default function ReviewView({
             ...prev,
             ...fresh.map((r) => ({ ...r, deferred_at: Date.now() / 1000 })),
           ];
-        });
-      } else {
-        const r = await deferRowsBulk(repo, 'defer', rows);
-        if (!live()) return;
-        setDeferred(r.deferred);
-      }
-      if (selected !== null && rows.some((r) => r.kind === 'pr' && r.number === selected)) {
-        setSelected(null);
-        onSelectPr(null);
-        setDetails(null);
-      }
-      setBulkSelected(new Set());
-      setNotice(bulkDeferNotice(rows.length));
-    } catch (err) {
-      if (!live()) return;
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (live()) setBulkBusy(false);
+        }),
+      () => deferRowsBulk(repo, 'defer', rows),
+      setBulkBusy,
+    );
+    if (!applied) return;
+    if (selected !== null && rows.some((r) => r.kind === 'pr' && r.number === selected)) {
+      setSelected(null);
+      onSelectPr(null);
+      setDetails(null);
     }
+    setBulkSelected(new Set());
+    setNotice(bulkDeferNotice(rows.length));
   }
 
   async function restoreSelected(kind: 'pr' | 'issue', n: number) {
-    const generation = deferredMutationGen.current;
-    const live = () => generation === deferredMutationGen.current;
-    setError(null);
-    if (useMock()) {
-      setDeferred((prev) => prev.filter((d) => !(d.kind === kind && d.number === n)));
-    } else {
-      try {
-        const r = await restoreRow(repo, kind, n);
-        if (!live()) return;
-        setDeferred(r.deferred);
-      } catch (err) {
-        if (!live()) return;
-        setError(err instanceof Error ? err.message : String(err));
-        return;
-      }
-    }
+    const applied = await runDeferredMutation(
+      () =>
+        setDeferred((prev) => prev.filter((d) => !(d.kind === kind && d.number === n))),
+      () => restoreRow(repo, kind, n),
+    );
+    if (!applied) return;
     // A singly-restored row leaves the disclosure; drop its checkbox
     // so the bulk count never names an already-restored row.
     setBulkRestore((prev) => {
@@ -1796,29 +1802,19 @@ export default function ReviewView({
   // refreshes the disclosure and the selection clears. Mirrors
   // deferBulk; single-row Restore keeps its own shape.
   async function restoreBulk() {
-    const generation = deferredMutationGen.current;
-    const live = () => generation === deferredMutationGen.current;
     const rows = parseBulkSelection(bulkRestore);
     if (rows.length === 0) return;
-    setError(null);
-    setBulkRestoreBusy(true);
-    try {
-      if (useMock()) {
+    const applied = await runDeferredMutation(
+      () => {
         const drop = new Set(rows.map((r) => bulkRowKey(r.kind, r.number)));
         setDeferred((prev) => prev.filter((d) => !drop.has(bulkRowKey(d.kind, d.number))));
-      } else {
-        const r = await deferRowsBulk(repo, 'restore', rows);
-        if (!live()) return;
-        setDeferred(r.deferred);
-      }
-      setBulkRestore(new Set());
-      setNotice(bulkRestoreNotice(rows.length));
-    } catch (err) {
-      if (!live()) return;
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (live()) setBulkRestoreBusy(false);
-    }
+      },
+      () => deferRowsBulk(repo, 'restore', rows),
+      setBulkRestoreBusy,
+    );
+    if (!applied) return;
+    setBulkRestore(new Set());
+    setNotice(bulkRestoreNotice(rows.length));
   }
 
   async function onMerge(n: number, mergedNotice?: string) {
