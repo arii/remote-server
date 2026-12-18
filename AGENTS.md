@@ -80,7 +80,12 @@ Why: cruft from earlier agent sessions (generated assets, unused pins, duplicate
 
 - For explicitly approved implementation, use the [canonical BoomTick issue-coder skill](https://github.com/arii/boomtick/blob/main/.agents/skills/issue-coder/SKILL.md) and the [cross-repo issue coding runbook](docs/xrepo-lane-runbook.md). Do not enqueue or dispatch an issue through the retired queue.
 
-- Multi-session lane work is coordinated through memory file `lanes/registry.md` (personal_project scope): role → session-name roster. Read it to find the orchestrator/coders/auditors; never guess session names.
+## Agent harness
+
+- Local overlay: if `.agent-local.md` exists at the repo root, read it after this file. It is gitignored, machine/user-local only, and must never be committed or quoted into PRs; it may narrow, but not override, the safety and verification rules above. `CLAUDE.md` is only `@AGENTS.md`, so Claude Code and other agents share this file as the source of truth.
+- Per-repo MCP: `.mcp.json` at the repo root is the checked-in MCP config for this repo (currently the pinned `browser-mcp` server, matching `terminal/mcp-servers.json`). Keep secrets and host-specific paths out of it; use environment-variable references only, and keep terminal-only servers in `terminal/mcp-servers.json`.
+- Hooks: shared Claude Code hooks live in `.claude/settings.json` (the `SessionStart` hook surfaces `.agent-local.md` when present). Personal overrides belong in `.claude/settings.local.json`, not in the shared file.
+- Self-learning skills: lessons worth keeping go in `skills/learned/` (see its README) and land only via a branch + PR that a human reviews, never by committing directly to `main`, and never by editing provisioned skills in place.
 - Lane skills live in `.agents/skills/` (force-added; the directory is otherwise ignored). Imported/upstream skills stay ignored as re-fetchable.
 - `.agents/skills/` is the single skill source of truth; `.claude/skills/` holds only symlinks into it (CI-guarded by `scripts/check-no-shadow-skills.sh`).
 
