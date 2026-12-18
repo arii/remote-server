@@ -25,6 +25,9 @@ __pycache__/
 # like tech-dancer: warming must never dirty the checkout
 .agent-context.json
 
+# Agent harness: machine/user-local overlay, never committed (see AGENTS.md)
+.agent-local.md
+
 # Boomtick CLI artifacts
 .boomtick/
 
