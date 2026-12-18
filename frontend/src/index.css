@@ -1380,7 +1380,7 @@ label.bulk-select-all { display: inline-flex; align-items: center; gap: 0.4rem; 
 .session-banner button { min-height: 44px; }
 
 /* Triage drawer (#1491): modal sheet over the current view. Full-width
-   on phones, a right-edge panel from 640px up; the dimmed backdrop and
+   at every width; the dimmed backdrop and
    Close keep the page behind recoverable. */
 dialog.triage-drawer {
   position: fixed;
@@ -1400,7 +1400,7 @@ dialog.triage-drawer {
 }
 dialog.triage-drawer::backdrop { background: rgba(3, 7, 18, 0.55); }
 @media (min-width: 640px) {
-  dialog.triage-drawer { width: min(720px, 94vw); }
+  dialog.triage-drawer { width: 100vw; }
 }
 .triage-head { display: flex; justify-content: flex-end; margin-bottom: 0.5rem; }
 .triage-head button { min-height: 44px; min-width: 44px; }
