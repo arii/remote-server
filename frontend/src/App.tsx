@@ -215,6 +215,39 @@ const FALLBACK_REPOS: RepoInfo[] = [
   { name: 'remote-server', full: 'arii/remote-server', branch: 'main', clean: true },
 ];
 
+// Deep links (issue #2053): #/<repo>/<view>, where view is a tab
+// (chat/now/history/browser) or a triage section
+// (review/jobs/queue/briefing). #/<view> alone is also accepted.
+const TAB_VIEWS: Tab[] = ['chat', 'now', 'history', 'browser'];
+const TRIAGE_VIEWS: TriageSection[] = ['review', 'jobs', 'queue', 'briefing'];
+interface NavHash {
+  repo?: string;
+  tab?: Tab;
+  section?: TriageSection;
+}
+function parseNavHash(hash: string): NavHash | null {
+  const parts = hash
+    .replace(/^#\/?/, '')
+    .split('/')
+    .filter(Boolean)
+    .map((part) => {
+      try {
+        return decodeURIComponent(part);
+      } catch {
+        return part;
+      }
+    });
+  if (parts.length === 0 || parts.length > 2) return null;
+  const view = parts[parts.length - 1];
+  const repo = parts.length === 2 ? parts[0] : undefined;
+  if ((TAB_VIEWS as string[]).includes(view)) return { repo, tab: view as Tab };
+  if ((TRIAGE_VIEWS as string[]).includes(view)) return { repo, section: view as TriageSection };
+  return null;
+}
+function navHash(repo: string, tab: Tab, triageOpen: boolean, section: TriageSection | null): string {
+  return `#/${encodeURIComponent(repo)}/${triageOpen ? (section ?? 'review') : tab}`;
+}
+
 // Rollup guard (issue #610): Chat/History are per-repo
 // views with no `repo=all` API; prompt for a repo instead of
 // firing per-repo fetches at a pseudo-repo. (Briefing moved into
@@ -234,9 +267,18 @@ export default function App() {
   const mainRef = useRef<HTMLElement>(null);
   // New sessions start on Chat; reloads restore the session's tab.
   const [bootMemory] = useState(() => loadNavMemory());
-  const [tab, setTab] = useState<Tab>(bootMemory?.tab ?? 'chat');
+  const [bootHash] = useState(() =>
+    typeof window === 'undefined' ? null : parseNavHash(window.location.hash),
+  );
+  const [tab, setTab] = useState<Tab>(bootHash?.tab ?? bootMemory?.tab ?? 'chat');
   const [repos, setRepos] = useState<RepoInfo[]>(FALLBACK_REPOS);
-  const [repo, setRepo] = useState(bootMemory?.repo ?? 'remote-server');
+  const [repo, setRepo] = useState(bootHash?.repo ?? bootMemory?.repo ?? 'remote-server');
+  // Issue #2045: Chat stays mounted in the All repos rollup, bound to
+  // the last concrete repo, so draft and history survive the switch.
+  const [lastChatRepo, setLastChatRepo] = useState<string | null>(() => {
+    const initial = bootHash?.repo ?? bootMemory?.repo ?? 'remote-server';
+    return isRollupRepo(initial) ? null : initial;
+  });
   const [health, setHealth] = useState<SystemHealthResponse | null>(null);
   const [chatSeed, setChatSeed] = useState<string | null>(null);
   const [nowPrompt, setNowPrompt] = useState('');
@@ -282,8 +324,56 @@ export default function App() {
   // Triage drawer (D5): where Review/Jobs/Queue live now — one
   // open flag plus the mounted section. The drawer mounts fresh
   // per open, so section switches need no nonce plumbing.
-  const [triageOpen, setTriageOpen] = useState(false);
-  const [triageSection, setTriageSection] = useState<TriageSection | null>('review');
+  const [triageOpen, setTriageOpen] = useState(Boolean(bootHash?.section));
+  const [triageSection, setTriageSection] = useState<TriageSection | null>(bootHash?.section ?? 'review');
+  useEffect(() => {
+    if (!isRollupRepo(repo)) setLastChatRepo(repo);
+  }, [repo]);
+  // Issue #2053: mirror nav state into the URL hash. The first sync
+  // and canonicalizations (bare #/<view>, a corrected repo) replace;
+  // real navigation pushes, so Back steps through views. A popstate
+  // update already matches the URL, so it never pushes a duplicate.
+  const navSyncReady = useRef(false);
+  useEffect(() => {
+    const hash = navHash(repo, tab, triageOpen, triageSection);
+    if (window.location.hash === hash) {
+      navSyncReady.current = true;
+      return;
+    }
+    const current = parseNavHash(window.location.hash);
+    const view = triageOpen ? (triageSection ?? 'review') : tab;
+    const sameView = current !== null && (current.section ?? current.tab) === view;
+    const canonicalize =
+      !navSyncReady.current ||
+      (sameView &&
+        (!current.repo ||
+          (current.repo !== repo &&
+            !isRollupRepo(current.repo) &&
+            !repos.some((r) => r.name === current.repo))));
+    if (canonicalize) window.history.replaceState(null, '', hash);
+    else window.history.pushState(null, '', hash);
+    navSyncReady.current = true;
+  }, [repo, repos, tab, triageOpen, triageSection]);
+  useEffect(() => {
+    const apply = () => {
+      const parsed = parseNavHash(window.location.hash);
+      if (!parsed) return;
+      if (parsed.repo) setRepo(parsed.repo);
+      if (parsed.section) {
+        setTriageSection(parsed.section);
+        setTriageOpen(true);
+      } else if (parsed.tab) {
+        setTab(parsed.tab);
+        setTriageOpen(false);
+      }
+    };
+    window.addEventListener('popstate', apply);
+    window.addEventListener('hashchange', apply);
+    return () => {
+      window.removeEventListener('popstate', apply);
+      window.removeEventListener('hashchange', apply);
+    };
+  }, []);
   // Palette-dispatched td command (#1057): handed to the drawer's
   // Jobs view; consumed (dropped) once Jobs has it. The ref mints
   // fresh nonces per dispatch.
@@ -719,6 +809,10 @@ export default function App() {
   // stays hidden instead of flashing a wrong zero, and a failed
   // refresh keeps the last good counts.
   const [badgeCounts, setBadgeCounts] = useState<NavBadgeCounts>(EMPTY_BADGE_COUNTS);
+  const rollup = isRollupRepo(repo);
+  const chatRepo = rollup
+    ? (lastChatRepo ?? repos.find((r) => !isRollupRepo(r.name))?.name ?? null)
+    : repo;
   useEffect(() => {
     if (useMock()) {
       const feed = loadInbox();
@@ -736,7 +830,7 @@ export default function App() {
     let cancelled = false;
     const refresh = singleFlight(async () => {
       const rollup = isRollupRepo(repo);
-      const [inboxRes, prsRes, jobsRes, ledgerRes, queueRes] = await Promise.allSettled([
+        const [inboxRes, prsRes, jobsRes, ledgerRes, queueRes] = await Promise.allSettled([
         fetchInbox(repo),
         rollup ? Promise.resolve(null) : fetchPrs(repo),
         fetchJobs(),
@@ -918,6 +1012,7 @@ export default function App() {
           <TriageDrawer
             open
             historyErrors={badgeCounts.history}
+          queueCount={badgeCounts.queue}
             section={triageSection}
             onSectionChange={setTriageSection}
             onClose={() => {
@@ -1023,18 +1118,23 @@ export default function App() {
         {/* Chat stays mounted while the triage drawer is open over it, so the
             stream, draft prompt and scroll position survive. */}
         {tab === 'chat' &&
-          (isRollupRepo(repo) ? (
-            <RollupGate view="Chat" />
-          ) : (
+        (chatRepo ? (
+          <>
+            {rollup && (
+              <p className="row-meta" role="status" data-testid="chat-rollup-banner">
+                All repos: Chat stays on {chatRepo} so your draft and history are kept. Pick a
+                repo above to send.
+              </p>
+            )}
             <ChatView
-              repo={repo}
+              repo={chatRepo}
               seed={chatSeed}
               sendSeed={sendChatSeed}
               onSeedUsed={() => {
                 setChatSeed(null);
                 setSendChatSeed(false);
               }}
-              onOpenDiff={() => setDiffRepo(repo)}
+              onOpenDiff={() => setDiffRepo(chatRepo)}
               statusStrip={{
                 state: stripHealthState(health),
                 label: healthSummary(health),
@@ -1046,6 +1146,9 @@ export default function App() {
                 },
               }}
             />
+          </>
+        ) : (
+          <RollupGate view="Chat" />
           ))}
         {!triageOpen && tab === 'history' && isRollupRepo(repo) && <RollupGate view="History" />}
         {seenTabs.has('history') && !isRollupRepo(repo) && (

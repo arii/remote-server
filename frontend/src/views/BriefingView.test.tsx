@@ -625,6 +625,25 @@ describe('actionable briefing (issue #839)', () => {
     );
   }
 
+  it('shows Review and Queue counts instead of an all-clear claim (issue #2054)', () => {
+    const noop = () => {};
+    const html = renderToStaticMarkup(
+      <BriefingBody
+        data={briefing()}
+        ledger={[]}
+        onAskAgent={noop}
+        onOpenHistory={noop}
+        onOpenReview={noop}
+        openIssueCount={17}
+        queueCount={22}
+      />,
+    );
+    expect(html).toContain('Review: 17 open issues');
+    expect(html).toContain('Queue: 22 items');
+    expect(html).not.toContain('Nothing open');
+    expect(html).not.toContain('briefing-clear');
+  });
+
   it('groups identical failure lines with counts in first-seen order', () => {
     expect(groupBriefingLines([])).toEqual([]);
     expect(
