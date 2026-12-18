@@ -68,8 +68,8 @@ export function IssueRowTitle({ issue }: { issue: IssueRow }) {
   const text = `#${issue.number} ${issue.title}`;
   if (!issue.url) return <>{text}</>;
   return (
-    <a href={issue.url} target="_blank" rel="noreferrer">
-      {text}
+    <a href={issue.url} target="_blank" rel="noreferrer" title="Opens on GitHub in a new tab" aria-label={`${text} (opens on GitHub in a new tab)`}>
+      {text} ↗
     </a>
   );
 }
@@ -142,7 +142,7 @@ export function rowMatchesFilter(
 export type ReviewSort = 'api' | 'newest' | 'oldest';
 
 export function parseReviewSort(value: string): ReviewSort {
-  return value === 'newest' || value === 'oldest' ? value : 'api';
+  return value === 'oldest' || value === 'api' ? value : 'newest';
 }
 
 function rowUpdatedAt(row: unknown): number {
@@ -385,7 +385,7 @@ export function MergeBlockDetail({
           merge. See the required checks{' '}
           {details.url ? (
             <a href={details.url} target="_blank" rel="noreferrer">
-              on the PR
+              on the PR on GitHub ↗
             </a>
           ) : (
             'on the PR'
@@ -796,7 +796,7 @@ export function RowActionButton({
 // Label names for an issue row: gh shapes them as {name} objects,
 // fixtures and optimistic patches may use bare strings.
 export function issueLabelNames(labels: IssueRow['labels']): string[] {
-  return (labels ?? []).map(labelOf).filter(Boolean);
+  return [...new Set((labels ?? []).map((l) => labelOf(l).replace(/^[\s,]+/, '').trim()).filter(Boolean))];
 }
 
 // Issues quick-filter tabs (#962): Bugs and Enhancements read the
@@ -1478,7 +1478,7 @@ export default function ReviewView({
   // Issues quick-filter tab (#962): narrows the issue list (and the
   // triage cursor, which derives from it) by label family.
   const [issueTab, setIssueTab] = useState<IssueTab>('all');
-  const [sort, setSort] = useState<ReviewSort>('api');
+  const [sort, setSort] = useState<ReviewSort>('newest');
   const [bulkSelected, setBulkSelected] = useState<ReadonlySet<string>>(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
   // #890: bulk-approve in-flight flag, separate from bulkBusy (defer)
