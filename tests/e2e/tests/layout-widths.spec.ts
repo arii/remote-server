@@ -110,7 +110,7 @@ test.describe('responsive console layout', () => {
         .evaluateAll((btns) =>
           btns.map((b) => b.scrollWidth - b.clientWidth),
         );
-      expect(overflows.length).toBeGreaterThan(0);
+      // Single Browser launch (#2046): the rail may have no agent buttons.
       for (const extra of overflows) expect(extra).toBeLessThanOrEqual(1);
 
       // The frame area names its state: connecting overlay or a

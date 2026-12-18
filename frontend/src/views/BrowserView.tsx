@@ -16,7 +16,6 @@ import {
   runPersistenceProbe,
   type PersistenceProbeResult,
 } from '../apiClient';
-import AgentDrawer from './AgentDrawer';
 import BrowserTasks from './BrowserTasks';
 
 // The frame can sit blank for seconds (Grid slot wait, cold
@@ -344,11 +343,11 @@ export default function BrowserView({
           <BrowserTasks target={target} paired={paired?.connected ?? false} tasks={tasks} onChange={setTasks} />
           {target === 'grid' && <>
           <p className="row-meta" data-testid="cobrowse-chat-hint">
-            This agent sees and drives the page on the left — ask it to take
-            you somewhere. It runs its own session, no repo attached. Click
+            One launch here: this agent sees and drives the page on the left — ask it to take
+            you somewhere. The live view is a screencast, not video, so a still page can update about every 5 seconds (~0.2 fps). Click
             the page anytime to take over.
           </p>
-          <AgentDrawer repo="" />
+          
           <PersistenceStatus />
           <LearnPanels />
           </>}
