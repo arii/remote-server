@@ -428,7 +428,7 @@ describe('jobs actionable rows (issue #907)', () => {
 
   it('caps the list at the newest runs with a show-more control', () => {
     const list = Array.from({ length: 25 }, (_, i) =>
-      mkJob({ id: `cap${String(i).padStart(12, '0')}` }),
+      mkJob({ id: `cap${String(i).padStart(12, '0')}`, name: `logs-${i}` }),
     );
     const html = renderToStaticMarkup(
       <JobsListPanel
@@ -447,10 +447,26 @@ describe('jobs actionable rows (issue #907)', () => {
     expect(html).toContain('job-cap000000000000');
     expect(html).not.toContain('job-cap000000000024');
   });
+  it('groups identical runs with timestamps and a filter (#2050)', () => {
+    const list = [
+      mkJob({ id: 'a', name: 'check-notifications', done: true, exit_code: 0, created_at: 1766000000 }),
+      mkJob({ id: 'b', name: 'check-notifications', done: true, exit_code: 0, created_at: 1766003600 }),
+      mkJob({ id: 'c', name: 'deploy', done: true, exit_code: 0, created_at: 1766007200 }),
+    ];
+    const html = renderToStaticMarkup(
+      <JobsListPanel list={list} repo="demo" cursor={null} onSelect={noop} onRerun={noop} onCancel={noop} onSchedule={noop} />,
+    );
+    expect(html).toContain('Filter job runs');
+    expect(html).toContain('Group identical runs');
+    expect(html).toContain('× 2 identical runs');
+    expect(html).toContain('Show 2 runs');
+    expect(html).toContain('3 of 3 runs in 2 groups');
+    expect(html).toContain('started ');
+  });
 
   it('renders a capped-exactly list with no show-more control', () => {
     const list = Array.from({ length: 20 }, (_, i) =>
-      mkJob({ id: `cap${String(i).padStart(12, '0')}` }),
+      mkJob({ id: `cap${String(i).padStart(12, '0')}`, name: `logs-${i}` }),
     );
     const html = renderToStaticMarkup(
       <JobsListPanel

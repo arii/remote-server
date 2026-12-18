@@ -48,11 +48,11 @@ async function loadTimelineFeeds(): Promise<TimelineFeeds> {
 // History row classes verbatim (same icon, same title/meta
 // slots), so the timeline refines the incumbent look instead
 // of introducing a new one.
-export function TimelineList({ items }: { items: TimelineItem[] }) {
+export function TimelineList({ items, query = '' }: { items: TimelineItem[]; query?: string }) {
   if (items.length === 0) {
     return (
       <p className="row-meta" data-testid="timeline-empty">
-        No activity yet.
+        {query.trim() ? `No activity matches “${query.trim()}”.` : 'No activity yet.'}
       </p>
     );
   }
@@ -142,7 +142,7 @@ export default function ActivityTimeline({
           Refreshing…
         </div>
       )}
-      {showContent && <TimelineList items={items} />}
+      {showContent && <TimelineList items={items} query={query} />}
     </section>
   );
 }

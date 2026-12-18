@@ -74,4 +74,9 @@ describe('activity timeline (issue #812)', () => {
     expect(html).toContain('r-fail');
     expect(html).toContain('Check-notifications: failed (exit 1)');
   });
+  it('distinguishes an empty search from no activity (#2051)', () => {
+    const html = renderToStaticMarkup(<TimelineList items={[]} query="zzz" />);
+    expect(html).toContain('No activity matches');
+    expect(html).not.toContain('No activity yet');
+  });
 });

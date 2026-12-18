@@ -63,6 +63,28 @@ def run_takeover() -> str:
     return proc.stdout
 
 
+def run_terminal_restart() -> str:
+    """Kill the zellij `main` session inside the terminal container.
+
+    The next ttyd connection recreates it via `zellij attach --create main`
+    (see terminal/Dockerfile), so this is a true session restart, not just
+    a client takeover. A missing session is not an error: the marker exit
+    code distinguishes killed (0) from already-gone (non-zero). Injectable
+    for tests, like run_takeover.
+    """
+    from backend.exec.engine import exec_argv
+
+    proc = subprocess.run(
+        exec_argv(
+            "terminal",
+            ["sh", "-c", "zellij kill-session main; echo restart_exit=$?"],
+        ),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    return (proc.stdout or "") + (proc.stderr or "")
+
 def _fetch_run_jobs(gh: str, run_id) -> list | None:
     """Jobs payload for one failing run; None when the call fails."""
     from backend.exec.engine import td_run
@@ -382,6 +404,19 @@ def takeover(body: TakeoverRequest) -> dict:
     matched = (int(marker.group(1)) == 0) if marker else True
     ledger_append({"kind": "system", "event": "terminal session takeover requested"})
     return {"ok": matched, "matched": matched, "output": out}
+
+@router.post("/terminal/restart", response_model=TakeoverResult)
+def terminal_restart(body: TakeoverRequest) -> dict:
+    require_confirm(body, "terminal-restart")
+    try:
+        out = run_terminal_restart()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)[:500])
+    marker = re.search(r"restart_exit=(\d+)", out or "")
+    killed = (int(marker.group(1)) == 0) if marker else False
+    ledger_append({"kind": "system", "event": "terminal session restart requested"})
+    # ok even when the session was already gone: reconnect recreates it.
+    return {"ok": True, "matched": killed, "output": out}
 
 
 # TTL cache: the gh subprocess chain behind this endpoint fans out per

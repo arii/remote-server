@@ -94,7 +94,7 @@ describe('takeover page adds no overlay', () => {
   it('adds only #takeover-bar with one button, and does not create elements at runtime', () => {
     const added = Array.from(document.body.children).filter((e) => e.tagName !== 'STYLE');
     expect(added.map((e) => e.id)).toEqual(['takeover-bar']);
-    expect(added[0].querySelectorAll('*')).toHaveLength(1);
+    expect(added[0].querySelectorAll('*')).toHaveLength(4);
     expect(btn().tagName).toBe('BUTTON');
     expect(script).not.toMatch(/createElement|appendChild|insertAdjacent|innerHTML|\.append\(|\.prepend\(/);
   });
@@ -115,8 +115,8 @@ describe('takeover page adds no overlay', () => {
     // happy-dom has no layout, so elementFromPoint cannot prove geometry; the
     // structural and CSS assertions above carry that proof.
     const bar = document.getElementById('takeover-bar')!;
-    expect(bar.children).toHaveLength(1);
-    expect(document.body.querySelectorAll('#takeover-bar, #takeover-bar *')).toHaveLength(2);
+    expect(bar.children).toHaveLength(4);
+    expect(document.body.querySelectorAll('#takeover-bar, #takeover-bar *')).toHaveLength(5);
   });
 });
 
