@@ -85,7 +85,7 @@ describe('schedule grouping and bulk bar (issue #1017)', () => {
         { action: 'logs', td_argv: ['td', 'doctor'] },
         { action: 'audit', td_argv: [] },
       ] as ActionSchedule[]),
-    ).toBe('python3 -m dev_tools.maintenance doctor, audit');
+    ).toBe('td doctor, audit');
   });
 
   it('renders group headers with master toggles and row checkboxes', () => {

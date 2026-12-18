@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { fetchBriefing, fetchDigestSchedule, fetchLedger, fetchNotificationPreferences, fetchNotificationStatus, fetchPlan, fetchPlans, invalidateViewCaches, refreshBriefing, saveNotificationPreferences, setDigestSchedule, triggerDigest } from '../apiClient';
+import { fetchBriefing, fetchDigestSchedule, fetchIssues, fetchLedger, fetchNotificationPreferences, fetchNotificationStatus, fetchPlan, fetchPlans, invalidateViewCaches, refreshBriefing, saveNotificationPreferences, setDigestSchedule, triggerDigest } from '../apiClient';
 import type { DigestChannelResult, DigestResults, DigestSchedule, NotificationPreferences, NotificationsStatus, PlanListRow } from '../apiClient';
 import type { BoardItem, BriefingResponse, LedgerEntry } from '../apiTypes';
 import { toHistoryRows } from './historyUtils';
 import { dedupAttentionLines, isActionableLine } from '../attentionFilters';
-import { loadBriefing, loadHistory, useMock } from './mockViews';
+import { loadBriefing, loadHistory, loadIssues, useMock } from './mockViews';
 import RepoLabel from '../components/RepoLabel';
 
 // Briefing lines come from the legacy briefing_summary passthrough and may
@@ -1247,6 +1247,7 @@ export default function BriefingView({
   onOpenHistory,
   onOpenReview,
   reloadRequest = 0,
+  queueCount = null,
   active = true,
 }: {
   repo: string;
@@ -1259,6 +1260,7 @@ export default function BriefingView({
   // briefing while mounted. Mount already loads, so the opening
   // nonce is adopted, not acted on — only later bumps reload.
   reloadRequest?: number;
+  queueCount?: number | null;
   // Keep-alive visibility (issue #897): refresh loops pause while
   // the tab is hidden; returning revalidates once.
   active?: boolean;
@@ -1271,6 +1273,28 @@ export default function BriefingView({
   // Generate flow (#929): genBase is the payload stamp at tap
   // time (null when idle); the loop ends on any newer stamp.
   const [genBase, setGenBase] = useState<number | null>(null);
+  // Issue #2054: Briefing counts come from the same sources as the
+  // Review and Queue sections, so the summary cannot claim nothing
+  // is open while those sections list work. Queue count is App's
+  // queueActiveCount (one count source); issues use fetchIssues,
+  // the Review section's own endpoint.
+  const [openIssueCount, setOpenIssueCount] = useState<number | null>(null);
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false;
+    const loadCount = async () => {
+      try {
+        const count = useMock() ? loadIssues().length : (await fetchIssues(repo)).issues.length;
+        if (!cancelled) setOpenIssueCount(count);
+      } catch {
+        if (!cancelled) setOpenIssueCount(null);
+      }
+    };
+    void loadCount();
+    return () => {
+      cancelled = true;
+    };
+  }, [active, repo, reloadRequest]);
   const [genTries, setGenTries] = useState(0);
   const [genError, setGenError] = useState<string | null>(null);
   const [slowLoad, setSlowLoad] = useState(false);
@@ -1481,6 +1505,8 @@ export default function BriefingView({
           onGenerate={() => void generate()}
           generating={genBase !== null}
           genError={genError}
+        openIssueCount={openIssueCount}
+        queueCount={queueCount}
         />
       )}
     </section>
@@ -1498,6 +1524,8 @@ export function BriefingBody({
   onGenerate = () => {},
   generating = false,
   genError = null,
+  openIssueCount = null,
+  queueCount = null,
 }: {
   data: BriefingResponse;
   ledger: LedgerEntry[] | null;
@@ -1509,8 +1537,17 @@ export function BriefingBody({
   onGenerate?: () => void;
   generating?: boolean;
   genError?: string | null;
+  openIssueCount?: number | null;
+  queueCount?: number | null;
 }) {
   const actions = briefingActions(data);
+  const [askedLabel, setAskedLabel] = useState<string | null>(null);
+  const countParts: string[] = [];
+  if (openIssueCount !== null)
+    countParts.push(`Review: ${openIssueCount} open issue${openIssueCount === 1 ? '' : 's'}`);
+  if (queueCount !== null)
+    countParts.push(`Queue: ${queueCount} item${queueCount === 1 ? '' : 's'}`);
+  const openWork = (openIssueCount ?? 0) + (queueCount ?? 0);
   const nowSec = Date.now() / 1000;
   const inWindow = inActivityWindow(ledger ?? [], window, nowSec);
   const highlights = toHistoryRows([], inWindow).slice(0, 3);
@@ -1526,8 +1563,18 @@ export function BriefingBody({
   const showLead = actions.length > 1 || hasNarrative;
   return (
     <>
+            {countParts.length > 0 && (
+        <p className="row-meta" data-testid="briefing-counts">
+          {countParts.join(' · ')}
+        </p>
+      )}
+      {askedLabel && (
+        <p className="row-meta" role="status" data-testid="briefing-asked">
+          Opening Chat: {askedLabel}…
+        </p>
+      )}
       <p className="row-meta" data-testid="briefing-summary">
-        {briefingSummary(data)}
+        {briefingAllClear(data) && openWork > 0 ? countParts.join(' · ') : briefingSummary(data)}
       </p>
       {freshness && (
         <p className="row-meta" data-testid="briefing-freshness">
@@ -1543,7 +1590,7 @@ export function BriefingBody({
           (#839) instead of waiting in Next actions below. */}
       {showLead && (
         <div className="actions" data-testid="briefing-lead-action">
-          <button type="button" className="btn-primary" onClick={() => onAskAgent(actions[0].seed)}>
+          <button type="button" className="btn-primary" onClick={() => { setAskedLabel(actions[0].label); onAskAgent(actions[0].seed); }}>
             {actions[0].label}
           </button>
           {actionableWorkflowLines(data).length > 0 && (
@@ -1558,14 +1605,14 @@ export function BriefingBody({
           {data.prs_err}
         </p>
       )}
-      {briefingAllClear(data) ? (
+      {briefingAllClear(data) && openWork === 0 ? (
         <div data-testid="briefing-clear">
           <h3>{briefingClearHeading(data)}</h3>
           <p className="row-meta">No open PRs, no conflicts, no failing runs.</p>
           <div className="actions">
             <button
               type="button"
-              data-testid="briefing-generate"
+              data-testid="briefing-generate" aria-live="polite"
               className="btn-secondary"
               disabled={generating}
               onClick={onGenerate}

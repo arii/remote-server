@@ -101,7 +101,7 @@ describe('extracted jobs sections (issue #363)', () => {
     expect(draftLabel({ action: 'logs', td_argv: [], repo: 'remote-server' })).toBe('logs');
     expect(
       draftLabel({ action: 'run-td', td_argv: ['td', 'doctor'], repo: 'remote-server' }),
-    ).toBe('python3 -m dev_tools.maintenance doctor');
+    ).toBe('td doctor');
   });
 
   it('danger zone reports when no runs can be cleared', () => {

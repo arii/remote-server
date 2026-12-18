@@ -23,6 +23,7 @@ interface TriageDrawerProps {
   repo: string;
   defaultBranch?: string;
   historyErrors?: number | null;
+  queueCount?: number | null;
   onAskAgent: (seed: string) => void;
   onOpenChat: () => void;
   // New-issue form request (threaded through to ReviewView).
@@ -47,6 +48,7 @@ export default function TriageDrawer({
   repo,
   defaultBranch,
   historyErrors,
+  queueCount = null,
   onAskAgent,
   onOpenChat,
   createRequest = 0,
@@ -121,6 +123,7 @@ export default function TriageDrawer({
             // URL hop to this drawer's Review section.
             onOpenReview={() => onSectionChange('review')}
             reloadRequest={reloadRequest}
+            queueCount={queueCount}
             active={open}
           />
         )

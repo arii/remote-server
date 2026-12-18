@@ -51,6 +51,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Unconfigured test endpoint')));
   localStorage.clear();
   sessionStorage.clear();
+  window.history.replaceState(null, '', '/');
   HTMLElement.prototype.scrollIntoView = vi.fn();
   vi.mocked(api.fetchInbox).mockResolvedValue(loadInbox());
   vi.mocked(api.fetchRepos).mockResolvedValue({ repos: loadRepos() });
@@ -93,6 +94,7 @@ describe('console audit routing (#1317)', () => {
     expect(host.querySelector('[data-testid="now-view"]')).not.toBeNull();
     await act(async () => root.unmount());
     sessionStorage.clear();
+    window.history.replaceState(null, '', '/');
     root = createRoot(host);
     await act(async () => root.render(<App />));
     expect(host.querySelector('[data-testid="chat-handoff"]')).not.toBeNull();
@@ -113,12 +115,49 @@ describe('console audit routing (#1317)', () => {
     expect(host.querySelector(`[data-testid="${section}-view"]`)).toBeNull();
   });
 
-  it('keeps the saved All repos gate on the Chat home', async () => {
+  it('keeps Chat mounted in the saved All repos scope (issue #2045)', async () => {
     localStorage.setItem('console.nav-memory', JSON.stringify({ repo: 'all', tab: 'now' }));
     await act(async () => root.render(<App />));
-    expect(host.querySelector('[data-testid="chat-handoff"]')).toBeNull();
-    expect(host.querySelector('[data-testid="nav-chat"]')!.getAttribute('aria-current')).toBe('page');
-    expect(host.querySelector('[data-testid="rollup-gate"]')!.textContent).toContain('Chat needs one repo');
+    await click('nav-chat');
+    expect(host.querySelector('[data-testid="chat-handoff"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="nav-chat"]')?.getAttribute('aria-current')).toBe('page');
+    expect(host.querySelector('[data-testid="chat-rollup-banner"]')?.textContent).toContain('All repos');
+    expect(host.querySelector('[data-testid="rollup-gate"]')).toBeNull();
+  });
+
+  it('keeps Chat rendered when switching to All repos (issue #2045)', async () => {
+    await act(async () => root.render(<App />));
+    expect(host.querySelector('[data-testid="chat-handoff"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="chat-rollup-banner"]')).toBeNull();
+    const picker = host.querySelector<HTMLSelectElement>('select');
+    expect(picker).not.toBeNull();
+    await act(async () => {
+      picker!.value = 'all';
+      picker!.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(host.querySelector('[data-testid="chat-handoff"]')).not.toBeNull();
+    const banner = host.querySelector('[data-testid="chat-rollup-banner"]');
+    expect(banner?.textContent).toContain('All repos');
+    expect(banner?.textContent).toContain('remote-server');
+    expect(window.location.hash).toBe('#/all/chat');
+  });
+
+  it('deep-links views and Back returns to the previous view (issue #2053)', async () => {
+    window.history.replaceState(null, '', '/#/remote-server/review');
+    await act(async () => root.render(<App />));
+    expect(host.querySelector('[data-testid="review-view"]')).not.toBeNull();
+    await click('triage-close');
+    expect(window.location.hash).toBe('#/remote-server/chat');
+    await act(async () => {
+      window.history.replaceState(null, '', '/#/remote-server/queue');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    expect(host.querySelector('[data-testid="queue-view"]')).not.toBeNull();
+    await act(async () => {
+      window.history.replaceState(null, '', '/#/all/chat');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    expect(host.querySelector('[data-testid="chat-rollup-banner"]')).not.toBeNull();
   });
 
   it.each(['chat', 'now', 'history'])('leaves a section through the palette for %s', async (tab) => {
