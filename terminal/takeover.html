@@ -4,7 +4,24 @@
   top: 10px;
   right: 10px;
   z-index: 99999;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: calc(100vw - 20px);
 }
+#terminal-status {
+  background: rgba(13,17,23,0.92);
+  color: #c9d1d9;
+  border: 1px solid #30363d;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 12px;
+}
+#terminal-status[data-state="disconnected"] { color: #ffb4a2; border-color: #8b3a2a; }
+#terminal-status[data-state="connected"] { color: #7ee787; }
 .takeover-btn {
   background: #2563eb;
   color: #ffffff;
@@ -22,9 +39,43 @@
 .takeover-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 </style>
 <div id="takeover-bar">
+  <span id="terminal-status" role="status" data-state="connecting">main session · connecting…</span>
+  <button id="terminal-reconnect" class="takeover-btn" type="button" onclick="window.__reconnectTerminal()">Reconnect</button>
+  <button id="terminal-restart" class="takeover-btn" type="button" onclick="window.__restartTerminal()">Restart session</button>
   <button id="takeover-btn" class="takeover-btn" type="button" onclick="window.__switchTerminal()">Switch to this terminal</button>
 </div>
 <script>
+window.__setTerminalStatus = function(state, detail) {
+  const el = document.getElementById('terminal-status');
+  if (!el) return;
+  el.dataset.state = state;
+  el.textContent = 'main session on ' + location.host + ' · ' + detail;
+};
+window.__reconnectTerminal = function() {
+  window.__setTerminalStatus('connecting', 'reconnecting…');
+  location.reload();
+};
+let __terminalRestarting = false;
+window.__restartTerminal = async function() {
+  if (__terminalRestarting) return;
+  if (!confirm('Restart the main terminal session on ' + location.host + '? Programs running in it will be stopped.')) return;
+  __terminalRestarting = true;
+  window.__setTerminalStatus('connecting', 'restarting session…');
+  try {
+    const res = await fetch('/buttons/api/terminal/restart', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ intent: 'terminal-restart', confirmed: true }),
+    });
+    if (!res.ok) throw new Error('restart failed');
+    window.__setTerminalStatus('connecting', 'session restarted · reconnecting…');
+    setTimeout(() => location.reload(), 800);
+  } catch (e) {
+    __terminalRestarting = false;
+    window.__setTerminalStatus('disconnected', 'restart failed — try Reconnect');
+  }
+};
+window.__setTerminalStatus('connecting', 'connecting…');
 window.__switchTerminal = async function() {
   const btn = document.getElementById('takeover-btn');
   const fail = (msg) => {
@@ -68,6 +119,9 @@ setInterval(() => {
   if (hasClosed) {
     btn.style.background = '#ef4444';
     btn.style.borderColor = '#dc2626';
+    window.__setTerminalStatus('disconnected', 'disconnected — press Enter or Reconnect');
+  } else if (!__terminalRestarting) {
+    window.__setTerminalStatus('connected', 'connected');
   }
 }, 1000);
 </script>

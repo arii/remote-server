@@ -31,7 +31,6 @@ import {
   defaultComparePair,
   diffLineTone,
   filterOutputLines,
-  capJobList,
   isConflictError,
   isNotFoundError,
   isTabVisible,
@@ -45,6 +44,7 @@ import {
   tdCommandLabel,
   uxAuditPagesFromInput,
 } from './jobsUtils';
+import { rowTime } from './historyUtils';
 import type { DiffLineTone } from './jobsUtils';
 import DangerZone, { dangerEntryFor } from './DangerZone';
 import JobSchedulesSection from './JobSchedulesSection';
@@ -90,6 +90,24 @@ export function excerptJobNote(text: string): string {
   return `${clean.slice(0, JOB_ROW_NOTE_CHARS - 1).trimEnd()}…`;
 }
 
+function jobTimestamp(job: JobRecord): string {
+  const t = rowTime(job.created_at ?? job.at);
+  return t ? `started ${t}` : 'start time unknown';
+}
+function jobStatusBucket(job: JobRecord): string {
+  if (!job.done) return 'running';
+  return job.exit_code === 0 ? 'succeeded' : 'failed';
+}
+function groupIdenticalJobs(list: JobRecord[]): JobRecord[][] {
+  const groups: JobRecord[][] = [];
+  const byKey = new Map<string, JobRecord[]>();
+  for (const job of list) {
+    const key = [labelOf(job), jobStatusBucket(job) + ':' + String(job.exit_code ?? ''), job.repo || ''].join('|');
+    const g = byKey.get(key);
+    if (g) g.push(job); else { const n=[job]; byKey.set(key,n); groups.push(n); }
+  }
+  return groups;
+}
 export function JobListItem({
   job,
   repo,
@@ -116,7 +134,7 @@ export function JobListItem({
     >
       <span className="row-title">{labelOf(job)}</span>
       <p className="row-meta">
-        {job.id} · {job.repo || repo} ·{' '}
+        {jobTimestamp(job)} · {job.id} · {job.repo || repo} ·{' '}
         {!job.done
           ? 'active'
           : typeof job.exit_code === 'number' && job.exit_code !== 0
@@ -288,6 +306,12 @@ export function RunProgressPanel({
   const [query, setQuery] = useState('');
   if (!tail && !runId && !running) return null;
   const { visible, matched, total } = filterOutputLines(tail, query);
+  // The result line is shown above as jobs-result; drop its duplicate
+  // from the output tail so e.g. "browser task done" appears once (#2050).
+  const result = resultLine(tail);
+  const resultIdx = result ? visible.map((l) => l.trim()).lastIndexOf(result) : -1;
+  const shownLines = resultIdx >= 0 && !running && runId
+    ? visible.filter((_, i) => i !== resultIdx) : visible;
   const filtering = query.trim() !== '';
   return (
     <div
@@ -339,12 +363,12 @@ export function RunProgressPanel({
         <pre className="row-meta">
           {tail === ''
             ? 'Waiting for output…'
-            : visible.length === 0
+            : shownLines.length === 0
               ? 'No matching lines.'
-              : visible.map((l, i) => (
+              : shownLines.map((l, i) => (
                   <span key={i}>
                     <HighlightedLine line={l} query={query} />
-                    {i < visible.length - 1 ? '\n' : ''}
+                    {i < shownLines.length - 1 ? '\n' : ''}
                   </span>
                 ))}
         </pre>
@@ -772,6 +796,10 @@ export function JobsListPanel({
   // so render the newest runs and expand on demand. Hooks stay above
   // the empty-list return; a fresh list load re-collapses the view.
   const [showAll, setShowAll] = useState(false);
+  const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [grouped, setGrouped] = useState(true);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   useEffect(() => {
     setShowAll(false);
   }, [list.length]);
@@ -792,22 +820,68 @@ export function JobsListPanel({
       </div>
     );
   }
-  const { visible, hidden } = showAll ? { visible: list, hidden: 0 } : capJobList(list);
+  const q = query.trim().toLowerCase();
+  const filtered = list.filter((j) => {
+    if (statusFilter !== 'all' && jobStatusBucket(j) !== statusFilter) return false;
+    if (!q) return true;
+    return [labelOf(j), j.id, j.repo || '', jobStatusBucket(j), jobTimestamp(j)]
+      .join(' ').toLowerCase().includes(q);
+  });
+  const groups = grouped ? groupIdenticalJobs(filtered) : filtered.map((j) => [j]);
+  const visible = showAll ? groups : groups.slice(0, 20);
+  const hidden = groups.length - visible.length;
   return (
     <ul className="session-list" data-testid="jobs-list">
-      {visible.map((j, ji) => (
-        <JobListItem
-          key={j.id}
-          job={j}
-          repo={repo}
-          kbdFocus={cursor === ji}
-          onSelect={onSelect}
-          onRerun={onRerun}
-          onCancel={onCancel}
-          onSchedule={onSchedule}
-        />
-      ))}
-      {hidden > 0 && (
+        <li className="detail">
+          <label>Filter runs{' '}
+            <input aria-label="Filter job runs" value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Name, status, repo, id, or time…" />
+          </label>{' '}
+          <label>Status{' '}
+            <select aria-label="Filter runs by status" value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="all">All statuses</option>
+              <option value="succeeded">Succeeded</option>
+              <option value="failed">Failed</option>
+              <option value="running">Running</option>
+            </select>
+          </label>{' '}
+          <label>
+            <input type="checkbox" checked={grouped}
+              onChange={(e) => setGrouped(e.target.checked)} /> Group identical runs
+          </label>
+          <p className="muted">{filtered.length} of {list.length} runs{grouped ? ` in ${groups.length} groups` : ''}</p>
+        </li>
+        
+      {filtered.length === 0 && (
+          <li className="detail">No runs match this filter.{' '}
+            <button type="button" onClick={() => { setQuery(''); setStatusFilter('all'); }}>Clear filter</button>
+          </li>
+        )}
+        {visible.map((group) => {
+          const first = group[0];
+          const item = (j: JobRecord) => (
+            <JobListItem key={j.id} job={j} repo={repo}
+              kbdFocus={cursor === filtered.indexOf(j)}
+              onSelect={onSelect} onRerun={onRerun}
+              onCancel={onCancel} onSchedule={onSchedule} />
+          );
+          if (group.length === 1) return item(first);
+          const key = group.map((j) => j.id).join(',');
+          const open = !!expanded[key];
+          return (
+            <li key={key} className="detail">
+              <p><strong>{labelOf(first)}</strong> × {group.length} identical runs · {jobStatusBucket(first)} · latest {jobTimestamp(first)}</p>
+              <button type="button" aria-expanded={open}
+                onClick={() => setExpanded((e) => ({ ...e, [key]: !open }))}>
+                {open ? 'Hide runs' : `Show ${group.length} runs`}
+              </button>
+              {open && <ul className="session-list">{group.map(item)}</ul>}
+            </li>
+          );
+        })}
+        {hidden > 0 && (
         <li className="detail">
           <button
             type="button"
