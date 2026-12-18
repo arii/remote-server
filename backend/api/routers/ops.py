@@ -85,6 +85,7 @@ def run_terminal_restart() -> str:
     )
     return (proc.stdout or "") + (proc.stderr or "")
 
+
 def _fetch_run_jobs(gh: str, run_id) -> list | None:
     """Jobs payload for one failing run; None when the call fails."""
     from backend.exec.engine import td_run
@@ -404,6 +405,7 @@ def takeover(body: TakeoverRequest) -> dict:
     matched = (int(marker.group(1)) == 0) if marker else True
     ledger_append({"kind": "system", "event": "terminal session takeover requested"})
     return {"ok": matched, "matched": matched, "output": out}
+
 
 @router.post("/terminal/restart", response_model=TakeoverResult)
 def terminal_restart(body: TakeoverRequest) -> dict:

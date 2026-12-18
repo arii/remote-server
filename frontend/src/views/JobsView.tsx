@@ -306,6 +306,12 @@ export function RunProgressPanel({
   const [query, setQuery] = useState('');
   if (!tail && !runId && !running) return null;
   const { visible, matched, total } = filterOutputLines(tail, query);
+  // The result line is shown above as jobs-result; drop its duplicate
+  // from the output tail so e.g. "browser task done" appears once (#2050).
+  const result = resultLine(tail);
+  const resultIdx = result ? visible.map((l) => l.trim()).lastIndexOf(result) : -1;
+  const shownLines = resultIdx >= 0 && !running && runId
+    ? visible.filter((_, i) => i !== resultIdx) : visible;
   const filtering = query.trim() !== '';
   return (
     <div
@@ -331,7 +337,7 @@ export function RunProgressPanel({
           Live — output streams here as the job runs. You can leave this view; the run continues.
         </p>
       )}
-      {!running && runId && resultLine(tail) && !tail.split('\n').map((l) => l.trim()).includes(resultLine(tail)) && (
+      {!running && runId && resultLine(tail) && (
         <p className="row-meta" data-testid="jobs-result">
           {resultLine(tail)}
         </p>
@@ -357,12 +363,12 @@ export function RunProgressPanel({
         <pre className="row-meta">
           {tail === ''
             ? 'Waiting for output…'
-            : visible.length === 0
+            : shownLines.length === 0
               ? 'No matching lines.'
-              : visible.map((l, i) => (
+              : shownLines.map((l, i) => (
                   <span key={i}>
                     <HighlightedLine line={l} query={query} />
-                    {i < visible.length - 1 ? '\n' : ''}
+                    {i < shownLines.length - 1 ? '\n' : ''}
                   </span>
                 ))}
         </pre>
