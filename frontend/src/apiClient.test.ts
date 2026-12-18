@@ -1032,7 +1032,7 @@ describe('job re-run (issue #630)', () => {
     expect(fetch).toHaveBeenCalledWith('/api/jobs/run-td', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': expect.any(String) },
-      body: JSON.stringify({ command: 'python3 -m dev_tools.maintenance --json preflight', repo: 'remote-server' }),
+      body: JSON.stringify({ command: 'td --json preflight', repo: 'remote-server' }),
       signal: expect.any(AbortSignal),
     });
   });
