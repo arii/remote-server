@@ -1,7 +1,8 @@
 import TapToFire from '../components/TapToFire';
 import type { ContainerStatsRow, SystemHealthResponse } from '../apiClient';
 import { dangerEntryFor } from './DangerZone';
-import { telemetryText } from './ObservabilitySection';
+import { telemetryText } from './ObservabilitySection'; import { isZeroBytes, statsAlert } from './statsAlert';
+
 
 // Engine restart action per compose service (issue #663). Only
 // services with a DangerZone action restart from the drawer —
@@ -30,7 +31,7 @@ function cpuText(cpu: number | null): string {
 }
 
 function memText(used: string | null, limit: string | null): string {
-  return used && limit ? `${used} / ${limit}` : '—';
+  return used && limit && !isZeroBytes(used) ? `${used} / ${limit}` : '—';
 }
 
 function stateText(row: ContainerStatsRow): string {
@@ -110,7 +111,7 @@ function ContainerRow({
       <span className="row-title">{row.name}</span>
       <p className="row-meta">
         {row.service} · {stateText(row)} · {uptimeText(row.status)} · CPU {cpuText(row.cpu_pct)} · RAM{' '}
-        {memText(row.mem_used, row.mem_limit)}
+        {memText(row.mem_used, row.mem_limit)}{statsAlert(row) && (<span role="alert" data-testid={`container-alert-${row.service}`}> ⚠ {statsAlert(row)}</span>)}
       </p>
       {action && restartRequested === action ? (
         <p className="row-meta" data-testid={`container-restarted-${row.service}`}>
