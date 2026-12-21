@@ -1,9 +1,7 @@
 # remote-server
 
-Home-server stack for the TRIGKEY S5 Mini PC (Ryzen 7 PRO 5850U,
-32 GB RAM, 500 GB SSD), with a phone-friendly terminal and the Buttons
-operator console behind GitHub OAuth. The stack reuses the host's DDNS
-and certbot certificates. Tailscale provides a separate admin-access path.
+Open a terminal on the TRIGKEY S5 home server from a phone or desktop browser.
+Use the Buttons console to review pull requests, follow jobs, and approve actions behind GitHub OAuth.
 
 This README describes the checked-in implementation, not the currently
 running host. Source checked November 21, 2026. Building an image, merging
