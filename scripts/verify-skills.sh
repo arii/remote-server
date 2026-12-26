@@ -213,8 +213,15 @@ do_upstream() {
 entries="$(lock_entries)" || { echo "verify-skills: cannot read skill lock: $LOCK" >&2; exit 1; }
 [[ -n "$entries" ]] || { echo "verify-skills: skill lock contains no entries: $LOCK" >&2; exit 1; }
 
+# First-party skills (backend/agents/skills/*.md) pin against
+# backend/agents/skills-lock.json; CI runs --check-upstream, so check
+# those pins here too or a skill edit without re-pinning passes CI (#2071).
+check_first_party() {
+  python3 "$ROOT/backend/agents/skills_lock.py"
+}
+
 case "$MODE" in
-  verify) do_verify ;;
+  verify) do_verify && check_first_party ;;
   repin) do_repin ;;
-  upstream) do_upstream ;;
+  upstream) do_upstream && check_first_party ;;
 esac
