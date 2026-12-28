@@ -33,11 +33,11 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 FROM python-base AS python-deps
-ARG BOOMTICK_CLI_REF=c549826fac52dc88dd63e07c348c4613783c8213
+# ADD checks BoomTick's main on every build, so a new commit is never cached over.
+ADD https://github.com/arii/boomtick.git#main /tmp/boomtick
 RUN --mount=type=cache,target=/root/.cache/pip \
     python3 -m venv /opt/venvs/td \
- && /opt/venvs/td/bin/pip install \
-    "git+https://github.com/arii/boomtick.git@${BOOMTICK_CLI_REF}#subdirectory=cli" \
+ && /opt/venvs/td/bin/pip install /tmp/boomtick/cli \
  && /opt/venvs/td/bin/python -c "import chromadb, sentence_transformers" \
  && /opt/venvs/td/bin/td --help > /dev/null
 WORKDIR /deps
