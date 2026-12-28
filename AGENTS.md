@@ -86,8 +86,7 @@ Why: cruft from earlier agent sessions (generated assets, unused pins, duplicate
 - Per-repo MCP: `.mcp.json` at the repo root is the checked-in MCP config for this repo (currently the pinned `browser-mcp` server, matching `terminal/mcp-servers.json`). Keep secrets and host-specific paths out of it; use environment-variable references only, and keep terminal-only servers in `terminal/mcp-servers.json`.
 - Hooks: shared Claude Code hooks live in `.claude/settings.json` (the `SessionStart` hook surfaces `.agent-local.md` when present). Personal overrides belong in `.claude/settings.local.json`, not in the shared file.
 - Self-learning skills: lessons worth keeping go in `skills/learned/` (see its README) and land only via a branch + PR that a human reviews, never by committing directly to `main`, and never by editing provisioned skills in place.
-- Lane skills live in `.agents/skills/` (force-added; the directory is otherwise ignored). Imported/upstream skills stay ignored as re-fetchable.
-- `.agents/skills/` is the single skill source of truth; `.claude/skills/` holds only symlinks into it (CI-guarded by `scripts/check-no-shadow-skills.sh`).
+- Shared skills live in `arii/boomtick`, personal ones in the private `arii/skills` repo, and only server-specific ones are tracked here in `.agents/skills/`. `.claude/skills/` holds only symlinks (CI-guarded by `scripts/check-no-shadow-skills.sh`).
 
 ## Code Map
 

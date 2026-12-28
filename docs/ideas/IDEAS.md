@@ -16,15 +16,14 @@ Nothing here has been deleted. Any removal from `main` happens only after the ex
 ## 11. Multi-agent lane orchestration (`.agents/skills`)
 
 - **What:** `lane-coder`, `lane-orchestrator`, `swarm`, `talker-*`, `td-tools`, `audit-*`, `independent-tests`.
-- **Extraction boundary:** reusable, cross-repo skills move to the private `arii/skills` repository. `remote-server` keeps only repo-specific hooks.
+- **Extraction boundary (decided Dec 28, 2026):** shared skills live in `arii/boomtick`, personal ones in the private `arii/skills` repository, and `remote-server` tracks only server-specific ones.
 - **Archived at:** [`archive/pre-cleanup`](https://github.com/arii/remote-server/tree/archive/pre-cleanup) ([`7f3a2cc`](https://github.com/arii/remote-server/commit/7f3a2cc9db42156a9549145839ff99819cacce78)).
 - **Next step:** list which skills are reusable and which are repo-specific.
 
 ## 13. Skills provisioning and lockfile
 
 - **What:** `skills-lock.json`, `deep-agent/skills-lock.json`, `scripts/provision-skills.sh`, `scripts/verify-skills.sh`.
-- **Open question:** these are useful once `arii/skills` is the single source of truth. Until then they duplicate a skill registry inside `remote-server`.
-- **Extraction boundary:** the registry and lockfile follow the skills into `arii/skills`. `remote-server` would only consume it.
+- **Decision (Dec 28, 2026):** `skills-lock.json` and its provision and verify scripts stay in `remote-server`. The lockfile lists what this checkout installs, like `pnpm-lock.yaml`.
 - **Archived at:** [`archive/pre-cleanup`](https://github.com/arii/remote-server/tree/archive/pre-cleanup) ([`7f3a2cc`](https://github.com/arii/remote-server/commit/7f3a2cc9db42156a9549145839ff99819cacce78)).
 - **Depends on:** idea 11.
 
