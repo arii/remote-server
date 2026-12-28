@@ -9,19 +9,33 @@ test('serves health from the isolated console backend', async ({ request }) => {
 });
 
 test.describe('home', () => {
-  test('opens on Now with every repo and the green unreviewed PR ready to merge', async ({ page }, testInfo) => {
-    await page.setViewportSize({ width: 390, height: 844 });
+  test('opens on Now with every repo and the green unreviewed PR ready to merge', async ({ page }) => {
     await page.goto('/');
     await expect(page.getByTestId('nav-now')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByTestId('now-pr-remote-server-101')).toContainText('Ready to merge');
     await expect(page.getByTestId('now-to-fix')).toContainText('remote-server');
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
-    await page.screenshot({ path: testInfo.outputPath('now-390.png'), fullPage: true });
-    await page.setViewportSize({ width: 1280, height: 800 });
-    await page.screenshot({ path: testInfo.outputPath('now-1280.png'), fullPage: true });
     await page.getByTestId('now-pr-remote-server-101').getByRole('button', { name: 'Open in Review' }).click();
     await expect(page.getByTestId('triage-drawer').getByTestId('review-view')).toBeVisible();
   });
+
+  for (const { width, height } of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
+    test(`Now fits at ${width}px`, async ({ browser }, testInfo) => {
+      const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 2 });
+      const shot = (name: string, fullPage = true) =>
+        page.screenshot({ path: testInfo.outputPath(`${name}-${width}.png`), fullPage });
+      await page.goto('/?mock=1');
+      await expect(page.getByTestId('now-ready-issues').getByRole('listitem')).toHaveCount(2);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+      await shot('now-first-screen', false);
+      await shot('now');
+      await page.getByTestId('now-issue-repos').locator('summary').first().click();
+      await shot('now-repo-open');
+      await page.getByTestId('now-issue-tech-dancer-31').first().getByRole('button', { name: 'Fix with agent' }).click();
+      await expect(page.locator('#now-prompt')).toHaveValue(/In tech-dancer, fix issue #31/);
+      await shot('now-fix-with-agent', false);
+      await page.close();
+    });
+  }
 
   test('Chat shows the status strip above the composer', async ({ page }) => {
     await page.goto('/');

@@ -751,7 +751,9 @@ export interface NowIssue {
   number: number;
   title: string;
   url: string;
+  // GitHub labels: hold is parked, ready can go to a coding agent.
   hold: boolean;
+  ready: boolean;
 }
 
 export interface InboxFeed {

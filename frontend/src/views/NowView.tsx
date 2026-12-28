@@ -24,6 +24,7 @@ import { deriveCardLabels, isActionableAttention } from '../attentionFilters';
 import { loadInbox, loadInboxEmpty } from '../mocks/inbox';
 import { ContainerPills, HostTelemetry, relativeStamp, StackHealth, TwTObservability } from './ObservabilitySection';
 import DirtyReposStrip from './DirtyReposStrip';
+import { repairIssueSeed } from './ReviewView';
 import type { RepoAction, RepoActionResponse } from '../apiClient';
 import { loadJobs, useMock } from './mockViews';
 
@@ -658,14 +659,58 @@ export function issuesByRepo(issues: NowIssue[]): Array<[string, NowIssue[]]> {
   return [...byRepo.entries()].sort((a, b) => b[1].length - a[1].length);
 }
 
-export function ToFixSection({ issues }: { issues: NowIssue[] }) {
+function NowIssueRow({
+  issue,
+  tagRepo,
+  onFix,
+}: {
+  issue: NowIssue;
+  tagRepo: boolean;
+  onFix: (issue: NowIssue) => void;
+}) {
+  return (
+    <li className={tagRepo ? 'detail' : 'now-issue'} data-testid={`now-issue-${issue.repo}-${issue.number}`}>
+      <h3 className="row-title">
+        {tagRepo && <><RepoTag repo={issue.repo} />{' '}</>}
+        <a href={issue.url} target="_blank" rel="noreferrer">#{issue.number} {issue.title}</a>
+      </h3>
+      <div className="actions">
+        <button
+          type="button"
+          className={issue.ready ? 'btn-primary' : 'btn-secondary'}
+          onClick={() => onFix(issue)}
+        >
+          Fix with agent
+        </button>
+      </div>
+    </li>
+  );
+}
+
+export function ToFixSection({ issues, onFix }: { issues: NowIssue[]; onFix: (issue: NowIssue) => void }) {
   const held = issues.filter((i) => i.hold).length;
   const open = issues.length - held;
+  const ready = issues.filter((i) => i.ready && !i.hold);
   return (
     <section aria-label="To fix" data-testid="now-to-fix">
       <h2>
         To fix: {open} issue{open === 1 ? '' : 's'}{held > 0 ? `, ${held} on hold` : ''}
       </h2>
+      {open > 0 && (
+        <p className="row-meta">
+          {ready.length > 0
+            ? `${ready.length} ready for a coding agent:`
+            : 'None are labeled ready for a coding agent yet.'}
+        </p>
+      )}
+      <FoldedList
+        testId="now-ready-issues"
+        shown={DO_NEXT_SHOWN}
+        noun="ready issue"
+        rows={ready.map((i) => (
+          <NowIssueRow key={`${i.repo}-${i.number}`} issue={i} tagRepo onFix={onFix} />
+        ))}
+      />
       <FoldedList
         testId="now-issue-repos"
         shown={5}
@@ -676,9 +721,7 @@ export function ToFixSection({ issues }: { issues: NowIssue[] }) {
               <summary>{repo} ({rows.length})</summary>
               <ul className="session-list">
                 {rows.map((i) => (
-                  <li key={i.number}>
-                    <a href={i.url} target="_blank" rel="noreferrer">#{i.number} {i.title}</a>
-                  </li>
+                  <NowIssueRow key={i.number} issue={i} tagRepo={false} onFix={onFix} />
                 ))}
               </ul>
             </details>
@@ -1418,7 +1461,10 @@ export default function NowView({
             )}
           </section>
           <div>
-            <ToFixSection issues={data.issues} />
+            <ToFixSection
+              issues={data.issues}
+              onFix={(i) => onAskAgent(repairIssueSeed(i.repo, i), i.repo)}
+            />
             <section aria-label="Running" data-testid="now-running">
               <h2>Running: {data.runs.active ? data.runs.active.action : 'nothing'}</h2>
               <div className="actions">

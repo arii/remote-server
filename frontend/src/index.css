@@ -528,6 +528,8 @@ label.label-chip:has(input:focus-visible) { outline: 2px solid var(--accent); ou
 .dot-warn { background: var(--warn); }
 .dot-idle { background: var(--muted); }
 
+li.now-issue { border-top: 1px solid var(--border); padding-top: 0.5rem; overflow-wrap: anywhere; }
+li.now-issue .actions button { min-height: 44px; }
 /* Now: one column on a phone, "Do next" beside the rest on a laptop. */
 @media (min-width: 900px) {
   .now-columns { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1.25rem; align-items: start; }

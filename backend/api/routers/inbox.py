@@ -226,9 +226,9 @@ def _pr_order(row: dict) -> tuple:
     return rank, row["updatedAt"]
 
 
-def _on_hold(row: dict) -> bool:
+def _has_label(row: dict, name: str) -> bool:
     return any(
-        isinstance(label, dict) and str(label.get("name", "")).lower() == "hold"
+        isinstance(label, dict) and str(label.get("name", "")).lower() == name
         for label in row.get("labels") or []
     )
 
@@ -298,7 +298,8 @@ def _build_rollup() -> dict:
                 "number": r.get("number"),
                 "title": r.get("title", ""),
                 "url": r.get("url", ""),
-                "hold": _on_hold(r),
+                "hold": _has_label(r, "hold"),
+                "ready": _has_label(r, "ready"),
             }
             for r in issue_feed["issues"]
             if (r["repo"], "issue", r.get("number")) not in set_aside

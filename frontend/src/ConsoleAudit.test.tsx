@@ -107,6 +107,14 @@ describe('console audit routing (#1317)', () => {
     expect(host.querySelector<HTMLSelectElement>('[data-testid="repo-picker"]')!.value).toBe('tech-dancer');
   });
 
+  it('hands a ready issue to the agent on its own repo, without sending it', async () => {
+    await act(async () => root.render(<App />));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="now-ready-issues"] [data-testid="now-issue-tech-dancer-31"] button')!.click());
+    expect(host.querySelector<HTMLTextAreaElement>('#now-prompt')!.value).toContain('In tech-dancer, fix issue #31');
+    expect(host.querySelector<HTMLSelectElement>('[data-testid="repo-picker"]')!.value).toBe('tech-dancer');
+    expect(host.querySelector('[data-testid="chat-handoff"]')).toBeNull();
+  });
+
   it.each(['review', 'jobs', 'briefing'])('shows only %s until Close returns to Now', async (section) => {
     await act(async () => root.render(<App />));
     await click('nav-now');

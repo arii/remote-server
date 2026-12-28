@@ -20,7 +20,7 @@ A human-gated operate console: only decisions requiring a human are surfaced; al
 
 ## Capabilities
 
-- Now (home): one page for every repo. What to do next (failures, then pull requests ready to merge, then drafts to try), issues to fix by repo without the ones labeled `hold`, and what is running.
+- Now (home): one page for every repo. What to do next (failures, then pull requests ready to merge, then drafts to try), issues to fix (the ones labeled `ready` for a coding agent first, then by repo, without the ones labeled `hold`), and what is running.
 - Review: PR pick/review/merge/update + issues list/assign/create/draft.
 - Jobs: approved-job dispatch + live progress + repair worker + stack actions (deploy/recreate), all gated.
 - Chat: agent chat stream + abort + ask/suggest.

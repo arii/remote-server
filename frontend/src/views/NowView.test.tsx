@@ -403,8 +403,8 @@ describe('Now work list', () => {
   const pr = (over: Partial<NowPr>): NowPr => ({
     repo: 'hrm', number: 9, title: 'Release', url: 'https://example.invalid/9', isDraft: false, blocked: null, ...over,
   });
-  const issue = (repo: string, number: number, hold = false): NowIssue => ({
-    repo, number, title: `Issue ${number}`, url: `https://example.invalid/${number}`, hold,
+  const issue = (repo: string, number: number, over: Partial<NowIssue> = {}): NowIssue => ({
+    repo, number, title: `Issue ${number}`, url: `https://example.invalid/${number}`, hold: false, ready: false, ...over,
   });
 
   it.each([
@@ -419,10 +419,11 @@ describe('Now work list', () => {
   });
 
   it('counts held issues without listing them, most open first', () => {
-    const issues = [issue('a', 1), issue('b', 2), issue('b', 3), issue('b', 4, true)];
+    const issues = [issue('a', 1), issue('b', 2), issue('b', 3), issue('b', 4, { hold: true, ready: true })];
     expect(issuesByRepo(issues).map(([repo, rows]) => [repo, rows.length])).toEqual([['b', 2], ['a', 1]]);
-    const html = renderToStaticMarkup(<ToFixSection issues={issues} />);
+    const html = renderToStaticMarkup(<ToFixSection issues={issues} onFix={() => {}} />);
     expect(html).toContain('To fix: 3 issues, 1 on hold');
+    expect(html).toContain('None are labeled ready for a coding agent yet.');
     expect(html).not.toContain('Issue 4');
   });
 
