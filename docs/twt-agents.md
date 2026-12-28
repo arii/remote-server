@@ -20,9 +20,11 @@ docker compose exec -T terminal curl --fail --unix-socket /run/twt/gateway.sock 
 ```
 
 Configure provider credentials in the untracked `twt.env` (mode 0600).
-Compose enables Groq, NVIDIA, OpenRouter, SambaNova, Cloudflare, Google,
-and Nebius. TwT reserves each paid attempt against the configured $5.00
-UTC-day cap before dispatch. Factory routing prefers eligible free catalog
+The tracked `twt.defaults.env` enables Groq, NVIDIA, OpenRouter, SambaNova,
+Cloudflare, Google, and Nebius, and sets a $5.00 UTC-day cap
+(`TWT_DAILY_BUDGET_USD`) and a $1.00 session cap (`TWT_SESSION_CAP_USD`).
+A key set in `twt.env` replaces the default. TwT reserves each paid attempt
+against the configured UTC-day cap before dispatch. Factory routing prefers eligible free catalog
 rows, then paid Google, then paid Nebius.
 Recreate only `twt` when changing its environment,
 with the queue idle. The service does not accept a static strong-model

@@ -589,14 +589,13 @@ services:
       dockerfile: Dockerfile
     image: remote-twt:local
     user: "1000:1000"
+    # Later files win, and `environment` beats both, so spend limits and
+    # provider lists stay out of `environment` (issue #2018).
     env_file:
+      - twt.defaults.env
       - path: twt.env
         required: false
     environment:
-      TWT_DAILY_BUDGET_USD: "5.00"
-      TWT_SESSION_CAP_USD: "1.00"
-      TWT_DISABLED_PROVIDERS: ""
-      TWT_ENABLED_PROVIDERS: groq,nvidia,openrouter,sambanova,cloudflare,google,nebius
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     volumes:
       - twt-data:/data
