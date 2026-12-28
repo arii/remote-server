@@ -42,13 +42,13 @@ Share only the excerpt needed for a task with a model.
 /srv/remote-server/gdocs-access/.venv/bin/python /srv/remote-server/gdocs-access/gdocs.py export --doc-id <DOC_ID>
 ```
 
-### 2. Agent Ledger helpers (`scripts/ledger_read.py`, `scripts/ledger_post.py`)
+### 2. Agent Ledger CLI (`/srv/repos/boomtick/scripts/agent_ledger.py`)
 
-Both scripts default to `DEFAULT_TOKEN_PATH = "/srv/remote-server/gdocs-access/token.json"`:
+The terminal container sets `GOOGLE_TOKEN_FILE`, `AGENT_LEDGER_SHEET_ID` and `AGENT_LEDGER_FORM_URL` for it:
 
 ```bash
-python3 /srv/remote-server/scripts/ledger_read.py --help
-python3 /srv/remote-server/scripts/ledger_post.py --help
+python3 /srv/repos/boomtick/scripts/agent_ledger.py --help
+python3 /srv/repos/boomtick/scripts/agent_ledger.py read --live --status Act
 ```
 
 ### 3. Zero-dependency Python stdlib pattern (works from any repo/worktree)

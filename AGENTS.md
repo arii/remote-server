@@ -22,7 +22,7 @@ On the S5 home server, **all CLI coding agents** (`agy`, `muse`, `kiro-cli`, `pi
 
 Agents inside `remote-terminal-1` can read/write Google Docs and Sheets and search/export Google Drive directly via the pre-authorized OAuth token at `/srv/remote-server/gdocs-access/token.json` (project `237690545533`; scopes: `documents`, `drive.readonly`, `spreadsheets`):
 
-- See [gdocs-access/README.md](gdocs-access/README.md) for the `gdocs.py` CLI (`/srv/remote-server/gdocs-access/.venv/bin/python`), `scripts/ledger_read.py` / `scripts/ledger_post.py`, and the zero-dependency Python stdlib token-refresh pattern.
+- See [gdocs-access/README.md](gdocs-access/README.md) for the `gdocs.py` CLI (`/srv/remote-server/gdocs-access/.venv/bin/python`), the Agent Ledger CLI (`/srv/repos/boomtick/scripts/agent_ledger.py`), and the zero-dependency Python stdlib token-refresh pattern.
 - `drive.readonly` cannot trash or move Drive files (`403` without full `drive` scope).
 - Never print, log, or commit `token.json`, `.env`, or `client_secret*.json`.
 - Never raw-delete rows from the Agent Ledger Sheet (`Form Responses 1`) via the Sheets API while Apps Script `scanPendingRows` is active.

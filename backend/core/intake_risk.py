@@ -4,11 +4,8 @@ Rows that mention a production mutation, an external communication, or a
 billing/permission change lock to NEEDS_APPROVAL even when schema-complete, so
 a human must confirm before the row can become READY. Detection is plain
 keyword matching over the row text. No model inference. False positives are
-acceptable: a human clears them with one confirm. Stdlib only, shared by
-scripts/ledger_intake.py and backend/api/routers/briefing.py (the backend
-image does not ship scripts/). The module itself imports only the stdlib, but
-importing it through the backend.core package runs backend/core/__init__.py,
-so scripts/ledger_intake.py needs the backend dependencies installed.
+acceptable: a human clears them with one confirm. Stdlib only, used by
+backend/api/routers/briefing.py.
 
 Keywords match case-insensitively at a word start, so "deploy" also matches
 "deploys" and "deployment". Short tokens (WHOLE_WORD_KEYWORDS) must match as

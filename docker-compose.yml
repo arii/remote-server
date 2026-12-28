@@ -188,6 +188,13 @@ services:
       # for boomtick-mcp, td, and gh. Empty/unset = public read-only GitHub ops only.
       GITHUB_TOKEN: ${BOOMTICK_GITHUB_TOKEN:-}
       GH_TOKEN: ${BOOMTICK_GITHUB_TOKEN:-}
+      # Agent Ledger CLI (/srv/repos/boomtick/scripts/agent_ledger.py).
+      # The Sheet id and Form URL come from .env. The token file default
+      # is the path gdocs-access already uses; an empty value would break
+      # gdocs.py, which reads the same variable.
+      AGENT_LEDGER_SHEET_ID: ${AGENT_LEDGER_SHEET_ID:-}
+      AGENT_LEDGER_FORM_URL: ${AGENT_LEDGER_FORM_URL:-}
+      GOOGLE_TOKEN_FILE: ${GOOGLE_TOKEN_FILE:-/srv/remote-server/gdocs-access/token.json}
       GITHUB_APP_ID: ${GITHUB_APP_ID:-}
       APP_ID: ${GITHUB_APP_ID:-}
       GITHUB_PRIVATE_KEY: ${GITHUB_PRIVATE_KEY:-}
