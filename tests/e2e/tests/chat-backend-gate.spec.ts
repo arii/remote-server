@@ -52,6 +52,7 @@ test('the pre-send hint quotes no model or cost for a gateway-picked route', asy
     route.fulfill({ json: { ...hintOk, model: 'default', dynamic: true } }),
   );
   await page.goto('/');
+  await page.getByTestId('nav-chat').click();
   const hint = page.getByTestId('chat-route-hint');
   await expect(hint).toHaveText('Next reply via TwT · model picked at send');
   await expect(hint).not.toContainText('metered');
