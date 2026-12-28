@@ -56,10 +56,10 @@ jobs:
       - name: install backend deps
         run: pip install -r backend/requirements.txt
 
-      # The backend shells out to td; install the pinned revision
-      # (same immutable revision as the Dockerfiles).
+      # The backend shells out to td; install the revision
+      # pinned in the Dockerfile.
       - name: install boomtick td CLI
-        run: pip install "git+https://github.com/arii/boomtick.git@c549826fac52dc88dd63e07c348c4613783c8213#subdirectory=cli"
+        run: pip install "git+https://github.com/arii/boomtick.git@$(sed -n 's/^ARG BOOMTICK_CLI_REF=//p' Dockerfile)#subdirectory=cli"
 
       - name: cache e2e npm store
         uses: actions/cache@v6
