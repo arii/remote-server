@@ -33,7 +33,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 FROM python-base AS python-deps
-ARG BOOMTICK_CLI_REF=bbf5b6ed84b51c6a6201cc029e5e01a0c5059667
+ARG BOOMTICK_CLI_REF=c549826fac52dc88dd63e07c348c4613783c8213
 RUN --mount=type=cache,target=/root/.cache/pip \
     python3 -m venv /opt/venvs/td \
  && /opt/venvs/td/bin/pip install \
