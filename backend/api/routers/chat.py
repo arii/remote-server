@@ -1486,6 +1486,9 @@ class RouteHint(BaseModel):
     provider: str = ""
     model: str = ""
     metered: bool = False
+    # True when the TwT gateway picks the model at send: there is no
+    # route or price to quote before then (issue #2020).
+    dynamic: bool = False
     rate_in_per_1m: float | None = None
     rate_out_per_1m: float | None = None
     error: str = ""
@@ -1698,6 +1701,14 @@ def chat_route_hint(prefer: str = "auto") -> dict:
         spec = model_router.resolve_llm(prefer=CHAT_PREFER[want])
     except Exception as exc:
         return {"ok": False, "error": str(exc)[:200]}
+    if spec["provider"] == "twt" and spec["model"] == model_router.TWT_DEFAULT_MODEL:
+        return {
+            "ok": True,
+            "provider": spec["provider"],
+            "model": spec["model"],
+            "dynamic": True,
+            "error": "",
+        }
     label = f"{spec['provider']}:{spec['model']}"
     metered = not label.startswith(pricing.FREE_PREFIX)
     rate = pricing.rate_for(label) if metered else None

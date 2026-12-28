@@ -42,3 +42,16 @@ test('a failed turn shows an error, restores the draft, and leaves no empty bubb
   const bubbles = page.locator('[data-testid^="chat-msg-assistant-"]');
   await expect(bubbles).toHaveCount(0);
 });
+
+// Issue #2020: before the TwT gateway picks a model, the hint must not
+// name a model or call the turn metered.
+test('the pre-send hint quotes no model or cost for a gateway-picked route', async ({ page }) => {
+  await page.route(/\/api\/chat\/route-hint\?/, (route) =>
+    route.fulfill({ json: { ...hintOk, model: 'default', dynamic: true } }),
+  );
+  await page.goto('/');
+  const hint = page.getByTestId('chat-route-hint');
+  await expect(hint).toHaveText('Next reply via TwT · model picked at send');
+  await expect(hint).not.toContainText('metered');
+  await expect(hint).not.toContainText('twt:default');
+});
