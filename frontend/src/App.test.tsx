@@ -705,6 +705,21 @@ describe('chat route hint line', () => {
     ).toBe('Next reply via ollama:qwen3:8b · free');
   });
 
+  it('quotes no model or cost when the gateway picks at send', () => {
+    expect(
+      hintLine({
+        ok: true,
+        provider: 'twt',
+        model: 'default',
+        metered: false,
+        dynamic: true,
+        rate_in_per_1m: null,
+        rate_out_per_1m: null,
+        error: '',
+      }),
+    ).toBe('Next reply via TwT · model picked at send');
+  });
+
   it('shows the rated metered range', () => {
     expect(
       hintLine({

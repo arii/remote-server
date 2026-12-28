@@ -1584,6 +1584,8 @@ export interface RouteHintResponse {
   provider: string;
   model: string;
   metered: boolean;
+  // The TwT gateway picks the model at send: no route or price yet.
+  dynamic?: boolean;
   rate_in_per_1m: number | null;
   rate_out_per_1m: number | null;
   error: string;
