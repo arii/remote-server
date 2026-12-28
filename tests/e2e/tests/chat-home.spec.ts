@@ -26,6 +26,9 @@ test.describe('home', () => {
       await page.goto('/?mock=1');
       await expect(page.getByTestId('now-ready-issues').getByRole('listitem')).toHaveCount(2);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+      // The first thing to do shows without scrolling, on either screen.
+      const firstRow = (await page.getByTestId('now-list').getByRole('listitem').first().boundingBox())!;
+      expect(firstRow.y).toBeLessThan(height / 2);
       await shot('now-first-screen', false);
       await shot('now');
       await page.getByTestId('now-issue-repos').locator('summary').first().click();
