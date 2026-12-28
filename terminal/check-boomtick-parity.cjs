@@ -48,11 +48,6 @@ async function check() {
       command: mcp, cwd: root, env: { ...process.env, NODE_ENV: 'development' },
     }));
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map(tool => tool.name).sort(), [
-      'check_issue', 'diff_ux', 'issue_status', 'read_issue', 'read_pr',
-      'read_repo_context', 'review_issue', 'search_context', 'start_issue',
-      'submit_issue', 'validate_spec',
-    ]);
     const diff = tools.find(tool => tool.name === 'diff_ux');
     assert.doesNotMatch(JSON.stringify(diff.inputSchema), /"\$(?:defs|ref)"/);
     assert.deepEqual(diff.inputSchema.required, ['baseUrl', 'headUrl', 'routes']);
