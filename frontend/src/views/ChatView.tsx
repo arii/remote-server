@@ -854,6 +854,7 @@ export function hintLine(hint: RouteHintResponse): string {
     const err = hint.error.trim().slice(0, 120) || 'unknown reason';
     return `Next reply unavailable (${err})`;
   }
+  if (hint.dynamic) return 'Next reply via TwT · model picked at send';
   const via = `Next reply via ${hint.provider}:${hint.model}`;
   if (!hint.metered) return `${via} · free`;
   if (hint.rate_in_per_1m === null || hint.rate_out_per_1m === null) {
