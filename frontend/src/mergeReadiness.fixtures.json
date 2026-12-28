@@ -1,5 +1,5 @@
 {
-  "_note": "Shared cross-language pin for merge readiness (issue #553). Consumed by BOTH frontend/src/App.test.tsx (vitest, exact assertions on TS mergeBlockReason) and backend/tests/test_inbox.py (unittest, exact assertions on Python merge_block_reason). The row holds only the four fields the predicates read; missing-key cases pin the shared empty/unknown normalization. Any semantic change must update this table AND both implementations together — changing one side alone fails its suite.",
+  "_note": "Shared cross-language pin for merge readiness (issue #553). Consumed by BOTH frontend/src/App.test.tsx (vitest, exact assertions on TS mergeBlockReason) and backend/tests/test_inbox.py (unittest, exact assertions on Python merge_block_reason). The row holds only the fields the predicates read; missing-key cases pin the shared empty/unknown normalization. Any semantic change must update this table AND both implementations together — changing one side alone fails its suite.",
   "cases": [
     {
       "name": "ready",
@@ -35,6 +35,11 @@
       "name": "review-missing",
       "row": {"isDraft": false, "ciStatus": "passing", "mergeable": "MERGEABLE"},
       "expected": "review is unapproved"
+    },
+    {
+      "name": "review-not-required",
+      "row": {"isDraft": false, "reviewDecision": "", "reviewRequired": false, "ciStatus": "passing", "mergeable": "MERGEABLE"},
+      "expected": null
     },
     {
       "name": "review-wins-over-ci",

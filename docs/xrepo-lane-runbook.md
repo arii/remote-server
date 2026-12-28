@@ -18,4 +18,4 @@ On the S5 home server, run **all** worktree creation, file edits, `td`, MCP, and
 
 Run the approved Verify in the scoped worktree, then `td check-issue --spec-file <spec>` and `bash scripts/check-format-diff.sh && npm run lint`. Submit only when authorized; include exact-head functional evidence and the receipt described in the skill. Review and merge remain human decisions.
 
-Console lane history, readiness diagnostics and cancellation remain available. Enqueue, dispatch, retry and repair scheduling return HTTP 410. Existing queue receipts and status records remain available without initiating a new run.
+The Console Queue page and its API are gone.

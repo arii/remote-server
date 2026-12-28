@@ -9,12 +9,13 @@ file. Symbol anchors (file + route/function name), never line numbers.
 
 `frontend/src/App.tsx`: `Tab`, `TABS`, `SECONDARY_TABS`.
 
-- **Now** (`views/NowView.tsx`) — triage inbox. Attention queue
-  (`fetchAttention`, `fetchInbox`, `nowPollMs`, `SNOOZE_PRESETS`) on
-  top, then Review and Jobs sections inside Now, not as routes
-  (`views/ReviewView.tsx`, `views/JobsView.tsx`, `views/InboxStrips.tsx`).
-  Rollup repo (`repo=all`) aggregates here; per-repo views gate behind
-  `RollupGate`.
+- **Now** (`views/NowView.tsx`) — home. Always covers every repo
+  (`fetchInbox('all')`, `nowPollMs`), whatever the picker says. "Do next"
+  lists failures, then pull requests ready to merge, drafts to try and
+  blocked ones; "To fix" lists open issues by repo without those labeled
+  `hold` (`issuesByRepo`). A row's action opens Review, Jobs or Chat on
+  that row's repo. Server health, spending and checkouts sit in one closed
+  block. Rows deferred in Review stay out.
 - **Chat** (`views/ChatView.tsx`, `pumpStream`) — SSE agent chat
   (`api/chat/stream`, `api/chat/resume`, `api/chat/abort`,
   `api/chat/route-hint`). Backend picker (`CHAT_BACKEND_OPTIONS`:
@@ -59,13 +60,14 @@ Routes by router (verbs + paths; see router files for shapes):
   (uncommitted changes) and Out of Sync (clean but ahead/behind)
   as separate groups.
 - `attention.py`, `inbox.py` — `GET /api/attention`,
-  `POST /api/attention/snooze|unsnooze`, `GET /api/inbox?repo=`.
+  `POST /api/attention/snooze|unsnooze`, `GET /api/inbox?repo=`
+  (`repo=all` adds `prs`, `issues` and `unchecked`, the repos GitHub
+  would not read).
 - `pulls.py` — `GET /api/prs|pr-details|pr-diff`, `POST /api/pr-action`
   (merge / update / approve / request-changes, server re-checks
   fresh PR state at tap time; fix-ci retired, #428).
 - `issues.py` — `GET /api/issues|labels`, `POST /api/create-issue`,
   `POST /api/issue-draft|issue-label`, `GET /api/repair/verify-command`.
-- `dispatch.py` — `GET /api/dispatch/queue` (read-only lane history).
 - `jobs.py` (`RunRegistry` in `backend/exec/engine.py`) —
   `GET /api/jobs`, `GET /api/jobs/stream` (SSE),
   `POST /api/jobs/run|run-td|run-plan|clear`,

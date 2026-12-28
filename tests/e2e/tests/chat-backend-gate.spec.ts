@@ -22,6 +22,7 @@ test('Send is disabled with a plain reason when the backend preflight fails', as
     }),
   );
   await page.goto('/');
+  await page.getByTestId('nav-chat').click();
   await page.getByTestId('chat-backend-local').click();
   await page.getByTestId('chat-prompt').fill('hello local');
   await expect(page.getByTestId('chat-send')).toBeDisabled();
@@ -35,6 +36,7 @@ test('a failed turn shows an error, restores the draft, and leaves no empty bubb
     route.fulfill({ status: 404, json: { detail: 'agent runtime not installed' } }),
   );
   await page.goto('/');
+  await page.getByTestId('nav-chat').click();
   await page.getByTestId('chat-prompt').fill('draft that must survive');
   await page.getByTestId('chat-send').click();
   await expect(page.getByTestId('chat-error')).toBeVisible();

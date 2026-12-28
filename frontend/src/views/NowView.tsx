@@ -1,17 +1,15 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import Dialog from '../components/Dialog';
 import TapToFire from '../components/TapToFire';
-import { isRollupRepo } from '../components/RepoPicker';
+import { ALL_REPOS, isRollupRepo } from '../components/RepoPicker';
 import type { RepoInfo } from '../reviewTypes';
 import {
   apiUrl,
   createIssue,
-  fetchDeferred,
   fetchInbox,
   fetchJobs,
   fetchSnoozed,
-  fetchPrs,
   fetchRepoLabels,
   postActionHref,
   snoozeAttention,
@@ -19,17 +17,15 @@ import {
   unsnoozeAttention,
   warmViewCaches,
 } from '../apiClient';
-import type { InboxFeed, SnoozedRow, SystemHealthResponse } from '../apiClient';
+import type { InboxFeed, NowIssue, NowPr, SnoozedRow, SystemHealthResponse } from '../apiClient';
 import type { JobRecord } from '../apiTypes';
 import type { AttentionItem } from '../attentionTypes';
 import { deriveCardLabels, isActionableAttention } from '../attentionFilters';
-import type { DeferredRow } from '../reviewTypes';
 import { loadInbox, loadInboxEmpty } from '../mocks/inbox';
 import { ContainerPills, HostTelemetry, relativeStamp, StackHealth, TwTObservability } from './ObservabilitySection';
 import DirtyReposStrip from './DirtyReposStrip';
 import type { RepoAction, RepoActionResponse } from '../apiClient';
-import InboxStrips from './InboxStrips';
-import { loadJobs, loadPrs, useMock } from './mockViews';
+import { loadJobs, useMock } from './mockViews';
 
 function isGetAction(item: AttentionItem): boolean {
   return item.action.method.toUpperCase() === 'GET';
@@ -241,18 +237,13 @@ export function ContainersSection({
   );
 }
 
-// Repo tag (issue #610, extended #723): rollup rows always tag;
-// single-repo rows tag only when the row's repo differs from the
-// view — foreign rows should not occur after the backend scoping
-// fix, so single-repo mode stays pixel-identical and the tag is
-// the backstop that keeps a leak distinguishable.
 // Guided empty state (issue #809): what lands here plus the
 // one-tap first action (opens the Jobs section to run a check).
 export function NowEmptyState({ onRunCheck }: { onRunCheck: () => void }) {
   return (
     <div data-testid="now-empty">
       <h3>Nothing queued right now</h3>
-      <p className="row-meta">Repo failures, approvals, and incidents will land here.</p>
+      <p className="row-meta">Failures, approvals and open pull requests will land here.</p>
       <div className="actions">
         <button type="button" data-testid="now-empty-jobs" onClick={onRunCheck}>
           Run a check
@@ -268,10 +259,6 @@ export function RepoTag({ repo }: { repo: string }) {
       {repo}
     </span>
   );
-}
-
-export function showRepoTag(rollup: boolean, itemRepo: string, viewRepo: string): boolean {
-  return rollup || itemRepo !== viewRepo;
 }
 
 // Ask-agent seed (issue #723): always the row's own repo, never
@@ -506,55 +493,13 @@ export function ActionControl({
   );
 }
 
-// Status hero (issue #811): one glanceable strip atop Now answering
-// "is everything fine?". Every count comes from a live fetch —
-// inbox, PRs, jobs, system health — never invented. Worst status
-// wins: a sick container or crit item reads crit, any queued item
-// or a silent stack reads warn, otherwise stack clear. The clear
-// state is reserved for a truly empty queue (issue #930): even an
-// info-only item keeps the banner amber, so the dot never
-// contradicts the "N needing attention" count beside it.
-export type HeroStatus = 'loading' | 'ok' | 'warn' | 'crit';
-
-export function heroStatus(
-  health: SystemHealthResponse | null,
-  attention: AttentionItem[],
-): HeroStatus {
-  if (!health) return 'loading';
-  if (health.containers_error) return 'crit';
-  const stackBad = health.containers.some(
-    (c) =>
-      (c.state ?? '').toLowerCase() !== 'running'
-      || (c.health ?? '').toLowerCase() === 'unhealthy',
-  );
-  if (stackBad) return 'crit';
-  const sevs = new Set(attention.map((i) => i.severity.toLowerCase()));
-  if (sevs.has('crit') || sevs.has('critical')) return 'crit';
-  if (attention.length > 0) return 'warn';
-  if (health.containers.length === 0) return 'warn';
-  return 'ok';
-}
-
-const HERO_SEV_RANK: Record<string, number> = {
+const SEV_RANK: Record<string, number> = {
   crit: 0,
   critical: 0,
   warn: 1,
   warning: 1,
   info: 2,
 };
-
-// Most urgent attention item: worst severity wins, backend feed
-// order breaks ties (stable — the first of the worst ranks).
-export function topUrgent(items: AttentionItem[]): AttentionItem | null {
-  if (items.length === 0) return null;
-  let best = items[0];
-  for (const item of items) {
-    const rank = HERO_SEV_RANK[item.severity.toLowerCase()] ?? 2;
-    const bestRank = HERO_SEV_RANK[best.severity.toLowerCase()] ?? 2;
-    if (rank < bestRank) best = item;
-  }
-  return best;
-}
 
 // Repeating-failure grouping (issue #839): one accordion row per
 // kind + title instead of one card per repeat. Members keep feed
@@ -575,9 +520,9 @@ export function attentionGroupKey(item: AttentionItem): string {
 
 function groupWorstSeverity(items: AttentionItem[]): string {
   let worst = items[0].severity;
-  let worstRank = HERO_SEV_RANK[worst.toLowerCase()] ?? 2;
+  let worstRank = SEV_RANK[worst.toLowerCase()] ?? 2;
   for (const item of items) {
-    const rank = HERO_SEV_RANK[item.severity.toLowerCase()] ?? 2;
+    const rank = SEV_RANK[item.severity.toLowerCase()] ?? 2;
     if (rank < worstRank) {
       worst = item.severity;
       worstRank = rank;
@@ -624,8 +569,8 @@ export function groupSeenText(group: AttentionGroup): string {
   return `first ${relativeStamp(group.firstSeen)} · last ${relativeStamp(group.lastSeen)}`;
 }
 
-// Console self-deploy action (engine allowlist): the hero's last
-// deploy age is the newest deploy-buttons run's start.
+// Console self-deploy action (engine allowlist): the last deploy
+// age is the newest deploy-buttons run's start.
 export const DEPLOY_ACTION = 'deploy-buttons';
 
 export function lastDeployAt(jobs: JobRecord[]): number | null {
@@ -639,208 +584,107 @@ export function lastDeployAt(jobs: JobRecord[]): number | null {
   return best;
 }
 
-export interface HeroCounts {
-  attentionOpen: number;
-  runsActive: boolean;
-  // Null in the rollup: open PRs are a per-repo count.
-  prCount: number | null;
-  // Null when no deploy run is on record.
-  deployAt: number | null;
+// Do next puts failures first, oldest first within a severity.
+export function sortAttentionGroups(groups: AttentionGroup[]): AttentionGroup[] {
+  const rank = (g: AttentionGroup) => SEV_RANK[g.severity.toLowerCase()] ?? 2;
+  return [...groups].sort((a, b) => rank(a) - rank(b) || a.firstSeen - b.firstSeen);
 }
 
-// Banner deep links (issue #930): every count segment navigates
-// somewhere useful — the queue count to the inbox home, PRs to
-// the Review section, runs to Jobs, deploys to History.
-export type HeroSegmentTarget = 'attention' | 'review' | 'jobs' | 'history';
+const DO_NEXT_SHOWN = 3;
 
-export interface HeroSegment {
-  key: 'attention' | 'runs' | 'prs' | 'deploys';
-  text: string;
-  target: HeroSegmentTarget;
-}
-
-export function heroSegments({
-  attentionOpen,
-  runsActive,
-  prCount,
-  deployAt,
-}: HeroCounts): HeroSegment[] {
-  const segments: HeroSegment[] = [
-    { key: 'attention', text: `${attentionOpen} needing attention`, target: 'attention' },
-    { key: 'runs', text: runsActive ? '1 active run' : 'no active runs', target: 'jobs' },
-  ];
-  if (prCount !== null) {
-    segments.push({
-      key: 'prs',
-      text: `${prCount} PR${prCount === 1 ? '' : 's'} open`,
-      target: 'review',
-    });
-  }
-  segments.push({
-    key: 'deploys',
-    text: deployAt ? `deploy ${relativeStamp(deployAt)}` : 'no recent deploys',
-    target: 'history',
-  });
-  return segments;
-}
-
-export function heroCountsText(counts: HeroCounts): string {
-  return heroSegments(counts).map((s) => s.text).join(' · ');
-}
-
-// Hero "N needing attention" tap (#1491 finding 3): bring the
-// Attention section into view and move focus to it, so the tap has a
-// visible and keyboard-visible result even when the list is short.
-export function revealAttention(doc: Document = document): boolean {
-  const el = doc.querySelector<HTMLElement>('[data-testid="now-attention"]');
-  if (!el) return false;
-  const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-  el.scrollIntoView?.({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
-  el.focus({ preventScroll: true });
-  return true;
-}
-
-export function fireHeroSegment(
-  target: HeroSegmentTarget,
-  cbs: {
-    onAttention: () => void;
-    onSection: (section: 'review' | 'jobs') => void;
-    onHistoryDeploys: () => void;
-  },
-): void {
-  if (target === 'attention') cbs.onAttention();
-  else if (target === 'history') cbs.onHistoryDeploys();
-  else cbs.onSection(target);
-}
-
-const HERO_DOT: Record<HeroStatus, string> = {
-  loading: 'dot dot-idle',
-  ok: 'dot dot-ok',
-  warn: 'dot dot-warn',
-  crit: 'dot dot-bad',
-};
-
-// Dynamic status label (issue #930): a non-empty queue always
-// reads its depth ("N needing attention") with the dot carrying
-// the severity; an empty queue names the stack state instead.
-// The ok label claims the stack only (issue #1430): PR-branch CI
-// stays out of this queue by design (issue #1150) and Briefing owns
-// the PR digest, so "All clear" overclaimed and read as a verdict
-// on PRs the hero never checks.
-export function heroLabel(status: HeroStatus, attentionOpen: number): string {
-  if (status === 'loading') return 'Loading status…';
-  if (status === 'ok') return 'Stack clear';
-  if (attentionOpen > 0) return `${attentionOpen} needing attention`;
-  return status === 'crit' ? 'Action needed' : 'Needs attention';
-}
-
-export function NowHero({
-  health,
-  feed,
-  prCount,
-  deployAt,
-  onDone,
-  onError,
-  onSection,
-  onTab,
-  onAttention,
-  onHistoryDeploys,
-  onAskAgent,
+// A list that keeps its first rows open and folds the rest, so one
+// noisy source cannot push the next section off a phone screen.
+function FoldedList({
+  rows,
+  shown,
+  noun,
+  testId,
 }: {
-  health: SystemHealthResponse | null;
-  feed: InboxFeed;
-  prCount: number | null;
-  deployAt: number | null;
-  onDone: (title: string) => void;
-  onError: (message: string) => void;
-  onSection: (section: 'review' | 'jobs') => void;
-  onTab: (tab: AttentionNavTab) => void;
-  onAttention: () => void;
-  onHistoryDeploys: () => void;
-  onAskAgent?: (seed: string) => void;
+  rows: ReactNode[];
+  shown: number;
+  noun: string;
+  testId: string;
 }) {
-  const status = heroStatus(health, feed.attention);
-  const top = topUrgent(feed.attention);
-  const topBlock = top ? retryBlocked(top) : null;
-  const [heroBlockNudge, setHeroBlockNudge] = useState(false);
-  // Banner dedup (issue #935): never repeat the first card's Retry
-  // pull in the hero — the card directly below owns that action.
-  const dupFirst =
-    top !== null && feed.attention[0]?.id === top.id && top.action.label === 'Retry pull';
-  const segments = heroSegments({
-    attentionOpen: feed.attention.length,
-    runsActive: feed.runs.active !== null,
-    prCount,
-    deployAt,
-  });
-  const label = heroLabel(status, feed.attention.length);
-  // One source for the count (issue #2048): the attention segment
-  // button renders "N needing attention" and owns the tap, so when
-  // the status label would repeat that exact count, it names the
-  // severity instead. The count text then appears exactly once.
-  const dupCount =
-    feed.attention.length > 0 && label === `${feed.attention.length} needing attention`;
-  const displayLabel = dupCount ? (status === 'crit' ? 'Action needed' : 'Needs attention') : label;
+  const rest = rows.length - shown;
   return (
-    <section data-testid="now-hero" aria-label="Status summary" className="health now-hero">
-      <span aria-hidden="true" data-testid="now-hero-dot" className={HERO_DOT[status]} />
-      <strong data-testid="now-hero-status">{displayLabel}</strong>
-      <span className="row-meta" data-testid="now-hero-counts">
-        {segments.map((seg, i) => (
-          <Fragment key={seg.key}>
-            {i > 0 && <span aria-hidden="true"> · </span>}
-            <button
-              type="button"
-              className="btn-link"
-              data-testid={`now-hero-seg-${seg.key}`}
-              onClick={() => fireHeroSegment(seg.target, { onAttention, onSection, onHistoryDeploys })}
-            >
-              {seg.text}
-            </button>
-          </Fragment>
+    <>
+      {shown > 0 && rows.length > 0 && (
+        <ul className="session-list" data-testid={testId}>{rows.slice(0, shown)}</ul>
+      )}
+      {rest > 0 && (
+        <details data-testid={`${testId}-more`}>
+          <summary>
+            {rest} {shown > 0 ? 'more ' : ''}{noun}{rest === 1 ? '' : 's'}
+          </summary>
+          <ul className="session-list">{rows.slice(shown)}</ul>
+        </details>
+      )}
+    </>
+  );
+}
+
+export function NowPrRow({ pr, onReview }: { pr: NowPr; onReview: (repo: string) => void }) {
+  const ready = pr.blocked === null;
+  return (
+    <li className="detail" data-testid={`now-pr-${pr.repo}-${pr.number}`}>
+      <h3 className="row-title">
+        <RepoTag repo={pr.repo} />{' '}
+        <a href={pr.url} target="_blank" rel="noreferrer">#{pr.number} {pr.title}</a>
+      </h3>
+      <p className="row-meta">
+        {ready ? 'Ready to merge' : pr.isDraft ? 'Draft to try' : `Blocked: ${pr.blocked}`}
+      </p>
+      <div className="actions">
+        <button
+          type="button"
+          className={ready ? 'btn-primary' : 'btn-secondary'}
+          onClick={() => onReview(pr.repo)}
+        >
+          Open in Review
+        </button>
+      </div>
+    </li>
+  );
+}
+
+// Open issues by repo, most first. Issues labeled hold are only
+// counted, never listed.
+export function issuesByRepo(issues: NowIssue[]): Array<[string, NowIssue[]]> {
+  const byRepo = new Map<string, NowIssue[]>();
+  for (const issue of issues) {
+    if (issue.hold) continue;
+    byRepo.set(issue.repo, [...(byRepo.get(issue.repo) ?? []), issue]);
+  }
+  return [...byRepo.entries()].sort((a, b) => b[1].length - a[1].length);
+}
+
+export function ToFixSection({ issues }: { issues: NowIssue[] }) {
+  const held = issues.filter((i) => i.hold).length;
+  const open = issues.length - held;
+  return (
+    <section aria-label="To fix" data-testid="now-to-fix">
+      <h2>
+        To fix: {open} issue{open === 1 ? '' : 's'}{held > 0 ? `, ${held} on hold` : ''}
+      </h2>
+      <FoldedList
+        testId="now-issue-repos"
+        shown={5}
+        noun="repo"
+        rows={issuesByRepo(issues).map(([repo, rows]) => (
+          <li key={repo} className="detail">
+            <details>
+              <summary>{repo} ({rows.length})</summary>
+              <ul className="session-list">
+                {rows.map((i) => (
+                  <li key={i.number}>
+                    <a href={i.url} target="_blank" rel="noreferrer">#{i.number} {i.title}</a>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          </li>
         ))}
-      </span>
-      <span className="spacer" aria-hidden="true" />
-      {top ? (
-        <span data-testid="now-hero-urgent">
-          <span className="row-meta">Top: {top.title} </span>
-          {dupFirst ? null : topBlock ? (
-            <>
-              {onAskAgent && (
-                <button
-                  type="button"
-                  className="btn-primary"
-                  data-testid="now-hero-ask-agent"
-                  onClick={() => onAskAgent(askAgentPrompt(top, 'fix'))}
-                >
-                  Ask agent to inspect &amp; rebase
-                </button>
-              )}{' '}
-              <button
-                type="button"
-                className="btn-secondary"
-                data-testid="now-hero-retry"
-                aria-disabled="true"
-                title={retryBlockWarning(topBlock)}
-                onClick={() => setHeroBlockNudge(true)}
-              >
-                {top.action.label}
-              </button>
-              {heroBlockNudge && (
-                <span role="alert"> Still blocked: {retryBlockWarning(topBlock)}</span>
-              )}
-            </>
-          ) : (
-            <ActionControl
-              item={top}
-              onDone={onDone}
-              onError={onError}
-              onSection={onSection}
-              onTab={onTab}
-            />
-          )}
-        </span>
-      ) : null}
+      />
     </section>
   );
 }
@@ -1008,8 +852,6 @@ function AttentionDetail({ detail, itemId }: { detail: string; itemId: string })
 }
 export function AttentionRow({
   item,
-  viewRepo,
-  rollup,
   repoInfo,
   busy,
   onDone,
@@ -1020,8 +862,6 @@ export function AttentionRow({
   onSnooze,
 }: AttentionRowCallbacks & {
   item: AttentionItem;
-  viewRepo: string;
-  rollup: boolean;
   repoInfo?: RepoInfo | null;
   busy: boolean;
 }) {
@@ -1030,13 +870,9 @@ export function AttentionRow({
   return (
     <li className="detail" data-testid={`now-item-${item.id}`}>
       <div className="attention-head">
-        {showRepoTag(rollup, item.repo, viewRepo) ? (
-          <h3 className="row-title">
-            <RepoTag repo={item.repo} /> {item.title}
-          </h3>
-        ) : (
-          <h3 className="row-title">{item.title}</h3>
-        )}
+        <h3 className="row-title">
+          <RepoTag repo={item.repo} /> {item.title}
+        </h3>
       </div>
       <p className="row-meta">
         {item.kind} · <span className={sevClass(item.severity)}>{item.severity}</span>
@@ -1183,24 +1019,25 @@ export default function NowView({
   onFilterHistory,
   composer,
 }: {
+  // The picked repo: bug reports and the composer use it. The page
+  // itself always covers every repo.
   repo: string;
   // Known checkouts, backing the attention rows' repo context
-  // (issue #930). Rows look up their own repo by name, so rollup
-  // rows resolve as well as single-repo ones.
+  // (issue #930). Rows look up their own repo by name.
   repos?: RepoInfo[];
   health: SystemHealthResponse | null;
   reportContext: string;
-  onAskAgent: (seed: string) => void;
+  // A row names its own repo, so its action never lands on the
+  // picked one.
+  onAskAgent: (seed: string, repo?: string) => void;
   onOpenTab: (tab: AttentionNavTab) => void;
   // History deep link (issue #930): opens History with its search
-  // seeded. Absent (older callers, tests), the deploy segment
-  // falls back to a plain History tab switch.
-  onOpenHistoryQuery?: (query: string) => void;
+  // seeded.
+  onOpenHistoryQuery: (query: string) => void;
   reportRequest?: number;
-  // Triage destinations (D5): Review/Jobs/Queue live in the App's
-  // triage drawer now, so the hero segments, attention rows, and
-  // empty state open the drawer instead of mounting sections here.
-  onOpenSection?: (section: 'review' | 'jobs' | 'queue') => void;
+  // Triage destinations (D5): Review/Jobs live in the App's triage
+  // drawer, so rows open the drawer instead of mounting sections here.
+  onOpenSection?: (section: 'review' | 'jobs', repo?: string) => void;
   // Opens the container stats drawer (#896): Containers pills navigate.
   onOpenStats?: (service?: string) => void;
   onViewDiff: (repo: string) => void;
@@ -1212,11 +1049,6 @@ export default function NowView({
   composer?: ReactNode;
 }) {
   const [data, setData] = useState<InboxFeed | null>(null);
-  // Deferred flags backing the inbox strips.
-  const [deferred, setDeferred] = useState<DeferredRow[]>([]);
-  // Hero extras (issue #811): open-PR count (per-repo; the rollup
-  // keeps null and hides the segment) and last deploy start.
-  const [prCount, setPrCount] = useState<number | null>(null);
   const [deployAt, setDeployAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fired, setFired] = useState<string | null>(null);
@@ -1244,23 +1076,8 @@ export default function NowView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reportRequest]);
 
-  // Hero extras ride the inbox refresh so the strip never goes
-  // stale. Best effort: a failed extra keeps its last value.
-  async function refreshHeroExtras() {
-    if (useMock()) {
-      setPrCount(rollup ? null : loadPrs().length);
-      setDeployAt(lastDeployAt(loadJobs().jobs));
-      return;
-    }
-    if (!rollup) {
-      try {
-        setPrCount((await fetchPrs(repo)).prs.length);
-      } catch {
-        // Keeps the last count; Review shows its own error.
-      }
-    } else {
-      setPrCount(null);
-    }
+  // Best effort: a failed read keeps the last deploy age.
+  async function refreshDeployAge() {
     try {
       setDeployAt(lastDeployAt((await fetchJobs()).jobs));
     } catch {
@@ -1284,18 +1101,10 @@ export default function NowView({
 
   async function refresh() {
     try {
-      const live = await fetchInbox(repo);
+      const live = await fetchInbox(ALL_REPOS);
       setData(live);
-      if (!rollup) {
-        try {
-          const d = await fetchDeferred(repo);
-          setDeferred(d.deferred);
-        } catch {
-          // Strips keep their last flags; Review shows its own error.
-        }
-      }
       await hydrateSnoozed(live.attention.map((i) => i.id));
-      await refreshHeroExtras();
+      await refreshDeployAge();
       setSnoozed((prev) =>
         reconcileSnoozed(
           prev,
@@ -1328,9 +1137,7 @@ export default function NowView({
     setSnoozed((prev) => ({ ...prev, [item.id]: { until: optimisticUntil, title: item.title } }));
     setSnoozeBusy(item.id);
     try {
-      // Snooze against the row's own repo: the view repo is the
-      // rollup pseudo-repo in All repos mode, where rows carry
-      // their own repos.
+      // Snooze against the row's own repo.
       const res = await snoozeAttention(item.id, minutes, item.repo);
       // Re-assert with the server timestamp: a poll refresh may have
       // dropped the optimistic stub mid-flight.
@@ -1368,14 +1175,14 @@ export default function NowView({
   // (issue #1109.6): groups see active items
   // only, so counts reconcile instead of double-showing.
   // Non-required workflow failures never surface at all (issue
-  // #1109.1): console-e2e smoke stays out of the queue, groups,
-  // and hero until its gate flips to required.
+  // #1109.1): console-e2e smoke stays out of the queue and groups
+  // until its gate flips to required.
   const { active: activeAttention, snoozed: snoozedLive } = data
     ? partitionAttention(data.attention, snoozed)
     : { active: [], snoozed: [] };
   // Missing card titles (issue #1109.8) read back a bracket tag from
   // the body — "[CI] 2 failing: build…" titles as "CI" — instead of
-  // a blank or generic chip. Hero and groups share these titles.
+  // a blank or generic chip.
   const visibleAttention = activeAttention
     .filter(isActionableAttention)
     .map((item) => ({ ...item, title: cardDisplayTitle(item) }));
@@ -1387,22 +1194,15 @@ export default function NowView({
       const params = new URLSearchParams(window.location.search);
       const empty = params.get('empty') === '1';
       setData(empty ? loadInboxEmpty() : loadInbox());
-      setDeferred([]);
-      setPrCount(rollup ? null : loadPrs().length);
       setDeployAt(lastDeployAt(loadJobs().jobs));
       return;
     }
-    // First fetch runs parallel (#897): inbox, deferred, PRs, and
-    // jobs are independent reads; per-fetch errors keep the exact
-    // semantics of the old sequential chain.
+    // First fetch runs parallel (#897): independent reads.
     (async () => {
-      const [inboxResult, deferredResult, prsResult, jobsResult] =
-        await Promise.allSettled([
-          fetchInbox(repo),
-          rollup ? Promise.resolve(null) : fetchDeferred(repo),
-          rollup ? Promise.resolve(null) : fetchPrs(repo),
-          fetchJobs(),
-        ]);
+      const [inboxResult, jobsResult] = await Promise.allSettled([
+        fetchInbox(ALL_REPOS),
+        fetchJobs(),
+      ]);
       if (cancelled) return;
       if (inboxResult.status === 'fulfilled') {
         setData(inboxResult.value);
@@ -1412,32 +1212,14 @@ export default function NowView({
         const err = inboxResult.reason;
         setError(err instanceof Error ? err.message : String(err));
       }
-      if (!rollup) {
-        if (deferredResult.status === 'fulfilled' && deferredResult.value) {
-          setDeferred(deferredResult.value.deferred);
-        } else {
-          // Deferred flags load independently: strips stay empty.
-          setDeferred([]);
-        }
-      }
-      if (!rollup) {
-        if (prsResult.status === 'fulfilled' && prsResult.value) {
-          setPrCount(prsResult.value.prs.length);
-        }
-        // Hero hides a never-loaded PR count; Review shows errors.
-      } else {
-        setPrCount(null);
-      }
       if (jobsResult.status === 'fulfilled') {
         setDeployAt(lastDeployAt(jobsResult.value.jobs));
       }
-      // Hero shows no deploy age until a poll lands one.
     })();
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [repo]);
+  }, []);
 
   // Warm slow view reads on mount (#897, was idle): first
   // Briefing/Jobs visits land instantly instead of generating on
@@ -1461,7 +1243,7 @@ export default function NowView({
     );
     return stopPoll;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [repo, data, dialogOpen]);
+  }, [data, dialogOpen]);
 
   async function ensureReportLabels() {
     if (reportLabels !== null || useMock()) return;
@@ -1493,7 +1275,7 @@ export default function NowView({
     return (
       <section data-testid="now-loading" role="status">
         <p className="row-title">Now</p>
-        <p className="row-meta">Loading attention, pull requests, and jobs…</p>
+        <p className="row-meta">Loading failures, pull requests and issues…</p>
       </section>
     );
 
@@ -1512,8 +1294,6 @@ export default function NowView({
       <AttentionRow
         key={item.id}
         item={item}
-        viewRepo={repo}
-        rollup={rollup}
         repoInfo={repos.find((r) => r.name === item.repo) ?? null}
         busy={snoozeBusy !== null}
         onDone={(title) => {
@@ -1521,13 +1301,17 @@ export default function NowView({
           void refresh();
         }}
         onError={setError}
-        onSection={(s) => onOpenSection?.(s)}
+        onSection={(s) => onOpenSection?.(s, item.repo)}
         onTab={(t) => onOpenTab(t)}
-        onAskAgent={onAskAgent}
+        onAskAgent={(seed) => onAskAgent(seed, item.repo)}
         onSnooze={(target, m) => void onSnooze(target, m)}
       />
     );
   }
+
+  const groups = sortAttentionGroups(groupAttentionItems(visibleAttention));
+  const failures = groups.filter((g) => g.severity.toLowerCase() !== 'info').length;
+  const prs = data?.prs ?? [];
 
   return (
     <section data-testid="now-view">
@@ -1543,29 +1327,6 @@ export default function NowView({
           </h2>
         </div>
       </header>
-      {data && (
-        <NowHero
-          health={health}
-          // Hero counts actionable items only (issue #1109.6): the
-          // snoozed set renders below, never in "needing attention".
-          feed={{ ...data, attention: visibleAttention }}
-          prCount={prCount}
-          deployAt={deployAt}
-          onDone={(title) => {
-            setFired(title);
-            void refresh();
-          }}
-          onError={setError}
-          onSection={(s) => onOpenSection?.(s)}
-          onTab={(t) => onOpenTab(t)}
-          onAttention={() => void revealAttention()}
-          onAskAgent={onAskAgent}
-          onHistoryDeploys={() => {
-            if (onOpenHistoryQuery) onOpenHistoryQuery('deploy');
-            else onOpenTab('history');
-          }}
-        />
-      )}
       {error && (
         <div data-testid="now-error" role="alert">
           Couldn&apos;t load what needs you: {error}{' '}
@@ -1593,70 +1354,92 @@ export default function NowView({
           Done: {fired}
         </p>
       )}
+      {data && data.unchecked.length > 0 && (
+        <p role="alert" data-testid="now-unchecked">
+          Couldn&apos;t check {data.unchecked.join(', ')}, so some pull requests or issues may be missing.
+        </p>
+      )}
       {data && (
-        <>
-          <section aria-label="Attention" data-testid="now-attention" tabIndex={-1}>
-            <h2>Attention</h2>
-          {(stubRows.length > 0 || snoozedLive.length > 0) && (
-            <ul className="session-list" data-testid="now-snoozed">
-              {stubRows.map(([id, entry]) => (
-                <SnoozedStub
-                  key={id}
-                  itemId={id}
-                  title={entry.title}
-                  until={entry.until}
-                  busy={snoozeBusy === id}
-                  onUnsnooze={() => void onUnsnooze(id)}
-                />
-              ))}
-              {snoozedLive.map((item) => (
-                <SnoozedStub
-                  key={item.id}
-                  itemId={item.id}
-                  title={item.title}
-                  until={snoozed[item.id].until}
-                  busy={snoozeBusy === item.id}
-                  onUnsnooze={() => void onUnsnooze(item.id)}
-                />
-              ))}
-            </ul>
-          )}
-      {visibleAttention.length === 0 &&
-      stubRows.length === 0 &&
-      snoozedLive.length === 0 ? (
-        <NowEmptyState onRunCheck={() => onOpenSection?.('jobs')} />
-      ) : (
-        <>
-          <ul className="session-list" data-testid="now-list">
-            {groupAttentionItems(visibleAttention).map((group, gi) =>
-              group.items.length === 1 ? (
-                renderMember(group.items[0])
-              ) : (
-                <AttentionGroupRow key={group.key} group={group} index={gi}>
-                  {group.items.map((item) => renderMember(item))}
-                </AttentionGroupRow>
-              ),
+        <div className="now-columns">
+          <section aria-label="Do next" data-testid="now-attention">
+            <h2>Do next</h2>
+            {groups.length === 0 && prs.length === 0 && (
+              <NowEmptyState onRunCheck={() => onOpenSection?.('jobs')} />
             )}
-          </ul>
-        </>
-      )}
+            <FoldedList
+              testId="now-list"
+              shown={Math.min(failures, DO_NEXT_SHOWN)}
+              noun="alert"
+              rows={groups.map((group, gi) =>
+                group.items.length === 1 ? (
+                  renderMember(group.items[0])
+                ) : (
+                  <AttentionGroupRow key={group.key} group={group} index={gi}>
+                    {group.items.map((item) => renderMember(item))}
+                  </AttentionGroupRow>
+                ),
+              )}
+            />
+            <FoldedList
+              testId="now-prs"
+              shown={DO_NEXT_SHOWN}
+              noun="pull request"
+              rows={prs.map((pr) => (
+                <NowPrRow
+                  key={`${pr.repo}-${pr.number}`}
+                  pr={pr}
+                  onReview={(name) => onOpenSection?.('review', name)}
+                />
+              ))}
+            />
+            {(stubRows.length > 0 || snoozedLive.length > 0) && (
+              <ul className="session-list" data-testid="now-snoozed">
+                {stubRows.map(([id, entry]) => (
+                  <SnoozedStub
+                    key={id}
+                    itemId={id}
+                    title={entry.title}
+                    until={entry.until}
+                    busy={snoozeBusy === id}
+                    onUnsnooze={() => void onUnsnooze(id)}
+                  />
+                ))}
+                {snoozedLive.map((item) => (
+                  <SnoozedStub
+                    key={item.id}
+                    itemId={item.id}
+                    title={item.title}
+                    until={snoozed[item.id].until}
+                    busy={snoozeBusy === item.id}
+                    onUnsnooze={() => void onUnsnooze(item.id)}
+                  />
+                ))}
+              </ul>
+            )}
           </section>
-        </>
-      )}
-      {data && (
-        <section aria-label="Review summary">
-          <h2>Review</h2>
-          <button type="button" onClick={() => onOpenSection?.('review')}>
-            Ready to merge ({data.merge_ready.count})
-            {data.merge_ready.top.length > 0 ? `: ${data.merge_ready.top.map((p) => `#${p.number} ${p.title}`).join(', ')}` : ''}
-          </button>
-        </section>
+          <div>
+            <ToFixSection issues={data.issues} />
+            <section aria-label="Running" data-testid="now-running">
+              <h2>Running: {data.runs.active ? data.runs.active.action : 'nothing'}</h2>
+              <div className="actions">
+                <button type="button" onClick={() => onOpenSection?.('jobs')}>
+                  Open Jobs
+                </button>
+                <button type="button" onClick={() => onOpenHistoryQuery('deploy')}>
+                  {deployAt ? `Last deploy ${relativeStamp(deployAt)}` : 'No recent deploys'}
+                </button>
+              </div>
+            </section>
+          </div>
+        </div>
       )}
       {composer}
-      <StackHealth />
-      <TwTObservability />
       <details data-testid="now-system">
-        <summary>Repos &amp; system ({repos.length} repos, {health ? health.containers.length : '…'} containers)</summary>
+        <summary>
+          Server and spending ({repos.length} repos, {health ? health.containers.length : '…'} containers)
+        </summary>
+        <StackHealth />
+        <TwTObservability />
         <DirtyReposStrip
           repos={repos}
           onViewDiff={onViewDiff}
@@ -1665,16 +1448,6 @@ export default function NowView({
           onOpenChat={onOpenChat}
         />
         <ContainersSection health={health} onOpenStats={onOpenStats} onFilterHistory={onFilterHistory} />
-        {data && !rollup && (
-          <InboxStrips
-            feed={data}
-            repo={repo}
-            deferred={deferred}
-            onDeferredChange={setDeferred}
-            onOpenReview={() => onOpenSection?.('review')}
-            onOpenJobs={() => onOpenSection?.('jobs')}
-          />
-        )}
       </details>
     </section>
   );

@@ -1247,7 +1247,6 @@ export default function BriefingView({
   onOpenHistory,
   onOpenReview,
   reloadRequest = 0,
-  queueCount = null,
   active = true,
 }: {
   repo: string;
@@ -1260,7 +1259,6 @@ export default function BriefingView({
   // briefing while mounted. Mount already loads, so the opening
   // nonce is adopted, not acted on — only later bumps reload.
   reloadRequest?: number;
-  queueCount?: number | null;
   // Keep-alive visibility (issue #897): refresh loops pause while
   // the tab is hidden; returning revalidates once.
   active?: boolean;
@@ -1273,11 +1271,9 @@ export default function BriefingView({
   // Generate flow (#929): genBase is the payload stamp at tap
   // time (null when idle); the loop ends on any newer stamp.
   const [genBase, setGenBase] = useState<number | null>(null);
-  // Issue #2054: Briefing counts come from the same sources as the
-  // Review and Queue sections, so the summary cannot claim nothing
-  // is open while those sections list work. Queue count is App's
-  // queueActiveCount (one count source); issues use fetchIssues,
-  // the Review section's own endpoint.
+  // Issue #2054: the issue count comes from fetchIssues, the Review
+  // section's own endpoint, so the summary cannot claim nothing is
+  // open while Review lists work.
   const [openIssueCount, setOpenIssueCount] = useState<number | null>(null);
   useEffect(() => {
     if (!active) return;
@@ -1506,7 +1502,6 @@ export default function BriefingView({
           generating={genBase !== null}
           genError={genError}
         openIssueCount={openIssueCount}
-        queueCount={queueCount}
         />
       )}
     </section>
@@ -1525,7 +1520,6 @@ export function BriefingBody({
   generating = false,
   genError = null,
   openIssueCount = null,
-  queueCount = null,
 }: {
   data: BriefingResponse;
   ledger: LedgerEntry[] | null;
@@ -1538,16 +1532,12 @@ export function BriefingBody({
   generating?: boolean;
   genError?: string | null;
   openIssueCount?: number | null;
-  queueCount?: number | null;
 }) {
   const actions = briefingActions(data);
   const [askedLabel, setAskedLabel] = useState<string | null>(null);
   const countParts: string[] = [];
   if (openIssueCount !== null)
     countParts.push(`Review: ${openIssueCount} open issue${openIssueCount === 1 ? '' : 's'}`);
-  if (queueCount !== null)
-    countParts.push(`Queue: ${queueCount} item${queueCount === 1 ? '' : 's'}`);
-  const openWork = (openIssueCount ?? 0) + (queueCount ?? 0);
   const nowSec = Date.now() / 1000;
   const inWindow = inActivityWindow(ledger ?? [], window, nowSec);
   const highlights = toHistoryRows([], inWindow).slice(0, 3);
@@ -1574,7 +1564,7 @@ export function BriefingBody({
         </p>
       )}
       <p className="row-meta" data-testid="briefing-summary">
-        {briefingAllClear(data) && openWork > 0 ? countParts.join(' · ') : briefingSummary(data)}
+        {briefingAllClear(data) && (openIssueCount ?? 0) > 0 ? countParts.join(' · ') : briefingSummary(data)}
       </p>
       {freshness && (
         <p className="row-meta" data-testid="briefing-freshness">
@@ -1605,7 +1595,7 @@ export function BriefingBody({
           {data.prs_err}
         </p>
       )}
-      {briefingAllClear(data) && openWork === 0 ? (
+      {briefingAllClear(data) && !openIssueCount ? (
         <div data-testid="briefing-clear">
           <h3>{briefingClearHeading(data)}</h3>
           <p className="row-meta">No open PRs, no conflicts, no failing runs.</p>

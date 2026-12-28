@@ -17,9 +17,6 @@ Contract:
 - fetch exceptions on a cold/must-revalidate read propagate to the
   caller (routes convert them to HTTP errors, nothing is cached);
   background refresh failures keep the stale entry.
-- peek(key): stored data without triggering a build, for rollups
-  that compose cached per-repo entries. Read-only — never mutate
-  the returned dict.
 - invalidate(*keys) / clear(): mutation paths drop entries so the
   operator never sees their own action vanish into stale cache.
 
@@ -57,21 +54,18 @@ class SWRCache:
         if hit is not None:
             age = now - hit[0]
             if age < self.ttl:
-                return {**hit[1], "cached": True, "stale": False,
-                        "generated_at": hit[0]}
+                return {
+                    **hit[1],
+                    "cached": True,
+                    "stale": False,
+                    "generated_at": hit[0],
+                }
             if age < self.max_stale:
                 self._revalidate(key, fetch)
-                return {**hit[1], "cached": True, "stale": True,
-                        "generated_at": hit[0]}
+                return {**hit[1], "cached": True, "stale": True, "generated_at": hit[0]}
         data = fetch()
         ts = self.store(key, data)
-        return {**data, "cached": False, "stale": False,
-                "generated_at": ts}
-
-    def peek(self, key: str) -> dict | None:
-        """Stored data for key, or None. Never builds, never refreshes."""
-        hit = self._entries.get(key)
-        return hit[1] if hit is not None else None
+        return {**data, "cached": False, "stale": False, "generated_at": ts}
 
     def store(self, key: str, data: dict) -> float:
         """Store data under key; returns the store timestamp."""

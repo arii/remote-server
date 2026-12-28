@@ -28,8 +28,8 @@ export interface AppShortcutDef {
 // ONE table: the cheatsheet renders from this, so adding a shortcut
 // is one entry + one matcher case + test.
 export const APP_SHORTCUTS: AppShortcutDef[] = [
-  { key: '1', label: 'Go to Chat (home)', action: 'chat' },
-  { key: '2', label: 'Go to Now', action: 'now' },
+  { key: '1', label: 'Go to Chat', action: 'chat' },
+  { key: '2', label: 'Go to Now (home)', action: 'now' },
   { key: '3', label: 'Go to History', action: 'history' },
   { key: '4', label: 'Go to Browser', action: 'browser' },
   { key: 'Ctrl+Enter', label: 'Send chat message (chat tab)', action: 'send' },

@@ -7,9 +7,9 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     const live = Boolean(process.env.E2E_STACK_HEALTH_WORKTREE);
     const outage = process.env.E2E_STACK_HEALTH_OUTAGE === '1';
     await page.setViewportSize(viewport);
-    await page.goto('/');
     const response = page.waitForResponse((r) => r.url().endsWith('/api/system/stack-health'));
-    await page.getByTestId('nav-now').click();
+    await page.goto('/');
+    await page.getByTestId('now-system').locator('summary').first().click();
     const result = await response;
     const report = await result.json();
     const section = page.getByTestId('now-stack-health');

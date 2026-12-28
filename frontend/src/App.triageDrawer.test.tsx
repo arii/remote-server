@@ -43,9 +43,16 @@ function mount(ui: React.ReactElement) {
 
 const q = (id: string) => document.querySelector(`[data-testid="${id}"]`);
 
+function openChat() {
+  act(() => {
+    (q('nav-chat') as HTMLElement).click();
+  });
+}
+
 describe('triage drawer over Chat (#1491)', () => {
   it('status strip opens the drawer while Chat stays mounted', () => {
     mount(<App />);
+    openChat();
     expect(q('triage-drawer')).toBeNull();
     const chat = q('chat-view');
     expect(chat).not.toBeNull();
@@ -60,6 +67,7 @@ describe('triage drawer over Chat (#1491)', () => {
 
   it('Close dismisses the drawer and returns to the same Chat', () => {
     mount(<App />);
+    openChat();
     const chat = q('chat-view');
     act(() => {
       (q('status-strip') as HTMLElement).click();
@@ -76,7 +84,7 @@ describe('triage drawer over Chat (#1491)', () => {
     mount(
       <TriageDrawer
         open
-        section="queue"
+        section="ledger"
         onSectionChange={() => {}}
         onClose={onClose}
         repo="remote-server"

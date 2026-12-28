@@ -15,7 +15,7 @@ type PaletteTab = 'now' | 'chat' | 'history';
 
 export interface CommandContext {
   go: (tab: PaletteTab) => void;
-  openSection: (section: 'review' | 'jobs' | 'queue' | 'briefing') => void;
+  openSection: (section: 'review' | 'jobs' | 'briefing') => void;
   reportBug: () => void;
   focusChat: () => void;
   refreshBriefing: () => void;
@@ -63,7 +63,6 @@ export function buildCommands(ctx: CommandContext): PaletteCommand[] {
     { id: 'go-history', label: 'Go to History', hint: 'Navigate', keywords: 'trail ledger past runs', run: () => ctx.go('history') },
     { id: 'open-review', label: 'Go to Review', hint: 'Navigate', keywords: 'prs issues merge pr status section', run: () => ctx.openSection('review') },
     { id: 'open-jobs', label: 'Go to Jobs', hint: 'Navigate', keywords: 'runs repair dispatch section', run: () => ctx.openSection('jobs') },
-    { id: 'open-queue', label: 'Go to Queue', hint: 'Navigate', keywords: 'queued backlog waiting lane section', run: () => ctx.openSection('queue') },
     { id: 'report-bug', label: 'Report a bug', hint: 'Now', keywords: 'file issue create', run: () => ctx.reportBug() },
     {
       id: 'new-issue',

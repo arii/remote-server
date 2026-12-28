@@ -6,7 +6,7 @@ import { expect, test, type Page } from '@playwright/test';
 // the agent rail must hold 300-380px without mid-word clipping at
 // desktop widths, stack below the browser under 1100px, and the
 // top bar must expose all destinations without horizontal scrolling.
-// Review/Jobs/Queue/Briefing open a modal triage drawer that makes the
+// Review/Jobs/Briefing open a modal triage drawer that makes the
 // rest of the page inert, so close it before clicking the next nav item.
 async function closeTriageDrawer(page: Page) {
   const close = page.getByTestId('triage-close');
@@ -22,7 +22,7 @@ test.describe('responsive console layout', () => {
       await page.route(/\/api\/browser\/notes$/, (route) => route.fulfill({ json: { notes, truncated: false } }));
       await page.route(/\/api\/browser\/activity\?/, (route) => route.fulfill({ json: { ok: true, events: [] } }));
       await page.goto('/');
-      for (const view of ['chat', 'now', 'history', 'browser', 'review', 'jobs', 'queue', 'briefing']) {
+      for (const view of ['chat', 'now', 'history', 'browser', 'review', 'jobs', 'briefing']) {
         await page.getByTestId(`nav-${view}`).click();
         await expect(page.getByTestId(`nav-${view}`)).toHaveAttribute('aria-current', 'page');
         if (view === 'browser') {
@@ -140,7 +140,7 @@ test.describe('responsive console layout', () => {
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
       const nav = bar.getByRole('navigation', { name: 'Views' });
-      await expect(nav.locator('button')).toHaveCount(9);
+      await expect(nav.locator('button')).toHaveCount(8);
       expect(await nav.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
       for (const overflow of await nav.locator('button').evaluateAll((buttons) =>
         buttons.map((button) => button.scrollWidth - button.clientWidth),
@@ -158,7 +158,7 @@ test.describe('responsive console layout', () => {
     await expect(page.getByTestId('nav-badge-review')).toBeVisible();
     const bar = page.getByTestId('topbar');
     const nav = bar.getByRole('navigation', { name: 'Views' });
-    await expect(nav.locator('button')).toHaveCount(9);
+    await expect(nav.locator('button')).toHaveCount(8);
     const rows = await nav.locator('button').evaluateAll((buttons) =>
       buttons.map((button) => Math.round(button.getBoundingClientRect().top)),
     );
@@ -186,20 +186,9 @@ test.describe('responsive console layout', () => {
       expect(box!.x).toBeGreaterThanOrEqual(0);
       expect(box!.x + box!.width).toBeLessThanOrEqual(390);
     }
-    for (const view of ['chat', 'now', 'history', 'browser', 'review', 'jobs', 'queue', 'briefing']) {
+    for (const view of ['chat', 'now', 'history', 'browser', 'review', 'jobs', 'briefing']) {
       await page.getByTestId(`nav-${view}`).click();
       await expect(page.getByTestId(`nav-${view}`)).toHaveAttribute('aria-current', 'page');
-      if (view === 'queue') {
-        const queue = page.getByTestId('queue-view');
-        await expect(queue.getByRole('heading', { name: 'Lane queue history' })).toBeVisible();
-        await expect(queue.getByRole('button')).toHaveText(['Refresh']);
-        const artifact = queue.locator('a[href="https://github.com/arii/remote-server/pull/57"]');
-        await expect(artifact).toContainText('Archived queue run');
-        for (const path of ['dispatch/start', 'dispatch/enqueue', 'dispatch/retry', 'repair/dispatch', 'repair/schedule']) {
-          const response = await page.request.post(`/api/${path}`, { data: { issue: 56 } });
-          expect([404, 405], path).toContain(response.status());
-        }
-      }
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
       await closeTriageDrawer(page);
     }

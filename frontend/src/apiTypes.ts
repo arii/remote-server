@@ -54,24 +54,6 @@ export interface JobsResponse {
   jobs: JobRecord[];
 }
 
-// Cross-repo lane dispatch queue (issue #853): one item per
-// (repo, issue), mirroring the backend DispatchItem shape.
-export interface DispatchItem {
-  repo: string;
-  issue: number;
-  state: string;
-  added_at?: number | null;
-  started_at?: number | null;
-  finished_at?: number | null;
-  detail?: string;
-  title?: string;
-  artifact_url?: string;
-}
-
-export interface DispatchQueueResponse {
-  items: DispatchItem[];
-}
-
 export interface LedgerEntry {
   kind: string;
   repo?: string;

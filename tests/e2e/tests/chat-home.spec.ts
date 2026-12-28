@@ -8,9 +8,24 @@ test('serves health from the isolated console backend', async ({ request }) => {
   expect(await result.json()).toMatchObject({ ok: true });
 });
 
-test.describe('chat-first home', () => {
-  test('opens on the conversation with the status strip above the composer', async ({ page }) => {
+test.describe('home', () => {
+  test('opens on Now with every repo and the green unreviewed PR ready to merge', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/');
+    await expect(page.getByTestId('nav-now')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('now-pr-remote-server-101')).toContainText('Ready to merge');
+    await expect(page.getByTestId('now-to-fix')).toContainText('remote-server');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+    await page.screenshot({ path: testInfo.outputPath('now-390.png'), fullPage: true });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.screenshot({ path: testInfo.outputPath('now-1280.png'), fullPage: true });
+    await page.getByTestId('now-pr-remote-server-101').getByRole('button', { name: 'Open in Review' }).click();
+    await expect(page.getByTestId('triage-drawer').getByTestId('review-view')).toBeVisible();
+  });
+
+  test('Chat shows the status strip above the composer', async ({ page }) => {
+    await page.goto('/');
+    await page.getByTestId('nav-chat').click();
     await expect(page.getByTestId('chat-view')).toBeVisible();
     await expect(page.getByTestId('nav-chat')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByTestId('status-strip')).toBeVisible();
@@ -25,6 +40,7 @@ test.describe('chat-first home', () => {
       (response) => response.url().endsWith('/api/briefing?repo=remote-server'),
     );
     await page.goto('/');
+    await page.getByTestId('nav-chat').click();
     await page.getByTestId('status-strip').click();
     const drawer = page.getByTestId('triage-drawer');
     await expect(drawer).toBeVisible();
@@ -49,10 +65,11 @@ test.describe('chat-first home', () => {
 
   test('the top bar opens every triage destination directly', async ({ page }) => {
     await page.goto('/');
+    await page.getByTestId('nav-chat').click();
     const views = page.getByRole('navigation', { name: 'Views' });
     await expect(views.getByTestId('nav-chat')).toBeVisible();
     await expect(views.getByTestId('nav-now')).toBeVisible();
-    for (const section of ['review', 'jobs', 'queue', 'briefing']) {
+    for (const section of ['review', 'jobs', 'briefing']) {
       await views.getByTestId(`nav-${section}`).click();
       await expect(page.getByTestId('triage-drawer').getByTestId(`${section}-view`)).toBeVisible();
       await expect(page.getByTestId('now-view')).toHaveCount(0);
