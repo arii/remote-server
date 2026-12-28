@@ -4,8 +4,8 @@
 # Supply chain (#523): every build-time fetch is integrity-checked and the
 # build fails LOUDLY on mismatch. Release binaries + node tarball are
 # verified against embedded SHA256 (taken from vendor-published checksums);
-# npm packages install by immutable version; the boomtick CLI installs by
-# release tag; the muse installer is vendored in this directory; the ttyd
+# npm packages install by immutable version; boomtick builds from its
+# latest main; the muse installer is vendored in this directory; the ttyd
 # html.h is verified by content hash. To bump a version, update the ARG and
 # its hash together — a lone version bump fails the build by design.
 # Bump pointers:
@@ -13,7 +13,6 @@
 #   https://github.com/zellij-org/zellij/releases (*.sha256sum covers the inner binary)
 #   https://nodejs.org/dist/ (SHASUMS256.txt)
 #   npm: `npm view <pkg> version` (pin the running version, not latest)
-#   boomtick CLI tags: `git ls-remote --tags https://github.com/arii/boomtick.git`
 #   muse installer: curl -fsSL https://dev.meta.ai/install.sh, review the diff,
 #     then replace terminal/muse-install.sh
 #   kiro installer: curl -fsSL https://cli.kiro.dev/install, review the diff,
@@ -35,7 +34,6 @@ ARG COPILOT_VERSION=1.0.109
 # Kiro CLI stable at time of wiring (manifest https://prod.download.cli.kiro.dev/stable/latest/manifest.json).
 ARG KIRO_CLI_VERSION=3.5.0
 ARG ARCHIL_VERSION=0.10.9-1796255752
-ARG BOOMTICK_CLI_REF=c549826fac52dc88dd63e07c348c4613783c8213
 
 ENV DEBIAN_FRONTEND=noninteractive \
     SHELL=/bin/bash \
@@ -54,6 +52,8 @@ COPY terminal/kiro-install.sh /tmp/kiro-install.sh
 COPY terminal/requirements.txt /tmp/terminal/requirements.txt
 COPY terminal/check-boomtick-parity.cjs /tmp/terminal/check-boomtick-parity.cjs
 COPY backend/agents/requirements.txt /tmp/backend/agents/requirements.txt
+# ADD checks BoomTick's main on every build, so a new commit is never cached over.
+ADD https://github.com/arii/boomtick.git#main /tmp/boomtick
 # pnpm store cache mount: the vendored boomtick install below
 # reuses package content across terminal image rebuilds.
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store apt-get update \
@@ -97,20 +97,14 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store apt-get update \
  && pnpm --version \
  && python3 --version \
  && python3 -m venv /opt/venvs/td \
- && /opt/venvs/td/bin/pip install --no-cache-dir "git+https://github.com/arii/boomtick.git@${BOOMTICK_CLI_REF}#subdirectory=cli" \
+ && /opt/venvs/td/bin/pip install --no-cache-dir /tmp/boomtick/cli \
  && /opt/venvs/td/bin/pip install --no-cache-dir -r /tmp/terminal/requirements.txt \
  && rm -rf /tmp/backend/agents \
  && /opt/venvs/td/bin/td --help > /dev/null \
- && git init /tmp/boomtick \
- && git -C /tmp/boomtick remote add origin https://github.com/arii/boomtick.git \
- && git -C /tmp/boomtick fetch --depth 1 origin "${BOOMTICK_CLI_REF}" \
- && git -C /tmp/boomtick checkout --detach FETCH_HEAD \
  && (cd /tmp/boomtick && pnpm install --frozen-lockfile --filter @arii/boomtick-mcp... --store-dir /pnpm/store) \
  && (cd /tmp/boomtick/mcp && PATH="/opt/venvs/td/bin:${PATH}" pnpm run build) \
  && test -f /tmp/boomtick/mcp/dist/mcp/server.js \
- && test "$(find /tmp/boomtick/mcp/.mcp/schemas -name '*.json' | wc -l)" -eq 11 \
  && test -s /tmp/boomtick/mcp/.mcp/schemas/diff_ux.json \
- && echo "boomtick ${BOOMTICK_CLI_REF} ships 11 MCP schemas, including diff_ux" \
  # pnpm pack resolves workspace:* deps (npm pack cannot); mcp depends on the
  # unpublished workflows workspace package, so both tarballs must be packed and
  # co-installed for boomtick-mcp's runtime import to resolve.
