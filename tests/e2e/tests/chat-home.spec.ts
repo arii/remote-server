@@ -20,7 +20,7 @@ test.describe('home', () => {
 
   for (const { width, height } of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
     test(`Now fits at ${width}px`, async ({ browser }, testInfo) => {
-      const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 2 });
+      const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 2, isMobile: width < 700, hasTouch: width < 700 });
       const shot = (name: string, fullPage = true) =>
         page.screenshot({ path: testInfo.outputPath(`${name}-${width}.png`), fullPage });
       await page.goto('/?mock=1');
@@ -28,12 +28,12 @@ test.describe('home', () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
       // The first thing to do shows without scrolling, on either screen.
       const firstRow = (await page.getByTestId('now-list').getByRole('listitem').first().boundingBox())!;
-      expect(firstRow.y).toBeLessThan(height / 2);
+      expect(firstRow.y).toBeLessThan(height / 3);
       await shot('now-first-screen', false);
       await shot('now');
       await page.getByTestId('now-issue-repos').locator('summary').first().click();
       await shot('now-repo-open');
-      await page.getByTestId('now-issue-tech-dancer-31').first().getByRole('button', { name: 'Fix with agent' }).click();
+      await page.getByTestId('now-issue-tech-dancer-31').getByRole('button', { name: 'Fix with agent' }).click();
       await expect(page.locator('#now-prompt')).toHaveValue(/In tech-dancer, fix issue #31/);
       await shot('now-fix-with-agent', false);
       await page.close();

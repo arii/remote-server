@@ -13,7 +13,7 @@ file. Symbol anchors (file + route/function name), never line numbers.
   (`fetchInbox('all')`, `nowPollMs`), whatever the picker says. "Do next"
   lists failures, then pull requests ready to merge, drafts to try and
   blocked ones; "To fix" lists issues labeled `ready` first, then every
-  open issue by repo without those labeled `hold` (`issuesByRepo`).
+  other open issue by repo without those labeled `hold` (`issuesByRepo`).
   "Fix with agent" only fills the prompt; nothing runs until Send. A row's action opens Review, Jobs or Chat on
   that row's repo. Server health, spending and checkouts sit in one closed
   block. Rows deferred in Review stay out.

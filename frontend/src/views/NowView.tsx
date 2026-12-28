@@ -649,11 +649,11 @@ export function NowPrRow({ pr, onReview }: { pr: NowPr; onReview: (repo: string)
 }
 
 // Open issues by repo, most first. Issues labeled hold are only
-// counted, never listed.
+// counted, and ready ones have their own list above.
 export function issuesByRepo(issues: NowIssue[]): Array<[string, NowIssue[]]> {
   const byRepo = new Map<string, NowIssue[]>();
   for (const issue of issues) {
-    if (issue.hold) continue;
+    if (issue.hold || issue.ready) continue;
     byRepo.set(issue.repo, [...(byRepo.get(issue.repo) ?? []), issue]);
   }
   return [...byRepo.entries()].sort((a, b) => b[1].length - a[1].length);
@@ -711,6 +711,7 @@ export function ToFixSection({ issues, onFix }: { issues: NowIssue[]; onFix: (is
           <NowIssueRow key={`${i.repo}-${i.number}`} issue={i} tagRepo onFix={onFix} />
         ))}
       />
+      {ready.length > 0 && ready.length < open && <p className="row-meta">The rest, by repo:</p>}
       <FoldedList
         testId="now-issue-repos"
         shown={5}
@@ -1358,18 +1359,6 @@ export default function NowView({
 
   return (
     <section data-testid="now-view">
-      <header className="page-head">
-        <div>
-          <h2>
-            Now{' '}
-            {data && (
-              <span className="head-stamp" title={formatStamp(data.updated_at)}>
-                Updated {relativeStamp(data.updated_at)}
-              </span>
-            )}
-          </h2>
-        </div>
-      </header>
       {error && (
         <div data-testid="now-error" role="alert">
           Couldn&apos;t load what needs you: {error}{' '}
@@ -1405,7 +1394,12 @@ export default function NowView({
       {data && (
         <div className="now-columns">
           <section aria-label="Do next" data-testid="now-attention">
-            <h2>Do next</h2>
+            <h2>
+              Do next{' '}
+              <span className="head-stamp" title={formatStamp(data.updated_at)}>
+                Updated {relativeStamp(data.updated_at)}
+              </span>
+            </h2>
             {groups.length === 0 && prs.length === 0 && (
               <NowEmptyState onRunCheck={() => onOpenSection?.('jobs')} />
             )}
