@@ -639,7 +639,7 @@ describe('now loading skeleton (issue #897)', () => {
     );
     expect(html).toContain('data-testid="now-loading"');
     expect(html).toContain('>Now<');
-    expect(html).toContain('Loading attention, pull requests, and jobs…');
+    expect(html).toContain('Loading failures, pull requests and issues…');
   });
 });
 
