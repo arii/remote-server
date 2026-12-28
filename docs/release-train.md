@@ -5,10 +5,8 @@ per file, or per failing check.
 
 ## What the rollup pins
 
-- `Dockerfile` + `terminal/Dockerfile`: `ARG BOOMTICK_CLI_REF` floats
-  on `main` (latest-only; the per-release pin was retired).
-- `.github/workflows/e2e.yml`: the `install boomtick td CLI` step pins
-  the same tag.
+- BoomTick isn't pinned: images, workflows and `twt` build from its `main`.
+  Rebuild the images to pick up a new commit.
 - `skills-lock.json`: repinned via `bash scripts/verify-skills.sh
   --repin`, then verified with the CI skills-lock job.
 - `backend/agents/requirements.txt`: `==` pins stay exact; LangChain on
