@@ -122,7 +122,7 @@ cd ~/boomtick
 python3 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip
-pip install -e .
+pip install -e cli
 
 # Node dependencies & MCP contracts build
 pnpm install
@@ -264,9 +264,9 @@ When working in this ecosystem, agents and developers must adhere to the three-t
 
 2. **Tier 2 (CLI Entrypoint — `td`):**
    - `td` is the unified binary entrypoint:
-     - `td doctor`: Full-stack runtime and diagnostic checks.
+     - `python3 -m dev_tools.maintenance doctor`: Full-stack runtime and diagnostic checks.
      - `td pr detect-conflicts`: Pull request conflict inspection.
-     - `td audit`: Code quality and dependency audit.
+     - `python3 -m dev_tools.maintenance audit-code`: Code quality audit.
 
 3. **Tier 3 (Raw Shell / Git Operations — Fallback Only):**
    - Bash/git commands should only be used when no higher-tier MCP or td command exists.
@@ -283,7 +283,7 @@ node -v    # v24.x
 pnpm -v    # 10.28.2
 
 # 2. Verify td CLI diagnostics
-td doctor
+python3 -m dev_tools.maintenance doctor
 
 # 3. Verify the shared servers
 agy mcp list
@@ -329,7 +329,7 @@ the linker from a worktree still links to the primary checkout.
 `/srv/repos/skills`, the linker adds skills from its `skills/` directory.
 Public provisioning never fetches that checkout or requires its credentials.
 
-- Skills whose `.agents/skills/<name>` is git-tracked (such as `swarm`) are never
+- Skills whose `.agents/skills/<name>` is git-tracked are never
   overwritten by provisioning, and local `verify-skills.sh` and `--repin` leave
   them alone. Their lock pins record the upstream copy for `--check-upstream`.
   Local verify prints `TRACKED-DRIFT` (a warning, never a failure) when the

@@ -131,8 +131,8 @@ Historical migration material includes [Pi setup](docs/pi-setup.md),
 [DeepAgents direction](docs/deepagents.md) and
 [LangChain migration notes](docs/langchain-execution-guide.md). These retain
 old Pi/session and cutover descriptions. Use the current source above for
-what Buttons runs, not their historical rollout status. Archived material
-is under `docs/archive/` and proposals under `docs/specs/`.
+what Buttons runs, not their historical rollout status. Proposals are
+under `docs/specs/`.
 
 ## Security boundaries
 
