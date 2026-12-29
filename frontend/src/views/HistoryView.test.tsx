@@ -221,6 +221,8 @@ describe('ledger noise filter and inline status (issue #964)', () => {
     expect(isSkipRow({ ...skip, tone: 'muted' })).toBe(true);
     expect(isSkipRow(failedSkip)).toBe(false);
     expect(isSkipRow(good)).toBe(false);
+    expect(isSkipRow({ ...skip, summary: 'Webhook — skipped: tree dirty' })).toBe(true);
+    expect(isSkipRow({ ...skip, summary: 'Webhook — fix(ci): run the skipped tests (#7)' })).toBe(false);
   });
 
   it('maps tones to edge classes, muted to none', () => {

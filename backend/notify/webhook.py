@@ -240,6 +240,28 @@ def _skip_detail(reason, observed):
     return f"skipped: {reason} \u2014 behind by {lag} (local changes)"
 
 
+def _pulled(git, env, old_head, fallback):
+    """What a pull brought in: the newest commit's subject, plus how
+    many came with it. git's own last line only counts files."""
+    try:
+        out = subprocess.run(
+            git + ["log", "--format=%s", f"{old_head}..HEAD"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=30,
+            text=True,
+            env=env,
+        ).stdout
+    except Exception:
+        return fallback
+    subjects = out.splitlines()
+    if not subjects or not subjects[0].strip():
+        return fallback
+    more = len(subjects) - 1
+    tail = f" and {more} more commit{'' if more == 1 else 's'}" if more else ""
+    return subjects[0].strip()[:160] + tail
+
+
 def _heal_or_skip_dirty(git, env, target, old_head, observed):
     """Dirty-tree rung (#855): stash-and-pull, unstash-or-hold.
 
@@ -264,12 +286,12 @@ def _heal_or_skip_dirty(git, env, target, old_head, observed):
             if res["outcome"] == webhook_heal.HEAL_ROUND_TRIP
             else "untracked files kept"
         )
-        return (
-            True,
-            f"healed: {res['merge_line']} ({how})"[:200],
-            res["advanced"],
-            observed,
+        pulled = (
+            _pulled(git, env, old_head, res["merge_line"])
+            if res["advanced"]
+            else res["merge_line"]
         )
+        return True, f"healed: {pulled} ({how})"[:200], res["advanced"], observed
     base = _skip_detail("tree dirty", observed)
     return (
         True,
@@ -401,6 +423,8 @@ def webhook_pull(path):
             except Exception:
                 new_head = None
             advanced = bool(old_head and new_head and old_head != new_head)
+            if advanced:
+                detail = _pulled(git, env, old_head, detail)
         except Exception as exc:
             ok, detail, advanced = False, str(exc)[:200], False
     return ok, detail, advanced, observed
