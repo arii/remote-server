@@ -944,6 +944,7 @@ describe('now live cadence', () => {
     expect(nowPollMs(3)).toBe(15000);
     expect(nowPollMs(1)).toBe(15000);
     expect(nowPollMs(0)).toBe(60000);
+    expect(nowPollMs(0, 1)).toBe(15000);
   });
 });
 

@@ -17,6 +17,7 @@ import NowView, {
   lastDeployAt,
   mergeServerSnoozed,
   NowEmptyState,
+  nameSome,
   NowPrRow,
   partitionAttention,
   reconcileSnoozed,
@@ -391,12 +392,24 @@ describe('repo context (issue #930)', () => {
 
 describe('guided empty state (issue #809)', () => {
   it('explains what lands here with a run-a-check action', () => {
-    const html = renderToStaticMarkup(<NowEmptyState onRunCheck={() => {}} />);
+    const html = renderToStaticMarkup(<NowEmptyState unchecked={0} onRunCheck={() => {}} />);
     expect(html).toContain('data-testid="now-empty"');
     expect(html).toContain('Nothing queued right now');
     expect(html).toContain('Failures, approvals and open pull requests will land here.');
     expect(html).toContain('data-testid="now-empty-jobs"');
     expect(html).toContain('>Run a check<');
+  });
+
+  it('never says nothing is queued while a repo is missing', () => {
+    const html = renderToStaticMarkup(<NowEmptyState unchecked={2} onRunCheck={() => {}} />);
+    expect(html).not.toContain('Nothing queued');
+    expect(html).toContain('Nothing found in the repos checked so far. 2 are missing.');
+  });
+
+  it('names a few unchecked repos and counts the rest', () => {
+    expect(nameSome(['a', 'b'])).toBe('a, b');
+    expect(nameSome(['a', 'b', 'c', 'd', 'e'])).toBe('a, b, c, d, e');
+    expect(nameSome(['a', 'b', 'c', 'd', 'e', 'f'])).toBe('a, b, c, d and 2 more');
   });
 });
 

@@ -52,6 +52,7 @@ export function loadInbox(): InboxFeed {
       { repo: 'tech-dancer', number: 8, title: 'Someday: new theme', url: 'https://example.invalid/issue/8', hold: true, ready: false },
     ],
     unchecked: [],
+    older: [],
   };
 }
 
@@ -66,5 +67,6 @@ export function loadInboxEmpty(): InboxFeed {
     prs: [],
     issues: [],
     unchecked: [],
+    older: [],
   };
 }
