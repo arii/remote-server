@@ -102,3 +102,20 @@ test.describe('home', () => {
     }
   });
 });
+
+test('an open tab offers a reload once the server has a new build', async ({ page }) => {
+  await page.clock.install();
+  await page.goto('/');
+  await expect(page.getByTestId('nav-now')).toBeVisible();
+  await page.clock.runFor(61_000);
+  await expect(page.getByTestId('new-build')).toHaveCount(0);
+
+  await page.route((url) => url.pathname === '/', async (route) => {
+    const response = await route.fetch();
+    const html = (await response.text()).replace(/index-[\w-]+\.js/, 'index-newbuild.js');
+    await route.fulfill({ response, body: html });
+  });
+  await page.clock.runFor(61_000);
+  await expect(page.getByTestId('new-build')).toContainText('A newer version of Buttons is ready');
+  await expect(page.getByTestId('new-build').getByRole('button', { name: 'Reload' })).toBeVisible();
+});
