@@ -1099,7 +1099,9 @@ export default function NowView({
   // A row names its own repo, so its action never lands on the
   // picked one.
   onAskAgent: (seed: string, repo?: string) => void;
-  onOpenTab: (tab: AttentionNavTab) => void;
+  // forRepo: the alert's own repo, so the tab opens on that repo
+  // and not on whichever repo the picker happens to show.
+  onOpenTab: (tab: AttentionNavTab, forRepo?: string) => void;
   // History deep link (issue #930): opens History with its search
   // seeded.
   onOpenHistoryQuery: (query: string) => void;
@@ -1366,7 +1368,7 @@ export default function NowView({
         }}
         onError={setError}
         onSection={(s) => onOpenSection?.(s, item.repo)}
-        onTab={(t) => onOpenTab(t)}
+        onTab={(t) => onOpenTab(t, item.repo)}
         onAskAgent={(seed) => onAskAgent(seed, item.repo)}
         onSnooze={(target, m) => void onSnooze(target, m)}
       />
