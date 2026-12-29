@@ -1450,10 +1450,15 @@ export default function NowView({
         </p>
       )}
       {!isRollupRepo(repo) && (
-        <p className="row-meta" data-testid="now-scope">
-          {onlyPicked ? `Showing ${repo} only.` : 'Now covers every repo, not only the one picked above.'}{' '}
-          <button type="button" data-testid="now-scope-toggle" onClick={() => setOnlyPicked((v) => !v)}>
-            {onlyPicked ? 'Show every repo' : `Show ${repo} only`}
+        <p className="row-meta now-scope" data-testid="now-scope">
+          {onlyPicked ? `Only ${repo} shown.` : 'Every repo shown.'}{' '}
+          <button
+            type="button"
+            className="repo-chip link-chip"
+            data-testid="now-scope-toggle"
+            onClick={() => setOnlyPicked((v) => !v)}
+          >
+            {onlyPicked ? 'Show every repo' : `Show only ${repo}`}
           </button>
         </p>
       )}
