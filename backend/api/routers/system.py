@@ -44,6 +44,8 @@ class StackChecks(BaseModel):
     form_responses_1: LedgerSheetCheck
     twt_models: StackCheck
     twt_receipts: StackCheck
+    # Absent from a terminal checkout older than this check.
+    twt_spend_limits: StackCheck | None = None
     terminal_td_mcp_parity: StackCheck
 
 
@@ -88,7 +90,9 @@ def stack_health() -> StackHealth | JSONResponse:
     sheet = report.checks.form_responses_1
     if sheet.status == "ok" and (sheet.PENDING is None or sheet.FAILED is None):
         raise HTTPException(503, "S5 stack health report omitted Ledger counts.")
-    healthy = all(check.status == "ok" for _, check in report.checks)
+    healthy = all(
+        check.status == "ok" for _, check in report.checks if check is not None
+    )
     if (result.returncode == 0) != healthy or (report.status == "ok") != healthy:
         raise HTTPException(503, "S5 stack health report had inconsistent status.")
     if not healthy:

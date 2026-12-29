@@ -539,6 +539,7 @@ interface StackHealthResponse {
     form_responses_1: StackCheck & { PENDING: number | null; FAILED: number | null };
     twt_models: StackCheck;
     twt_receipts: StackCheck;
+    twt_spend_limits?: StackCheck | null;
     terminal_td_mcp_parity: StackCheck;
   };
 }

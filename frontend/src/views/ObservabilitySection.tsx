@@ -35,14 +35,14 @@ export function StackHealth() {
             <p>
               Agent Ledger: {ledger.status === 'ok' ? `PENDING ${ledger.PENDING} · FAILED ${ledger.FAILED}` : 'Counts unavailable'}
               {' · '}Docs OAuth: {status([checks.google_oauth_refresh, checks.agent_ledger_inbox, checks.factory_plan_tracker])}
-              {' · '}TwT: {status([checks.twt_models, checks.twt_receipts])}
+              {' · '}TwT: {status([checks.twt_models, checks.twt_receipts, ...(checks.twt_spend_limits ? [checks.twt_spend_limits] : [])])}
               {' · '}MCP Parity: {status([checks.terminal_td_mcp_parity])}
             </p>
             {snapshot.status === 'error' && (
               <div role="alert">
                 S5 stack health check failed.
                 <ul>
-                  {Object.entries(checks).filter(([, check]) => check.status !== 'ok').map(([name, check]) => (
+                  {Object.entries(checks).flatMap(([name, check]) => (check && check.status !== 'ok' ? [[name, check] as const] : [])).map(([name, check]) => (
                     <li key={name}>{name.replace(/_/g, ' ')}: {check.diagnostic ?? check.status}</li>
                   ))}
                 </ul>
