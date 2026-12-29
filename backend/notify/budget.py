@@ -113,10 +113,10 @@ def _fire_budget_watch(now: float, sender) -> bool:
         return False
     remaining = max(0.0, cap - spent)
     if band == "blocked":
-        title = "Spend cap reached — metered calls blocked"
+        title = "Spend cap reached — direct Nebius and OpenRouter calls blocked"
         message = (
             f"{_usd(spent)} of {_usd(cap)} cap spent. "
-            "The next metered call will refuse until the cap is "
+            "The next direct call will refuse until the cap is "
             "raised or spend is cleared."
         )
         priority = "high"
@@ -125,7 +125,7 @@ def _fire_budget_watch(now: float, sender) -> bool:
         message = (
             f"{_usd(spent)} of {_usd(cap)} cap spent "
             f"({_usd(remaining)} remaining). "
-            "Metered calls will be refused at 100%."
+            "Direct Nebius and OpenRouter calls will be refused at 100%."
         )
         priority = "default"
     try:

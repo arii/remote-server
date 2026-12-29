@@ -24,8 +24,12 @@ The tracked `twt.defaults.env` enables Groq, NVIDIA, OpenRouter, SambaNova,
 Cloudflare, Google, and Nebius, and sets a $5.00 UTC-day cap
 (`TWT_DAILY_BUDGET_USD`) and a $1.00 session cap (`TWT_SESSION_CAP_USD`).
 A key set in `twt.env` replaces the default. TwT reserves each paid attempt
-against the configured UTC-day cap before dispatch. Factory routing prefers eligible free catalog
-rows, then paid Google, then paid Nebius.
+against the configured UTC-day cap before dispatch, and refuses one whose cost
+it cannot bound. That cap is the only spending limit on chats through the TwT
+socket: `NEBIUS_SPEND_CAP_USD` covers direct Nebius and OpenRouter calls, and
+any TwT gateway reached without the socket. The session cap needs an
+`X-Session-Id` header, which Buttons chats do not send today. Factory routing
+prefers eligible free catalog rows, then paid Google, then paid Nebius.
 Recreate only `twt` when changing its environment,
 with the queue idle. The service does not accept a static strong-model
 list: `route:strong` selects eligible models from the live catalog.
@@ -83,8 +87,8 @@ Zero-priced free attempts cost zero even when errors omit token usage.
 
 Hosted ledger costs use TwT's `x-cost-usd` header or `usage.cost`.
 Coder trace aggregation preserves the reported cost. Missing, partial,
-negative, or non-finite costs remain unknown and fail the spend gate
-closed rather than being repriced from the gateway's dynamic model name.
+negative, or non-finite costs remain unknown and block direct provider calls
+rather than being repriced from the gateway's dynamic model name.
 HTTP errors also retain TwT's cost headers in the ledger, independently
 of whether completion token usage is available.
 

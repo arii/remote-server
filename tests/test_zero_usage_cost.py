@@ -16,7 +16,9 @@ import tempfile
 import unittest
 from unittest import mock
 
+from backend.agents import deep_chat
 from backend.shared import ledger
+from backend.shared import model_router
 from backend.shared.cli import repo_root
 
 _SCRIPT = os.path.join(repo_root(), "backend", "shared", "runs.py")
@@ -187,6 +189,82 @@ class PrefixedOpenRouterUsageMissing(unittest.TestCase):
                 self.assertIsNone(entry["cost_usd"])
                 self.assertTrue(entry["metered"])
                 self.assertEqual(spend["unknown"], 1)
+
+
+class SpendLimitPerPath(unittest.TestCase):
+    """The lifetime cap gates direct calls; TwT over its socket has a daily budget."""
+
+    UNRATED = {"provider": None, "usage": {"input_tokens": 5}}
+    FAILED_CHAT = row("twt:default", "twt")
+    OVER_CAP = {"model": "twt:default", "metered": True, "cost_usd": 29.88}
+
+    def _resolve(self, rows, prefer=None, **env):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "ledger.jsonl")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.writelines(json.dumps(entry) + "\n" for entry in rows)
+            env = {
+                "EVAL_LEDGER": path,
+                "DEEP_AGENT_STATE_DIR": tmp,
+                "TWT_BASE_URL": "http://twt/v1",
+                "NEBIUS_API_KEY": "test-only-placeholder",
+                "NEBIUS_MODEL": "zai-org/GLM-5.3-Flash",
+                "OPENROUTER_API_KEY": "test-only-placeholder",
+                "OPENROUTER_MODEL": "openrouter/free",
+                "NEBIUS_SPEND_CAP_USD": "2.00",
+                **env,
+            }
+            with mock.patch.dict(os.environ, env, clear=True):
+                return model_router.resolve_llm(prefer=prefer)["provider"]
+
+    def test_history_never_blocks_twt_over_its_socket(self):
+        for entry in (self.UNRATED, self.FAILED_CHAT, self.OVER_CAP):
+            with self.subTest(entry=entry):
+                self.assertEqual(
+                    self._resolve([entry], TWT_UDS="/run/twt/gateway.sock"), "twt"
+                )
+
+    def test_every_other_metered_path_keeps_the_lifetime_cap(self):
+        paths = (
+            ("nebius", {"TWT_UDS": "/run/twt/gateway.sock"}),
+            ("openrouter", {"TWT_UDS": "/run/twt/gateway.sock"}),
+            ("twt", {}),  # TCP: that gateway may have no daily budget
+        )
+        for prefer, env in paths:
+            for entry, reason in (
+                (self.UNRATED, "unverifiable"),
+                (self.OVER_CAP, "cap hit"),
+            ):
+                with self.subTest(prefer=prefer, reason=reason):
+                    with self.assertRaisesRegex(RuntimeError, reason):
+                        self._resolve([entry], prefer=prefer, **env)
+
+    def test_compose_gives_the_socket_gateway_a_daily_budget(self):
+        with open(os.path.join(repo_root(), "twt.defaults.env")) as handle:
+            defaults = dict(
+                line.strip().split("=", 1)
+                for line in handle
+                if "=" in line and not line.startswith("#")
+            )
+        self.assertGreater(float(defaults["TWT_DAILY_BUDGET_USD"]), 0)
+        with open(os.path.join(repo_root(), "docker-compose.yml")) as handle:
+            gateway = handle.read().split("\n  twt:\n", 1)[1]
+        self.assertIn("- twt.defaults.env", gateway.split("\nvolumes:", 1)[0])
+
+    def test_a_chat_over_the_daily_budget_only_retries_on_local_ollama(self):
+        refused = RuntimeError("daily budget: worst case cannot fit")
+        refused.status_code = 503  # what TwT answers when no attempt fits
+        hosted, local = mock.Mock(), mock.Mock()
+        hosted.invoke.side_effect = refused
+        twt = {"provider": "twt", "model": "default"}
+        ollama = {"provider": "ollama", "model": "qwen3:8b"}
+        with mock.patch.object(
+            deep_chat, "build_model", return_value=(local, ollama)
+        ) as build:
+            answer, _ = deep_chat._invoke_with_failover(hosted, twt, ["hi"])
+        build.assert_called_once_with(prefer="ollama")
+        self.assertIs(answer, local.invoke.return_value)
+        hosted.invoke.assert_called_once()
 
 
 if __name__ == "__main__":

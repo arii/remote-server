@@ -162,13 +162,13 @@ def _owns_receipts(row):
     return llm_call is not False and (llm_call is True or row.get("metered") is True)
 
 
-def merge_receipts(ids, receipts, run_id, started, *, local_ids=(), invalid_bounds=()):
+def merge_receipts(ids, receipts, run_id, started, *, invalid_bounds=()):
     """Refresh only identified rows; add missing receipts, never a cost delta."""
     path = Path(ledger.current_path())
     path.parent.mkdir(parents=True, exist_ok=True)
     with ledger.locked(path):
         return _merge_receipts_locked(
-            path, ids, receipts, run_id, started, set(local_ids), set(invalid_bounds)
+            path, ids, receipts, run_id, started, set(invalid_bounds)
         )
 
 
@@ -273,9 +273,7 @@ def ledger_receipts(ids, receipts):
     return promoted
 
 
-def _merge_receipts_locked(
-    path, ids, receipts, run_id, started, local_ids, invalid_bounds
-):
+def _merge_receipts_locked(path, ids, receipts, run_id, started, invalid_bounds):
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     with os.fdopen(fd, "r+", encoding="utf-8") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
@@ -308,14 +306,14 @@ def _merge_receipts_locked(
                         "ts": time.time(),
                         "script": "twt_receipts.py",
                         "model": "default",
-                        "provider": "ollama" if trace_id in local_ids else "twt",
+                        "provider": "twt",
                         "thread_id": run_id,
                         "duration_s": round(time.time() - started, 1),
                         "tool_calls": [],
                         "tool_results": [],
                         "usage": {"twt_trace_ids": [trace_id]},
                         "cost_usd": None,
-                        "metered": trace_id not in local_ids,
+                        "metered": True,
                         "final_preview": "",
                         "extra": {
                             "llm_call": True,
@@ -337,19 +335,7 @@ def _merge_receipts_locked(
                 and row.get("cost_basis") != "upper_bound"
             ):
                 continue
-            missing_local = (trace_ids & local_ids) - receipts.keys()
-            found = [
-                {"cost_complete": True, "cost_usd": 0.0}
-                if trace_id in missing_local
-                else receipts.get(trace_id)
-                for trace_id in trace_ids
-            ]
-            if missing_local:
-                row.setdefault("extra", {})["twt_local_receipt_missing"] = sorted(
-                    missing_local
-                )
-            else:
-                row.setdefault("extra", {}).pop("twt_local_receipt_missing", None)
+            found = [receipts.get(trace_id) for trace_id in trace_ids]
             charges = [receipt_cost(receipt) for receipt in found]
             complete = all(charge is not None for charge in charges)
             if (
@@ -374,13 +360,9 @@ def _merge_receipts_locked(
             reserved = any(
                 receipt.get("cost_complete") is not True for receipt in found
             )
-            if trace_ids.issubset(local_ids):
-                if cost != 0:
-                    raise ValueError("Local TwT receipt reported paid cost")
-                row.update(provider="ollama", metered=False)
             prompt = sum(receipt.get("prompt_tokens") or 0 for receipt in found)
             completion = sum(receipt.get("completion_tokens") or 0 for receipt in found)
-            if not missing_local and not reserved:
+            if not reserved:
                 row["usage"].update(
                     input_tokens=prompt,
                     output_tokens=completion,
@@ -420,7 +402,6 @@ class ReceiptRun:
         self.started = time.time()
         self.uds = twt_transport.uds_path()
         self.ids = set()
-        self.local_ids = set()
         self.lock = threading.Lock()
         self.stopped = False
         self.settled = False
@@ -537,13 +518,7 @@ class ReceiptRun:
             except Exception as error:
                 failure = type(error).__name__
                 break
-            if (
-                all(
-                    trace_id in receipts or trace_id in self.local_ids
-                    for trace_id in pending
-                )
-                or clock() >= deadline
-            ):
+            if all(trace_id in receipts for trace_id in pending) or clock() >= deadline:
                 break
             pending -= {
                 trace_id
@@ -552,7 +527,7 @@ class ReceiptRun:
             }
             sleep(min(1, max(0, deadline - clock())))
         if failure is None and missing_ceiling is not None:
-            for trace_id in missing_ceiling.keys() - receipts.keys() - self.local_ids:
+            for trace_id in missing_ceiling.keys() - receipts.keys():
                 bound = missing_ceiling[trace_id]
                 receipts[trace_id] = {
                     "trace_id": trace_id,
@@ -567,7 +542,6 @@ class ReceiptRun:
                 receipts,
                 self.run_id,
                 self.started,
-                local_ids=self.local_ids,
                 invalid_bounds=invalid_bounds,
             )
         except Exception as error:
@@ -577,7 +551,7 @@ class ReceiptRun:
         if missing:
             self.error = failure or "unsettled TwT receipts"
             if failure is None and missing_ceiling is not None:
-                unbounded = sorted(set(missing) - receipts.keys() - self.local_ids)
+                unbounded = sorted(set(missing) - receipts.keys())
                 if unbounded:
                     self.error = (
                         "missing TwT receipt and request ceiling: "
@@ -589,7 +563,6 @@ class ReceiptRun:
             json.dump(
                 {
                     "trace_ids": ids,
-                    "local_trace_ids": sorted(self.local_ids),
                     "missing": missing,
                     "error": self.error,
                     "receipts": list(receipts.values()),
@@ -629,9 +602,6 @@ def main():
     scope.started = entries[0]["started"]
     scope.uds = entries[0].get("uds")
     scope.ids = {entry["trace_id"] for entry in entries}
-    scope.local_ids = {
-        entry["trace_id"] for entry in entries if entry.get("local_only") is True
-    }
     scope.reconcile()
     return int(bool(scope.error))
 

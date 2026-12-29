@@ -875,9 +875,9 @@ export function budgetLine(budget: BudgetStatus): string {
     // fired so this line and the Auto block never contradict.
     const reason = budget.blocked_reason ?? (budget.unknown > 0 ? 'unverifiable' : 'cap_hit');
     if (reason === 'unverifiable') {
-      return `Metered spend unverifiable — ${budget.unknown} run${budget.unknown === 1 ? '' : 's'} without a rate; metered calls blocked (${usd(budget.spent_usd)} of ${usd(budget.cap_usd)} cap)`;
+      return `Metered spend unverifiable — ${budget.unknown} run${budget.unknown === 1 ? '' : 's'} without a rate; direct Nebius and OpenRouter calls blocked (${usd(budget.spent_usd)} of ${usd(budget.cap_usd)} cap)`;
     }
-    return `Budget cap hit — metered calls blocked (${usd(budget.spent_usd)} of ${usd(budget.cap_usd)} used)`;
+    return `Budget cap hit — direct Nebius and OpenRouter calls blocked (${usd(budget.spent_usd)} of ${usd(budget.cap_usd)} used)`;
   }
   return `Budget ${usd(budget.remaining_usd ?? 0)} left of ${usd(budget.cap_usd)}`;
 }
