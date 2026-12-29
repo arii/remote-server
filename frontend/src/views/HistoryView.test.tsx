@@ -305,3 +305,18 @@ describe('one History list', () => {
     expect(html).toContain('data-testid="history-search"');
   });
 });
+
+describe('last pull lines', () => {
+  it('match the repo scope the page uses', async () => {
+    const { inRepoScope, lastPullLines } = await import('./historyUtils');
+    const lines = lastPullLines(
+      {
+        'arii/tech-dancer': { at: 90, ok: true, advanced: false, detail: '', skip_reason: 'diverged' },
+        'arii/remote-server': { at: 95, ok: true, advanced: true, detail: '' },
+      },
+      100,
+    );
+    expect(lines.filter((l) => inRepoScope(l.repo, 'remote-server')).map((l) => l.repo)).toEqual(['arii/remote-server']);
+    expect(lines.filter((l) => inRepoScope(l.repo, ''))).toHaveLength(2);
+  });
+});
