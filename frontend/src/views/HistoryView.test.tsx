@@ -280,3 +280,28 @@ describe('ledger noise filter and inline status (issue #964)', () => {
     expect(html).toContain('×2');
   });
 });
+
+describe('one History list', () => {
+  it('merges the deeper pull read into the newest events, each once, newest first', async () => {
+    const { mergeEntries } = await import('./HistoryView');
+    const recent = [
+      { kind: 'run', ts: 30, detail: 'job' },
+      { kind: 'webhook', ts: 20, repo: 'arii/r', detail: 'fix(a) (#2)' },
+    ];
+    const pulls = [
+      { kind: 'webhook', ts: 20, repo: 'arii/r', detail: 'fix(a) (#2)' },
+      { kind: 'webhook', ts: 5, repo: 'arii/r', detail: 'fix(briefing) (#1)' },
+    ];
+    expect(mergeEntries(recent, pulls).map((e) => e.detail)).toEqual([
+      'job',
+      'fix(a) (#2)',
+      'fix(briefing) (#1)',
+    ]);
+  });
+
+  it('has no second Activity list', () => {
+    const html = renderToStaticMarkup(<HistoryView repo="r" />);
+    expect(html).not.toContain('timeline-view');
+    expect(html).toContain('data-testid="history-search"');
+  });
+});
