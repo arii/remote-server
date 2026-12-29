@@ -1596,7 +1596,7 @@ export function fetchPiProgress(rid: string): Promise<PiProgressResponse> {
   return getJson<PiProgressResponse>(`api/pi-progress/${encodeURIComponent(rid)}`);
 }
 
-export type ChatBackend = 'auto' | 'local' | 'cloud';
+export type ChatBackend = 'auto' | 'cloud';
 
 export interface RouteHintResponse {
   ok: boolean;

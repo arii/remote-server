@@ -684,20 +684,16 @@ describe('chat typing indicator', () => {
 describe('chat backend picker', () => {
   const noop = () => {};
 
-  it('offers Auto / Local only / Cloud allowed', () => {
-    expect(CHAT_BACKEND_OPTIONS.map((o) => o.value)).toEqual(['auto', 'local', 'cloud']);
-    expect(CHAT_BACKEND_OPTIONS.map((o) => o.label)).toEqual([
-      'Auto (default)',
-      'Local only',
-      'Cloud allowed',
-    ]);
+  it('offers Auto and Cloud allowed, with no local-only choice', () => {
+    expect(CHAT_BACKEND_OPTIONS.map((o) => o.value)).toEqual(['auto', 'cloud']);
+    expect(CHAT_BACKEND_OPTIONS.map((o) => o.label)).toEqual(['Auto (default)', 'Cloud allowed']);
   });
 
   it('renders the picker with Auto pressed by default', () => {
     const html = renderToStaticMarkup(<ChatView repo="r" seed={null} onSeedUsed={noop} />);
     expect(html).toContain('data-testid="chat-backend-picker"');
     expect(html).toContain('data-testid="chat-backend-auto"');
-    expect(html).toContain('data-testid="chat-backend-local"');
+    expect(html).not.toContain('data-testid="chat-backend-local"');
     expect(html).toContain('data-testid="chat-backend-cloud"');
     expect(html).toContain('aria-pressed="true"');
   });
