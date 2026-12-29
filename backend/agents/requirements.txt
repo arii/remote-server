@@ -10,9 +10,9 @@
 # 1.0 LTS line or newer, langchain-core is pinned explicitly (not left
 # to transitive resolution), no langchain-community catch-all (dedicated
 # langchain-* integration packages only).
-deepagents==0.7.56
+deepagents==0.7.57
 langchain==1.7.1
-langchain-core==1.9.6
+langchain-core==1.9.7
 langchain-openai==1.8.11
 langchain-ollama==1.2.0
 # Embedding backend for the td RAG index build (#1094): boomtick's
