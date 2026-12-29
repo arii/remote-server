@@ -50,6 +50,7 @@ import ReviewView, {
   prTitleRefs,
   rebaseIssueSeed,
   repairIssueSeed,
+  ciInMeta,
   mergeBadge,
   openIssueUrl,
   parseBulkRowKey,
@@ -254,6 +255,12 @@ describe('merge badge', () => {
 
   it('reads merge-clean when nothing blocks', () => {
     expect(mergeBadge(clean)).toBe('merge-clean');
+  });
+
+  it('leaves CI out of the meta line when the badge already names it', () => {
+    expect(ciInMeta(clean)).toBe(' · CI passing');
+    expect(ciInMeta({ ...clean, ciStatus: 'failing', ciLabel: 'failing' })).toBe('');
+    expect(ciInMeta({ ...clean, reviewDecision: 'CHANGES_REQUESTED' })).toBe(' · CI passing');
   });
 
   it('names the first block reason', () => {
