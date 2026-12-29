@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 import subprocess
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -156,11 +160,68 @@ def _git_run(run, cmd: list[str], path: Path, timeout: int = 30):
     )
 
 
+logger = logging.getLogger(__name__)
+
+# How long one answer about archived repos is kept, and how soon to ask
+# again after GitHub could not be read.
+ARCHIVED_TTL = 900.0
+ARCHIVED_RETRY = 60.0
+_archived_lock = threading.Lock()
+_archived: dict[str, Any] = {"names": frozenset(), "next": 0.0}
+
+
+def archived_repo_names(run=None, now: float | None = None) -> frozenset:
+    """Names of the signed-in account's repos that GitHub marks archived.
+
+    An archived repo is finished work. Its checkout can stay on disk, but
+    the console does not list it, read its pull requests or raise alerts
+    for it. When GitHub cannot be read the last answer stands and the
+    failure is logged: a repo is never hidden on a guess.
+    """
+    now = time.monotonic() if now is None else now
+    with _archived_lock:
+        if now < _archived["next"]:
+            return _archived["names"]
+        try:
+            proc = (run or subprocess.run)(
+                [
+                    "gh",
+                    "repo",
+                    "list",
+                    "--archived",
+                    "--json",
+                    "name",
+                    "--limit",
+                    "1000",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=30,
+                text=True,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError((proc.stderr or "").strip()[:200] or "gh failed")
+            names = frozenset(row["name"] for row in json.loads(proc.stdout or "[]"))
+        except Exception as exc:
+            logger.warning("archived repos: could not read GitHub: %s", exc)
+            _archived["next"] = now + ARCHIVED_RETRY
+            return _archived["names"]
+        _archived["names"] = names
+        _archived["next"] = now + ARCHIVED_TTL
+        return names
+
+
 def checkout_dirs(
-    repos_dir: Path | str | None = None, stack_dir: Path | str | None = None
+    repos_dir: Path | str | None = None,
+    stack_dir: Path | str | None = None,
+    archived: frozenset | None = None,
 ) -> list[tuple[str, Path]]:
     """(name, path) of every checkout, found without running git: the
-    stack checkout plus every repos-dir entry with a .git."""
+    stack checkout plus every repos-dir entry with a .git. Repos that
+    GitHub marks archived are left out. ``archived`` is a seam for
+    tests, and a call that names ``repos_dir`` does not ask GitHub."""
+    if archived is None:
+        archived = archived_repo_names() if repos_dir is None else frozenset()
     root = Path(repos_dir) if repos_dir is not None else get_repos_dir()
     stack = (
         Path(stack_dir)
@@ -178,6 +239,8 @@ def checkout_dirs(
         entries = []
     for name in entries:
         if name == "remote-server" or not REPO_NAME_RE.match(name):
+            continue
+        if name in archived:
             continue
         path = root / name
         git_path = path / ".git"
