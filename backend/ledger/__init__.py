@@ -90,7 +90,7 @@ def read(
     if source == "cli":
         rows = _read_cli_rows(kind, since)
         rows.sort(key=_ts_sort_key, reverse=True)
-        return rows[:limit]
+        return copy.deepcopy(rows[:limit])
     console = _read_console_rows(kind, since)
     if source == "console":
         return copy.deepcopy(console[-limit:][::-1])
@@ -204,15 +204,25 @@ def _normalize_cli_turn(entry: dict):
     }
 
 
-def _read_cli_rows(kind: str, since: float) -> list:
-    if kind != "all" and kind != "cli-turn":
-        return []
+# Normalized CLI turns, cached the same way as the console rows above.
+_cli_cache: tuple = (None, [])
+_cli_lock = threading.Lock()
+
+
+def _parsed_cli_rows() -> list:
+    global _cli_cache
     try:
-        with open(cli_ledger_path()) as f:
-            lines = f.readlines()
+        with _cli_lock:
+            path = cli_ledger_path()
+            stat = os.stat(path)
+            key = (path, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            if _cli_cache[0] == key:
+                return _cli_cache[1]
+            with open(path) as f:
+                lines = f.readlines()
     except Exception:
         return []
-    entries = []
+    rows = []
     for line in lines:
         try:
             e = json.loads(line)
@@ -221,12 +231,18 @@ def _read_cli_rows(kind: str, since: float) -> list:
         if not isinstance(e, dict):
             continue
         row = _normalize_cli_turn(e)
-        if row is None:
-            continue
-        if _dropped_by_since(row.get("ts"), since):
-            continue
-        entries.append(row)
-    return entries
+        if row is not None:
+            rows.append(row)
+    _cli_cache = (key, rows)
+    return rows
+
+
+def _read_cli_rows(kind: str, since: float) -> list:
+    if kind != "all" and kind != "cli-turn":
+        return []
+    return [
+        row for row in _parsed_cli_rows() if not _dropped_by_since(row.get("ts"), since)
+    ]
 
 
 def clear() -> bool:

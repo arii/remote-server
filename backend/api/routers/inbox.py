@@ -244,12 +244,15 @@ def _build_rollup() -> dict:
     seen: set = set()
     items = []
     prs = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
         issue_read = ex.submit(issues.rollup_issues)
+        # Orphans have no checkout, so there is only attention to read.
+        # They share the pool: read one after another, 12 orphans added
+        # about 20 s to a cold build on S5.
+        orphan_reads = ex.map(list_attention_items, orphans)
         reads = list(zip(known, ex.map(_read_repo, known)))
+        reads += [(name, (items, [])) for name, items in zip(orphans, orphan_reads)]
         issue_feed = issue_read.result()
-    # Orphans have no checkout, so there is only attention to read.
-    reads += [(name, (list_attention_items(name), [])) for name in orphans]
     unchecked = set(issue_feed["unchecked"])
     for name, (repo_items, rows) in reads:
         for item in repo_items:
@@ -311,6 +314,15 @@ def _build_rollup() -> dict:
 def rollup_inbox() -> dict:
     """All-repos rollup with SWR caching under the ALL_REPOS key."""
     return _INBOX_CACHE.read(ALL_REPOS, _build_rollup)
+
+
+def warm_rollup() -> None:
+    """Build the all-repos feed once at startup, so the first Now page
+    after a restart joins a build already under way. Never raises."""
+    try:
+        rollup_inbox()
+    except Exception as exc:
+        print(f"inbox: startup warm failed: {exc}", flush=True)
 
 
 @router.get("/inbox", response_model=InboxFeed)
