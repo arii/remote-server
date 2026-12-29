@@ -1486,3 +1486,8 @@ dialog.triage-drawer::backdrop { background: rgba(3, 7, 18, 0.55); }
 /* History: one search for the whole page, above both lists. */
 .history-search-bar { margin: 0.75rem 0; }
 .history-search-bar input { min-width: min(24rem, 70vw); }
+
+/* Now's scope line: one tight line, so the first alert stays in the
+   top third of a phone screen. */
+.now-scope { margin: 0 0 0.25rem; line-height: 1.3; }
+.now-scope .repo-chip { padding-block: 0; min-height: 0; }
