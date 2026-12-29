@@ -2263,21 +2263,32 @@ export default function ReviewView({
                   <div className="actions">
                     <RowActionButton action="Details" kind="pr" num={p.number} testid={`details-pr-${p.number}`} onClick={() => void selectPr(p.number)} />
                     <RowActionButton action="Defer" kind="pr" num={p.number} testid={`defer-pr-${p.number}`} onClick={() => void deferSelected('pr', p.number)} />
-                    <PrRowReviewActions
-                      pr={p}
-                      viewer={viewer}
-                      merging={merging.has(p.number)}
-                      reviewing={reviewing.has(p.number)}
-                      onMerge={(n) => void onMerge(n)}
-                      onApprove={(n) => void onApprove(n)}
-                      onApproveMerge={(n) => void onApproveMerge(n)}
-                    />
-                    <PrRowRequestChanges
-                      pr={p}
-                      busy={reviewing.has(p.number)}
-                      expanded={requestChangesFor === p.number}
-                      onToggle={(n) => setRequestChangesFor((prev) => (prev === n ? null : n))}
-                    />
+                    {/* A draft cannot be merged or approved. Three
+                        disabled buttons, each with its own reason,
+                        said that three times. */}
+                    {p.isDraft ? (
+                      <span className="row-meta" data-testid={`draft-note-${p.number}`}>
+                        Draft. Mark it ready for review on GitHub to merge it.
+                      </span>
+                    ) : (
+                      <>
+                        <PrRowReviewActions
+                          pr={p}
+                          viewer={viewer}
+                          merging={merging.has(p.number)}
+                          reviewing={reviewing.has(p.number)}
+                          onMerge={(n) => void onMerge(n)}
+                          onApprove={(n) => void onApprove(n)}
+                          onApproveMerge={(n) => void onApproveMerge(n)}
+                        />
+                        <PrRowRequestChanges
+                          pr={p}
+                          busy={reviewing.has(p.number)}
+                          expanded={requestChangesFor === p.number}
+                          onToggle={(n) => setRequestChangesFor((prev) => (prev === n ? null : n))}
+                        />
+                      </>
+                    )}
                   </div>
                   {requestChangesFor === p.number && (
                     <RequestChangesForm
