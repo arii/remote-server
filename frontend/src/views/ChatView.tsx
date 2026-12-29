@@ -806,6 +806,10 @@ export function runLatency(run: AgentRun): string {
 // `ollama · qwen3:8b` instead of repeating the prefix. Rows
 // without a known prefix show the model verbatim, no slot.
 function modelSlot(run: AgentRun): string {
+  // The receipt beats the request: "twt · default" was only the ask.
+  if (run.served && run.served.length > 0) {
+    return `${run.provider || 'twt'} → ${run.served.join(', ')}`;
+  }
   if (run.provider && run.model.startsWith(`${run.provider}:`)) {
     const short = run.model.slice(run.provider.length + 1);
     if (short) return `${run.provider} · ${short}`;

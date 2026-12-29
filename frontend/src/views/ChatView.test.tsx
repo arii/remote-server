@@ -754,6 +754,16 @@ describe('run provider/latency slots (issue #801)', () => {
     expect(meta).not.toContain('null');
   });
 
+  it('shows the route that answered when the receipt names it (#2020)', () => {
+    const meta = runMeta(pastRun({
+      model: 'twt:default', provider: 'twt', metered: true, cost_usd: 0.000771,
+      served: ['nebius:openai/gpt-oss-120b'],
+    }));
+    expect(meta).toContain('twt → nebius:openai/gpt-oss-120b');
+    expect(meta).not.toContain('default');
+    expect(meta).toContain('$0.0008');
+  });
+
   it('shows bare models verbatim without a provider slot', () => {
     const meta = runMeta(pastRun({ model: 'qwen3:8b', provider: null }));
     expect(meta).toContain('deep_chat.py · qwen3:8b · ok');
