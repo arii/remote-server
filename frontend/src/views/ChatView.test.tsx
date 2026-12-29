@@ -1309,7 +1309,7 @@ describe('live conversation persistence (issue #573)', () => {
 
   it('restores the conversation on mount instead of the empty prompt', () => {
     stubSessionStorage({
-      [CHAT_MESSAGES_KEY]: JSON.stringify([
+      [`${CHAT_MESSAGES_KEY}.r`]: JSON.stringify([
         { role: 'user', text: 'ping' },
         { role: 'assistant', text: 'pong' },
       ]),
@@ -1319,6 +1319,13 @@ describe('live conversation persistence (issue #573)', () => {
     expect(html).toContain('ping');
     expect(html).toContain('pong');
     expect(html).not.toContain('data-testid="chat-empty"');
+  });
+
+  it('keeps one conversation per repo', () => {
+    stubSessionStorage();
+    saveChatMessages([{ role: 'user', text: 'about backup' }], 'backup');
+    expect(loadChatMessages('backup')).toEqual([{ role: 'user', text: 'about backup' }]);
+    expect(loadChatMessages('glossy')).toEqual([]);
   });
 
   it('starts empty with no snapshot stored', () => {
@@ -1840,7 +1847,7 @@ describe('split console layout (issue #839)', () => {
     const fresh = renderToStaticMarkup(<ChatView repo="r" seed={null} onSeedUsed={noop} />);
     expect(fresh).toContain('data-testid="chat-prompt-chips"');
     stubSessionStorage({
-      [CHAT_MESSAGES_KEY]: JSON.stringify([
+      [`${CHAT_MESSAGES_KEY}.r`]: JSON.stringify([
         { role: 'user', text: 'hi' },
         { role: 'assistant', text: 'yo' },
       ]),

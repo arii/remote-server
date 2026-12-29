@@ -1308,16 +1308,23 @@ export function stripFailedRetryExchange(
 // mode) only drop persistence — the live conversation still works.
 export const CHAT_MESSAGES_KEY = 'buttons.chat.messages.v1';
 
+// A conversation belongs to one repo. With one shared key, a chat
+// about backup stayed on screen after switching to glossy, and the
+// next question went into backup's thread.
+function repoKey(base: string, repo: string): string {
+  return repo ? `${base}.${repo}` : base;
+}
+
 export function isChatMessage(value: unknown): value is ChatMessage {
   if (!value || typeof value !== 'object') return false;
   const m = value as Record<string, unknown>;
   return (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string';
 }
 
-export function loadChatMessages(): ChatMessage[] {
+export function loadChatMessages(repo = ''): ChatMessage[] {
   try {
     if (typeof sessionStorage === 'undefined') return [];
-    const raw = sessionStorage.getItem(CHAT_MESSAGES_KEY);
+    const raw = sessionStorage.getItem(repoKey(CHAT_MESSAGES_KEY, repo));
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -1327,10 +1334,10 @@ export function loadChatMessages(): ChatMessage[] {
   }
 }
 
-export function saveChatMessages(messages: ChatMessage[]): void {
+export function saveChatMessages(messages: ChatMessage[], repo = ''): void {
   try {
     if (typeof sessionStorage === 'undefined') return;
-    sessionStorage.setItem(CHAT_MESSAGES_KEY, JSON.stringify(messages));
+    sessionStorage.setItem(repoKey(CHAT_MESSAGES_KEY, repo), JSON.stringify(messages));
   } catch {
     // Persistence is best-effort; the live conversation still works.
   }
@@ -1343,29 +1350,29 @@ export function saveChatMessages(messages: ChatMessage[]): void {
 // writes, matching the message snapshot.
 export const CHAT_SESSION_KEY = 'buttons.chat.session.v1';
 
-export function loadChatSessionId(): string | null {
+export function loadChatSessionId(repo = ''): string | null {
   try {
     if (typeof sessionStorage === 'undefined') return null;
-    const raw = sessionStorage.getItem(CHAT_SESSION_KEY);
+    const raw = sessionStorage.getItem(repoKey(CHAT_SESSION_KEY, repo));
     return raw && raw.length > 0 ? raw : null;
   } catch {
     return null;
   }
 }
 
-export function saveChatSessionId(sessionId: string): void {
+export function saveChatSessionId(sessionId: string, repo = ''): void {
   try {
     if (typeof sessionStorage === 'undefined') return;
-    sessionStorage.setItem(CHAT_SESSION_KEY, sessionId);
+    sessionStorage.setItem(repoKey(CHAT_SESSION_KEY, repo), sessionId);
   } catch {
     // Persistence is best-effort; the live conversation still works.
   }
 }
 
-export function clearChatSessionId(): void {
+export function clearChatSessionId(repo = ''): void {
   try {
     if (typeof sessionStorage === 'undefined') return;
-    sessionStorage.removeItem(CHAT_SESSION_KEY);
+    sessionStorage.removeItem(repoKey(CHAT_SESSION_KEY, repo));
   } catch {
     // Persistence is best-effort; the live conversation still works.
   }
@@ -1816,13 +1823,13 @@ export default function ChatView({
   // the conversation. Mock mode starts empty; its effect below loads
   // the canned fixture instead.
   const [messages, setMessages] = useState<ChatMessage[]>(() =>
-    useMock() ? [] : loadChatMessages(),
+    useMock() ? [] : loadChatMessages(repo),
   );
   // Interrupted-turn banner (#1015): a persisted log ending on a
   // user message means the turn died mid-stream. Offer one-tap
   // resend instead of a silently dead prompt; cleared on send.
   const [interrupted, setInterrupted] = useState<string | null>(() =>
-    useMock() ? null : interruptedPrompt(loadChatMessages()),
+    useMock() ? null : interruptedPrompt(loadChatMessages(repo)),
   );
   // Stall auto-retry budget (#1015): exactly one automatic retry per
   // turn; reset on every fresh send.
@@ -2073,7 +2080,7 @@ export default function ChatView({
         // finished ones backfill. Unknown sessions stay on the
         // interrupted-resend banner.
         try {
-          const sid = loadChatSessionId();
+          const sid = loadChatSessionId(repo);
           if (sid && !cancelled) await resumeStoredTurn(sid, ctrl.signal, () => cancelled);
         } catch {
           // Resume is best-effort; the snapshot still renders.
@@ -2105,7 +2112,7 @@ export default function ChatView({
   // persists the empty list, which resets the store.
   useEffect(() => {
     if (useMock()) return;
-    saveChatMessages(settledChatMessages(messages));
+    saveChatMessages(settledChatMessages(messages), repo);
   }, [messages]);
 
   // Persist the composer draft across tab switches (#402): every
@@ -2356,11 +2363,11 @@ export default function ChatView({
     // covers tab-switch remounts; mock mode skips storage (pure mint).
     const sessionId = resolveChatSessionId(
       sessionRef.current,
-      useMock() ? null : loadChatSessionId(),
+      useMock() ? null : loadChatSessionId(repo),
       newSessionId,
     );
     sessionRef.current = sessionId;
-    if (!useMock()) saveChatSessionId(sessionId);
+    if (!useMock()) saveChatSessionId(sessionId, repo);
     setMessages((m) => [...m, { role: 'user', text }]);
     setPrompt('');
     if (useMock()) {
@@ -2462,7 +2469,7 @@ export default function ChatView({
     setDecided(null);
     setPhase(null);
     sessionRef.current = null;
-    if (!useMock()) clearChatSessionId();
+    if (!useMock()) clearChatSessionId(repo);
     promptRef.current?.focus();
   }
 
