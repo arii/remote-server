@@ -189,21 +189,27 @@ export function JobListItem({
 
 function JobsHeader({
   list,
+  repo,
   running,
   historyErrors,
   onRefresh,
 }: {
   list: JobRecord[];
+  repo: string;
   running: string | null;
   historyErrors: number | null;
   onRefresh: () => void;
 }) {
+  // Same scope as the list below: the header said "104 runs" over a
+  // list of four.
+  const mine = isRollupRepo(repo) ? list : list.filter((j) => inRepoScope(j.repo, repo));
   return (
     <header className="page-head">
       <div>
         <h3>Jobs</h3>
         <p className="row-meta">
-          {list.length} run{list.length === 1 ? '' : 's'}
+          {mine.length} run{mine.length === 1 ? '' : 's'}
+          {isRollupRepo(repo) ? '' : ` for ${repo}`}
           {historyErrors !== null ? ` · ${historyErrors} recent errors` : ''}
           {jobsListActive(list) || running ? ' · Live' : ''}
         </p>
@@ -1262,7 +1268,7 @@ export default function JobsView({
 
   return (
     <section data-testid="jobs-view">
-      <JobsHeader list={list} running={running} historyErrors={historyErrors} onRefresh={() => void guarded(load)} />
+      <JobsHeader list={list} repo={repo} running={running} historyErrors={historyErrors} onRefresh={() => void guarded(load)} />
       {error && (
         <p role="alert" data-testid="jobs-error">
           {error}
