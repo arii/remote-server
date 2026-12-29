@@ -85,21 +85,6 @@ while IFS='|' read -r name source skill_path want ref; do
   installed=$((installed + 1))
 done <<<"$entries"
 
-archive=""
-for name in ari-workspace-quickstart hostile-anti-slop-audit independent-tests remote-server-computer-browser td-tools; do
-  path="$SKILLS_DIR/$name"
-  [[ -d "$path" && ! -L "$path" ]] || continue
-  if git -C "$ROOT" ls-files --error-unmatch -- ".agents/skills/$name/SKILL.md" >/dev/null 2>&1; then
-    continue
-  fi
-  if [[ -z "$archive" ]]; then
-    archive="$(mktemp -d "$ROOT/.agents/legacy-skills.XXXXXX")"
-  fi
-  mv -- "$path" "$archive/"
-done
-if [[ -n "$archive" ]]; then
-  echo "provision-skills: preserved previously installed overlay copies at $archive"
-fi
 bash "$ROOT/scripts/verify-skills.sh" || fail "post-install verification failed"
 bash "$ROOT/scripts/setup-agent-skills.sh" || fail "agent-level skill setup failed"
 echo "provision-skills: $installed installed, $skipped already satisfied"

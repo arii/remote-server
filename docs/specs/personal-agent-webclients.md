@@ -53,7 +53,7 @@ New skills `claude-ask`, `chatgpt-ask`, (tentatively) `mistral-ask`:
   are agent-drivable; anything addressed to a real person still follows
   the approval rules (Gmail drafts / `[REVIEW]` docs, Ariel sends).
 - Respect the human-wheel gate: `PAUSED_BY_USER` blocks driving.
-- Log each ask to the Agent Ledger via `scripts/ledger_post.py` so web
+- Log each ask to the Agent Ledger via `/srv/repos/boomtick/scripts/agent_ledger.py` so web
   answers join the same audit trail as everything else.
 
 ## Rollout

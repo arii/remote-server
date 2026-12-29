@@ -34,16 +34,14 @@ done <<<"$locked"
 while IFS= read -r file; do
   [[ -n "$file" ]] && add_skill "$ROOT/${file%/SKILL.md}"
 done <<<"$tracked"
-if [[ -d "$BOOMTICK_SOURCE" ]]; then
-  for name in issue-coder actions-health-check add-boomtick-review; do
-    add_skill "$BOOMTICK_SOURCE/$name"
-  done
-fi
-for file in "$OVERLAY_SOURCE"/*/SKILL.md; do
+for file in "$BOOMTICK_SOURCE"/*/SKILL.md "$OVERLAY_SOURCE"/*/SKILL.md; do
   path="${file%/SKILL.md}"
-  if [[ -z "${skills[${path##*/}]:-}" ]]; then
-    add_skill "$path"
+  name="${path##*/}"
+  if [[ -n "${skills[$name]:-}" ]]; then
+    echo "setup-agent-skills: WARNING: skipped $path, ${skills[$name]} already provides $name" >&2
+    continue
   fi
+  add_skill "$path"
 done
 if [[ "${#skills[@]}" -eq 0 ]]; then
   echo "setup-agent-skills: no skills found in $SOURCE_DIR" >&2

@@ -16,8 +16,6 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TD_DIR="${TECH_DANCER_DIR:-${HOST_HOME:-/home/ari}/repos/tech-dancer}"
 [ ! -d "$TD_DIR" ] && [ -d "/srv/repos/tech-dancer" ] && TD_DIR="/srv/repos/tech-dancer"
-BT_DIR="${BOOMTICK_DIR:-${HOST_HOME:-/home/ari}/repos/boomtick}"
-[ ! -d "$BT_DIR" ] && [ -d "/srv/repos/boomtick" ] && BT_DIR="/srv/repos/boomtick"
 CHECK=0
 [ "${1:-}" = "--check" ] && CHECK=1
 
@@ -46,7 +44,6 @@ install_one() { # source, dest-dir
 
 install_one "$ROOT/hooks/post-merge" "$ROOT/.git/hooks"
 install_one "$ROOT/hooks/post-merge-tech-dancer" "$TD_DIR/.git/hooks"
-install_one "$ROOT/hooks/post-merge-tech-dancer" "$BT_DIR/.git/hooks"
 
 # Ensure all repo scripts have executable permissions
 if [ -d "$ROOT/scripts" ]; then

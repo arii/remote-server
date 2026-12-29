@@ -169,8 +169,6 @@ class BackendStatus(BaseModel):
 HIGH_RISK_APPROVE_INTENT = "ledger-intake-approve-high-risk"
 
 
-# Mirrors scripts.ledger_intake.REQUIRED_FIELDS (backend does not import
-# scripts; a test asserts the two stay equal).
 INTAKE_REQUIRED_FIELDS = ("title", "repo", "problem", "scope", "done_when")
 
 

@@ -18,7 +18,6 @@ git worktree add --detach "$scratch/checkout" origin/main
 cd "$scratch/checkout"
 /opt/venvs/td/bin/python -m pip check
 export PATH="/opt/venvs/td/bin:$PATH"
-python3 -m pytest -q tests/test_skill_setup.py
 tests/e2e/run.sh
 bash scripts/check-format-diff.sh && npm run lint
 pnpm --filter frontend test
