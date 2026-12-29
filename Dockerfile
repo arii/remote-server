@@ -27,7 +27,7 @@ RUN VITE_BASE=/buttons/ pnpm --filter frontend build
 RUN mkdir -p /tscheck && cp -rL /build/frontend/node_modules/typescript/lib /tscheck/lib
 
 # ---- Python dependencies ----
-FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d AS python-base
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS python-base
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates \
  && rm -rf /var/lib/apt/lists/*
