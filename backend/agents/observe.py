@@ -135,6 +135,7 @@ class TraceRecorder:
         self._cost_complete = True
         self._responses = 0
         self._twt_trace_ids = set()
+        self._served = []
         self._terminated = False
         try:
             self._fh = open(path, "a", encoding="utf-8")
@@ -160,6 +161,9 @@ class TraceRecorder:
 
     def model_response(self, usage):
         self._twt_trace_ids.update((usage or {}).get("twt_trace_ids", []))
+        for route in (usage or {}).get("served", []):
+            if route not in self._served:
+                self._served.append(route)
         self._responses += 1
         if (usage or {}).get("reported_cost_usd") is None:
             self._cost_complete = False
@@ -218,6 +222,8 @@ class TraceRecorder:
                 usage["twt_trace_ids"] = sorted(self._twt_trace_ids)
             if self._cost_complete and self._responses:
                 usage["reported_cost_usd"] = self._reported_cost
+            if self._served:
+                usage["served"] = list(self._served)
             return usage, list(self._calls)
         except Exception:  # noqa: BLE001 - totals must never break a run
             return ({"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}, [])
