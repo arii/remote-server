@@ -26,7 +26,7 @@ import type { PrDiffResponse } from '../apiClient';
 import type { DeferredRow, IssueRow, PrDetailsResponse, PrRow } from '../reviewTypes';
 import { extractBracketTags } from '../attentionFilters';
 import { HEALTH_POLL_MS } from '../tabBadges';
-import { approveBlockReason, approveMergeEligible, detailsMergeBlockReason, isDependabotPr, mergeBlockReason } from '../reviewTypes';
+import { approveBlockReason, approveMergeEligible, detailsMergeBlockReason, isDependabotPr, mergeBlockReason, mergeConfirm } from '../reviewTypes';
 import { useTriageKeys } from '../triageKeys';
 import { loadIssues, loadPrDetails, loadPrs, useMock } from './mockViews';
 
@@ -487,7 +487,7 @@ export function PrDetails({
       <div className="actions">
         <TapToFire
           label={mergeDisabled && !mergeBlocked ? `Merging PR #${details.number}…` : `Merge PR #${details.number}`}
-          confirm="This cannot be undone."
+          confirm={mergeConfirm(details.branch)}
           disabled={mergeDisabled}
           onFire={() => onMerge(details.number)}
         />
@@ -525,7 +525,7 @@ export function PrRowMerge({
       <TapToFire
         label="Merge"
         testid={`merge-pr-${pr.number}`}
-        confirm="This cannot be undone."
+        confirm={mergeConfirm(pr.branch)}
         disabled={blocked !== null || merging}
         onFire={() => onMerge(pr.number)}
       />
@@ -614,7 +614,7 @@ export function PrRowReviewActions({
       <TapToFire
         label={merging || reviewing ? 'Approving & merging…' : 'Approve & Merge'}
         testid={`approve-merge-pr-${pr.number}`}
-        confirm="This cannot be undone."
+        confirm={mergeConfirm(pr.branch)}
         disabled={merging || reviewing}
         onFire={() => onApproveMerge(pr.number)}
       />

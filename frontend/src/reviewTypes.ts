@@ -196,6 +196,14 @@ export function approveMergeEligible(p: PrRow, viewer?: string): boolean {
 
 // A repo with no CI has nothing to wait for: "no checks" does not
 // hold a merge back. GitHub's merge state still has to be clean.
+// release-please opens its pull requests from branches named like this.
+// Merging one cuts a release, so the confirm says so.
+export function mergeConfirm(branch: string): string {
+  return branch.startsWith('release-please--')
+    ? 'Release PR: merging it publishes a new version. This cannot be undone.'
+    : 'This cannot be undone.';
+}
+
 function ciAllowsMerge(ci: string | null | undefined): boolean {
   return ci === 'passing' || ci === 'no checks';
 }

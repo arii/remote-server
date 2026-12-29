@@ -759,6 +759,8 @@ export interface NowPr {
   title: string;
   url: string;
   isDraft: boolean;
+  // A release-please pull request: merging it publishes a version.
+  release?: boolean;
   // Why it cannot merge yet; null when it is ready.
   blocked: string | null;
 }

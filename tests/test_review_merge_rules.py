@@ -64,6 +64,15 @@ class NowPullRequestOrder(unittest.TestCase):
         ]
         self.assertEqual([r["number"] for r in inbox._pr_sorted(rows)], [4, 3, 2, 5, 1])
 
+    def test_a_ready_release_comes_after_other_ready_work(self):
+        release = {**row(6, "2026-12-29T00:00:00Z"), "release": True}
+        rows = [
+            release,
+            row(3, "2026-12-01T00:00:00Z"),
+            row(2, "2026-12-29T00:00:00Z", "x"),
+        ]
+        self.assertEqual([r["number"] for r in inbox._pr_sorted(rows)], [3, 6, 2])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -76,3 +76,11 @@ describe('approve fail-closed on unknown viewer', () => {
     expect(approveMergeEligible(pr, undefined)).toBe(true);
   });
 });
+
+describe('mergeConfirm', () => {
+  it('says a release pull request publishes a version', async () => {
+    const { mergeConfirm } = await import('./reviewTypes');
+    expect(mergeConfirm('release-please--branches--main')).toContain('publishes a new version');
+    expect(mergeConfirm('fix-typo')).toBe('This cannot be undone.');
+  });
+});
