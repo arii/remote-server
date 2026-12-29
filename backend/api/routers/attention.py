@@ -186,9 +186,11 @@ def _snooze_filter(items: list, now: float) -> list:
 
 
 # TTL cache: the gh subprocess chain behind workflow-health takes
-# seconds; the Now queue polls it on every view. Freshness of a minute
-# is plenty for an attention list. Tests reset _WF_CACHE directly.
-WF_CACHE_TTL = 60.0
+# seconds, and the all-repos feed runs it for every repo. At one minute
+# each refresh of that feed started about 34 td processes again. A
+# failing workflow does not change by the minute. Tests reset _WF_CACHE
+# directly.
+WF_CACHE_TTL = 300.0
 _WF_CACHE: dict[str, tuple[float, dict]] = {}
 
 

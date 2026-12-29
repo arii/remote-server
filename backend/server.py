@@ -81,6 +81,7 @@ async def _lifespan(app):
 
         thread = threading.Thread(target=briefing.warm_briefing_cache, daemon=True)
         thread.start()
+        threading.Thread(target=inbox.warm_rollup, daemon=True).start()
     except Exception:
         pass
     yield
