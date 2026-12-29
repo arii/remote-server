@@ -10,14 +10,27 @@ updates:
       interval: "weekly"
   # Digest-pinned bases of the Buttons image and the images Compose
   # pulls (issue #2021): a new digest arrives as a reviewed PR.
+  # Patch releases and new digests only. A jump such as python 3.11 to
+  # 3.15 or node 24 to 26 is a migration, not a pin refresh, and is
+  # done by hand.
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
   - package-ecosystem: "docker-compose"
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
   # SHA-pinned agent workflows (issue #529): this entry makes action bumps
   # (including boomtick SHAs) arrive as reviewed PRs — verify the boomtick
   # diff before merging. Batched into one PR per cycle (issue #1081).
