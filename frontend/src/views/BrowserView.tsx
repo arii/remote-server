@@ -159,8 +159,10 @@ function LearnPanels() {
           </ol>
         )}
       </section>
-      <section aria-label="Browser notebook" data-testid="cobrowse-notes">
-        <p className="row-meta">Notebook: what the system has learned</p>
+      {/* Folded: the raw notes ("human did: touch x31") are for the
+          agent, and open they hid what the page is for. */}
+      <details aria-label="Browser notebook" data-testid="cobrowse-notes">
+        <summary className="row-meta">Notes the agent keeps about sites it has used</summary>
         {notes === null ? (
           <p className="row-meta">Loading notebook…</p>
         ) : notes === '' ? (
@@ -168,7 +170,7 @@ function LearnPanels() {
         ) : (
           <pre className="row-meta cobrowse-notebook">{notes.slice(-2000)}</pre>
         )}
-      </section>
+      </details>
     </>
   );
 }
