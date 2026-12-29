@@ -251,9 +251,9 @@ ALL_ISSUES = "all"
 
 def list_issue_repo_names() -> list:
     """Injectable seam: known checkout names in picker order."""
-    from backend.core.git_helpers import checkout_dirs
+    from backend.core.git_helpers import checkouts_with_remote
 
-    return sorted(name for name, _ in checkout_dirs())
+    return checkouts_with_remote()
 
 
 def list_open_issues(repo: str, timeout: int = 60) -> list:

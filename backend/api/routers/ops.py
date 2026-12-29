@@ -24,6 +24,7 @@ import shlex
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -87,22 +88,23 @@ def run_terminal_restart() -> str:
     return (proc.stdout or "") + (proc.stderr or "")
 
 
-def _fetch_run_jobs(gh: str, run_id, timeout: int = 30) -> list | None:
+def _fetch_run_jobs(gh: str, run_id, timeout: int = 30, slots=None) -> list | None:
     """Jobs payload for one failing run; None when the call fails."""
     from backend.exec.engine import td_run
 
     try:
-        jobs_out = td_run(
-            f"gh api repos/{shlex.quote(gh)}/actions/runs/{run_id}/jobs",
-            timeout=timeout,
-        )
+        with slots or nullcontext():
+            jobs_out = td_run(
+                f"gh api repos/{shlex.quote(gh)}/actions/runs/{run_id}/jobs",
+                timeout=timeout,
+            )
         jobs = json.loads(jobs_out).get("jobs", [])
         return jobs if isinstance(jobs, list) else []
     except Exception:
         return None
 
 
-def _fetch_annotations(gh: str, check_id, timeout: int = 20) -> list:
+def _fetch_annotations(gh: str, check_id, timeout: int = 20, slots=None) -> list:
     """First-5 mapped annotations for one check run; [] on any failure.
 
     Partial results are kept when a malformed entry aborts the loop,
@@ -112,10 +114,11 @@ def _fetch_annotations(gh: str, check_id, timeout: int = 20) -> list:
 
     out: list = []
     try:
-        ann_out = td_run(
-            f"gh api repos/{shlex.quote(gh)}/check-runs/{check_id}/annotations",
-            timeout=timeout,
-        )
+        with slots or nullcontext():
+            ann_out = td_run(
+                f"gh api repos/{shlex.quote(gh)}/check-runs/{check_id}/annotations",
+                timeout=timeout,
+            )
         ann_list = json.loads(ann_out)
         if isinstance(ann_list, list):
             # Failures first: a run often carries deprecation warnings
@@ -169,7 +172,7 @@ def _diagnose(failed_jobs: list, annotations: list) -> str:
 
 
 def fetch_workflow_health(
-    repo: str, gh: str, timeout: int = 45, workers: int = 10
+    repo: str, gh: str, timeout: int = 45, workers: int = 10, slots=None
 ) -> dict:
     """Live workflow-health analysis via BoomTick and GitHub. Injectable for tests.
 
@@ -183,24 +186,29 @@ def fetch_workflow_health(
     5-failure load costs ~3 GH round trips instead of ~11 sequential
     subprocess calls (#432). Content and error semantics match the
     previous sequential version exactly. ``timeout`` caps each call and
-    ``workers`` the calls at once, for callers that read many repos.
+    ``workers`` the calls at once. Callers that read many repos pass
+    ``slots``, a semaphore each call takes a place in. ``partial`` is True
+    when a failing run's jobs could not be read.
     """
     from backend.exec.engine import td_run
 
     # Explicit --repo: never depend on td's upward config discovery
     # from the worker cwd (a missing github_repo reads as a silent
     # exit-1 with empty stderr in CI).
-    runs_out = td_run(
-        f"python3 -m dev_tools.maintenance --json workflow-runs --repo {shlex.quote(gh)}",
-        timeout=timeout,
-    )
+    with slots or nullcontext():
+        runs_out = td_run(
+            f"python3 -m dev_tools.maintenance --json workflow-runs --repo {shlex.quote(gh)}",
+            timeout=timeout,
+        )
     runs_data = json.loads(runs_out)
     runs_list = runs_data.get("workflow_runs") or runs_data.get("workflowRuns") or []
     failing = current_failures(runs_list)[:5]
     run_ids = [fr.get("id") for fr in failing]
     with ThreadPoolExecutor(max_workers=workers) as pool:
         jobs_futs = [
-            pool.submit(_fetch_run_jobs, gh, rid, min(timeout, 30)) if rid else None
+            pool.submit(_fetch_run_jobs, gh, rid, min(timeout, 30), slots)
+            if rid
+            else None
             for rid in run_ids
         ]
         jobs_payloads = [f.result() if f is not None else None for f in jobs_futs]
@@ -216,7 +224,7 @@ def fetch_workflow_health(
                     break
                 if check_id:
                     ann_futs[(idx, pos)] = pool.submit(
-                        _fetch_annotations, gh, check_id, min(timeout, 20)
+                        _fetch_annotations, gh, check_id, min(timeout, 20), slots
                     )
         ann_payloads = {k: f.result() for k, f in ann_futs.items()}
     workflows = []
@@ -267,6 +275,7 @@ def fetch_workflow_health(
         "status": "failing" if workflows else "healthy",
         "total_failing": len(workflows),
         "workflows": workflows,
+        "partial": any(r and j is None for r, j in zip(run_ids, jobs_payloads)),
     }
 
 

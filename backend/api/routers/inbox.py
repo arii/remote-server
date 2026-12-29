@@ -32,7 +32,7 @@ from backend.api.cache import SWRCache
 from backend.api.routers import attention, deferred, issues, ops, pulls
 from backend.api.routers.attention import AttentionItem
 from backend.api.routers.jobs import registry
-from backend.core.git_helpers import checkout_dirs
+from backend.core.git_helpers import checkouts_with_remote
 from backend.core.validation import validate_repo_name
 from backend.gh import repo_gh
 from backend.pr_gates import CI_OK
@@ -65,7 +65,7 @@ _INBOX_CACHE = SWRCache(ttl=INBOX_CACHE_TTL, max_stale=INBOX_CACHE_MAX_STALE)
 # what keeps 22 repos inside GitHub's hourly limits.
 ROLLUP_WAIT = 9.0  # so the page has its answer in about 10 seconds; it gives up at 30
 READ_TIMEOUT = 12  # each gh or td call
-READ_SLOTS = 16  # calls to GitHub at once
+READ_SLOTS = 24  # calls to GitHub at once
 READ_FRESH = {  # newer than this: use it
     "prs": 120.0,
     "issues": 120.0,
@@ -78,6 +78,7 @@ READ_RETRY = 60.0  # after a failed read, leave the repo alone this long
 _reads: dict[tuple, tuple[float, object]] = {}
 _failed: dict[tuple, float] = {}
 _reading: dict[tuple, Future] = {}
+_outdated: set[tuple] = set()  # invalidated while being read, so read again
 _reads_lock = threading.Lock()
 _read_slots = threading.BoundedSemaphore(READ_SLOTS)
 
@@ -95,16 +96,17 @@ def invalidate_inbox_cache(repo: str | None = None, reads: bool = False) -> None
     if not reads:
         return
     with _reads_lock:
-        for store in (_reads, _failed, _reading):
+        for store in (_reads, _failed):
             for key in [k for k in store if short is None or k[0] == short]:
                 del store[key]
+        _outdated.update(k for k in _reading if short is None or k[0] == short)
 
 
 def list_repo_names() -> list:
     """Injectable seam: known checkout names in picker order. No git:
     a status of every checkout, one after another, took longer than the
     page waits."""
-    return sorted(name for name, _ in checkout_dirs())
+    return checkouts_with_remote()
 
 
 def list_attention_items(repo: str) -> list:
@@ -253,19 +255,21 @@ def get_inbox(name: str) -> dict:
 def read_failures(name: str) -> dict:
     """Injectable seam: failing workflows for one repo."""
     return ops.fetch_workflow_health(
-        name, repo_gh(name), timeout=READ_TIMEOUT, workers=3
+        name, repo_gh(name), timeout=READ_TIMEOUT, workers=3, slots=_read_slots
     )
 
 
 def read_prs(name: str) -> list:
     """Injectable seam: open PR rows for one repo."""
-    return pulls.fetch_pr_rows(repo_gh(name), timeout=READ_TIMEOUT)
+    with _read_slots:
+        return pulls.fetch_pr_rows(repo_gh(name), timeout=READ_TIMEOUT)
 
 
 def read_issues(name: str) -> list:
     """Injectable seam: open issue rows for one repo."""
     try:
-        return issues.list_open_issues(name, timeout=READ_TIMEOUT)
+        with _read_slots:
+            return issues.list_open_issues(name, timeout=READ_TIMEOUT)
     except RuntimeError as exc:
         if "disabled issues" in str(exc):
             return []
@@ -282,22 +286,26 @@ LISTS = {
 
 
 def _run_read(key: tuple, mine: Future) -> None:
-    """Read one list and store it, unless it was invalidated meanwhile."""
+    """Read one list and store it. Read it again if it was invalidated
+    meanwhile, so whoever waits gets the new one."""
     name, part = key
-    try:
-        with _read_slots:
+    while True:
+        try:
             value, error = LISTS[part](name), None
-    except Exception as exc:
-        value, error = None, getattr(exc, "detail", None) or exc
-        logger.warning("inbox: reading %s of %s failed: %s", part, name, error)
-    with _reads_lock:
-        if _reading.get(key) is mine:
+        except Exception as exc:
+            value, error = None, getattr(exc, "detail", None) or exc
+            logger.warning("inbox: reading %s of %s failed: %s", part, name, error)
+        with _reads_lock:
+            if key in _outdated:
+                _outdated.discard(key)
+                continue
             del _reading[key]
             if error is None:
                 _reads[key] = (time.time(), value)
                 _failed.pop(key, None)
             else:
                 _failed[key] = time.time()
+            break
     mine.set_result(None)
 
 
@@ -308,9 +316,24 @@ def _start_read(key: tuple, now: float) -> Future | None:
         return _reading[key]
     if now - _failed.get(key, 0.0) < READ_RETRY:
         return None
-    mine = _reading[key] = Future()
-    threading.Thread(target=_run_read, args=(key, mine), daemon=True).start()
+    mine = Future()
+    try:
+        threading.Thread(target=_run_read, args=(key, mine), daemon=True).start()
+    except RuntimeError as exc:  # no thread to spare
+        logger.warning("inbox: reading %s of %s not started: %s", *reversed(key), exc)
+        _failed[key] = now
+        return None
+    _reading[key] = mine
     return mine
+
+
+def _fresh_for(key: tuple) -> float:
+    """How long a read is good for. One without its failing jobs is not
+    worth keeping as long."""
+    value = _reads[key][1]
+    if isinstance(value, dict) and value.get("partial"):
+        return READ_RETRY
+    return READ_FRESH[key[1]]
 
 
 def _start_reads(keys: list) -> list:
@@ -321,7 +344,7 @@ def _start_reads(keys: list) -> list:
     with _reads_lock:
         for key in keys:
             age = now - _reads[key][0] if key in _reads else READ_KEPT
-            if age < READ_FRESH[key[1]]:
+            if key in _reads and age < _fresh_for(key):
                 continue
             read = _start_read(key, now)
             if read is not None and age >= READ_USABLE:

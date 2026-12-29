@@ -12,10 +12,11 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import wait
 from unittest import mock
 
 from backend.api.cache import SWRCache
-from backend.api.routers import attention, deferred, inbox, pulls
+from backend.api.routers import attention, deferred, inbox, issues, ops, pulls
 
 REPOS = [f"repo{i:02d}" for i in range(22)]
 SCALE = 0.1
@@ -28,6 +29,17 @@ PR = {
     "updatedAt": "2026-12-01T00:00:00Z",
 }
 
+SOURCES = {
+    "failed_jobs": [],
+    "failing_schedules": [],
+    "restart_loops": [],
+    "failed_webhooks": [],
+    "skipped_webhooks": [],
+    "pending_approvals": [],
+    "skill_problems": [],
+    "failover_budget": None,
+}
+
 
 def slow(seconds, value):
     def read(name):
@@ -37,18 +49,26 @@ def slow(seconds, value):
     return read
 
 
+def settle():
+    """Let running reads end before the stand-ins are taken away."""
+    wait(list(inbox._reading.values()), timeout=30)
+    inbox.invalidate_inbox_cache(reads=True)
+
+
 class FirstLoad(unittest.TestCase):
     """Every cache empty, as after a restart. Real reads over 22 stand-in
     checkouts, with git, td and gh faked and every wait a tenth of the real
     one: 0.1 s per command, a hung call's own timeout, the page's 30 s."""
 
     def setUp(self):
-        self.hung = None
-        inbox.invalidate_inbox_cache(reads=True)
-        self.addCleanup(inbox.invalidate_inbox_cache, reads=True)
+        self.hung, self.failing = None, False
+        self.now, self.most, self.count = 0, 0, threading.Lock()
         root = self.enterContext(tempfile.TemporaryDirectory())
         for name in REPOS:
-            os.makedirs(os.path.join(root, "repos", name, ".git"))
+            git = os.path.join(root, "repos", name, ".git")
+            os.makedirs(git)
+            with open(os.path.join(git, "config"), "w") as fh:
+                fh.write('[remote "origin"]\n')
         env = {
             "BUTTONS_REPOS_DIR": os.path.join(root, "repos"),
             "BACKEND_STACK_DIR": os.path.join(root, "none"),
@@ -65,8 +85,19 @@ class FirstLoad(unittest.TestCase):
             mock.patch.object(inbox, "ROLLUP_WAIT", inbox.ROLLUP_WAIT * SCALE),
         ):
             self.enterContext(patcher)
+        self.addCleanup(settle)
 
     def run_command(self, argv, timeout=None, **_):
+        with self.count:
+            self.now += 1
+            self.most = max(self.most, self.now)
+        try:
+            return self.answer(argv, timeout)
+        finally:
+            with self.count:
+                self.now -= 1
+
+    def answer(self, argv, timeout):
         line = " ".join(argv)
         if self.hung and self.hung in line and argv[0] != "git":
             time.sleep(timeout * SCALE)
@@ -78,7 +109,18 @@ class FirstLoad(unittest.TestCase):
         elif "issue list" in line:
             out = json.dumps([{"number": 2, "title": "An issue"}])
         elif "workflow-runs" in line:
-            out = json.dumps({"workflow_runs": []})
+            runs = [
+                {
+                    "id": i,
+                    "name": f"W{i}",
+                    "conclusion": "failure",
+                    "head_branch": "main",
+                }
+                for i in range(1, 6)
+            ]
+            out = json.dumps({"workflow_runs": runs if self.failing else []})
+        elif line.endswith("/jobs"):
+            out = json.dumps({"jobs": []})
         return subprocess.CompletedProcess(argv, 0, out, "")
 
     def feed(self):
@@ -93,6 +135,21 @@ class FirstLoad(unittest.TestCase):
         self.assertEqual(len(feed["issues"]), 22)
         self.assertLess(took, PAGE_WAIT)
 
+    def test_folders_that_are_not_on_github_are_left_out(self):
+        repos = os.environ["BUTTONS_REPOS_DIR"]
+        os.makedirs(os.path.join(repos, "broken", ".git"))
+        os.makedirs(os.path.join(repos, "never-pushed", ".git"))
+        with open(os.path.join(repos, "never-pushed", ".git", "config"), "w") as fh:
+            fh.write("[core]\n")
+        self.assertEqual(inbox.list_repo_names(), REPOS)
+        self.assertEqual(issues.list_issue_repo_names(), REPOS)
+
+    def test_failing_repos_stay_inside_the_slots(self):
+        self.failing = True
+        self.feed()
+        self.assertGreater(self.most, 1)
+        self.assertLessEqual(self.most, inbox.READ_SLOTS)
+
     def test_one_hung_repo_is_named_and_the_rest_answer_in_time(self):
         self.hung = "arii/repo07"
         feed, took = self.feed()
@@ -103,19 +160,19 @@ class FirstLoad(unittest.TestCase):
 
 class AllReposFeed(unittest.TestCase):
     def setUp(self):
-        inbox.invalidate_inbox_cache(reads=True)
         self.release = threading.Event()
-        self.addCleanup(inbox.invalidate_inbox_cache, reads=True)
-        self.addCleanup(self.release.set)
         for target, name, value in (
             (inbox, "list_repo_names", lambda: list(REPOS)),
             (inbox, "read_failures", slow(0, {"workflows": []})),
             (inbox, "read_prs", slow(0, [PR])),
             (inbox, "read_issues", slow(0, [{"number": 2, "title": "An issue"}])),
             (inbox, "ROLLUP_WAIT", 1.0),
-            (attention, "ollama_up", lambda: True),
+            (attention, "read_sources", lambda: SOURCES),
+            (attention, "orphan_repo_names", lambda known: []),
         ):
             self.patch(target, name, value)
+        self.addCleanup(settle)
+        self.addCleanup(self.release.set)
 
     def patch(self, target, name, value):
         patcher = mock.patch.object(target, name, value)
@@ -179,6 +236,36 @@ class AllReposFeed(unittest.TestCase):
         self.assertEqual([i["repo"] for i in feed["attention"]], ["gone"])
         self.assertNotIn("gone", {r["repo"] for r in feed["prs"] + feed["issues"]})
 
+    def test_changes_during_a_hung_read_add_no_more_reads(self):
+        self.patch(inbox, "read_prs", self.hang("repo07", [PR]))
+        self.feed(within=2)
+        before = threading.active_count()
+        for _ in range(5):
+            inbox.invalidate_inbox_cache("repo07", reads=True)
+            inbox._start_reads([("repo07", "prs")])
+        self.assertEqual(threading.active_count(), before)
+
+    def test_a_read_that_cannot_start_is_tried_again_later(self):
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError):
+            self.assertEqual(self.feed(within=1)["unchecked"], REPOS)
+        self.patch(inbox, "READ_RETRY", 0)
+        self.assertEqual(self.feed(within=2)["unchecked"], [])
+
+    def test_a_failure_without_its_jobs_is_read_again_sooner(self):
+        calls = []
+
+        def read(name):
+            calls.append(name)
+            return {"workflows": [], "partial": name == "repo07"}
+
+        self.patch(inbox, "read_failures", read)
+        self.feed(within=2)
+        later = time.time() + inbox.READ_RETRY + 1
+        with mock.patch.object(inbox.time, "time", lambda: later):
+            inbox._start_reads([(name, "failures") for name in REPOS])
+        time.sleep(0.1)
+        self.assertEqual(calls[len(REPOS) :], ["repo07"])
+
     def test_every_read_hanging_still_answers(self):
         for name in ("read_failures", "read_prs", "read_issues"):
             self.patch(inbox, name, lambda _: self.release.wait(30))
@@ -229,6 +316,21 @@ class AllReposFeed(unittest.TestCase):
         self.release.set()
         feed = self.feed(within=2)
         self.assertNotIn("repo07", [p["repo"] for p in feed["prs"]])
+
+
+class WorkflowHealth(unittest.TestCase):
+    def test_says_when_the_failing_jobs_could_not_be_read(self):
+        runs = json.dumps(
+            {"workflow_runs": [{"id": 5, "name": "CI", "conclusion": "failure"}]}
+        )
+        for jobs, partial in (
+            (RuntimeError("timed out"), True),
+            ('{"jobs": []}', False),
+        ):
+            with mock.patch("backend.exec.engine.td_run", side_effect=[runs, jobs]):
+                health = ops.fetch_workflow_health("a", "arii/a")
+            self.assertEqual(health["total_failing"], 1)
+            self.assertEqual(health["partial"], partial)
 
 
 if __name__ == "__main__":
