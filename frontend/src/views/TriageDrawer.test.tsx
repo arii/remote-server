@@ -19,11 +19,14 @@ describe('TriageDrawer (D5)', () => {
     expect(html).not.toContain('data-testid="triage-drawer"');
   });
 
-  it('leaves section navigation to the top header (#1317)', () => {
-    const html = renderToStaticMarkup(<TriageDrawer {...base} />);
-    for (const s of ['review', 'jobs', 'briefing']) {
-      expect(html).not.toContain(`data-testid="triage-section-${s}"`);
+  it('carries its own tabs, since it covers the page header', () => {
+    const html = renderToStaticMarkup(<TriageDrawer {...base} section="briefing" />);
+    for (const s of ['review', 'jobs', 'briefing', 'ledger']) {
+      expect(html).toContain(`data-testid="triage-tab-${s}"`);
     }
+    expect(html).toMatch(/data-testid="triage-tab-briefing"[^>]*aria-pressed="true"/);
+    expect(html).toMatch(/data-testid="triage-tab-review"[^>]*aria-pressed="false"/);
+    expect(html).toContain('data-testid="triage-repo">remote-server<');
   });
 
 

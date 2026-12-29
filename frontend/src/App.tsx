@@ -1107,7 +1107,8 @@ export default function App() {
                 }}
               />
             }
-            onOpenTab={(t) => {
+            onOpenTab={(t, forRepo) => {
+              pickRepo(forRepo);
               // Briefing is a drawer section now (D5): the attention
               // rows' briefing hop lands in the triage drawer.
               if (t === 'briefing') {

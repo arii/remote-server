@@ -13,6 +13,15 @@ import Dialog from '../components/Dialog';
 
 export type TriageSection = 'review' | 'jobs' | 'briefing' | 'ledger';
 
+// The drawer covers the page header, so it carries its own tabs:
+// without them the only way to another section was Close first.
+const TRIAGE_TABS: Array<{ id: TriageSection; label: string }> = [
+  { id: 'review', label: 'Review' },
+  { id: 'jobs', label: 'Jobs' },
+  { id: 'briefing', label: 'Briefing' },
+  { id: 'ledger', label: 'Ledger triage' },
+];
+
 interface TriageDrawerProps {
   open: boolean;
   section: TriageSection;
@@ -77,6 +86,22 @@ export default function TriageDrawer({
       returnFocusTo='[data-testid="status-strip"]'
     >
       <div className="triage-head">
+        <span className="triage-repo" data-testid="triage-repo">
+          {isRollupRepo(repo) ? 'All repos' : repo}
+        </span>
+        <nav className="triage-tabs" aria-label="Triage sections">
+          {TRIAGE_TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              data-testid={`triage-tab-${t.id}`}
+              aria-pressed={section === t.id}
+              onClick={() => onSectionChange(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </nav>
         <button type="button" data-testid="triage-close" onClick={onClose}>
           Close
         </button>
