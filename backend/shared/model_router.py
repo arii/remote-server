@@ -19,8 +19,8 @@ Env contract:
   ASK_MODEL (optional override), OLLAMA_URL (default http://ollama:11434),
   S5_LOCAL_ONLY=1 (Ollama only; reject cloud models and remote overrides),
   OLLAMA_NUM_CTX (optional Ollama context window; server default when unset),
-  TWT_BASE_URL (default http://127.0.0.1:8000/v1); local calls use
-  the TwT gateway's sibling /local native-Ollama endpoint,
+  TWT_BASE_URL (default http://127.0.0.1:8000/v1); hosted calls only,
+  local calls go straight to OLLAMA_URL,
   NEBIUS_MODEL (optional override),
   NEBIUS_BASE_URL (default https://api.tokenfactory.nebius.com/v1),
   NEBIUS_API_KEY (required for the nebius path),
@@ -248,10 +248,7 @@ def _ollama_spec():
     return {
         "provider": "ollama",
         "model": model,
-        "base_url": _env("TWT_BASE_URL", DEFAULT_TWT_BASE_URL)
-        .rstrip("/")
-        .removesuffix("/v1")
-        + "/local",
+        "base_url": _ollama_base(),
     }
 
 
@@ -260,11 +257,11 @@ def local_only():
 
 
 def validate_local_spec(spec):
-    if local_only():
-        if spec.get("provider") != "ollama":
-            raise RuntimeError("S5_LOCAL_ONLY=1 requires Ollama")
-        if "cloud" in spec.get("model", "").lower():
-            raise RuntimeError("S5_LOCAL_ONLY=1 rejects Ollama cloud models")
+    is_ollama = spec.get("provider") == "ollama"
+    if local_only() and not is_ollama:
+        raise RuntimeError("S5_LOCAL_ONLY=1 requires Ollama")
+    if is_ollama and "cloud" in spec.get("model", "").lower():
+        raise RuntimeError("Local calls reject Ollama cloud models")
     return spec
 
 
@@ -705,18 +702,10 @@ def build_chat_model(spec=None, think=False, num_ctx=None, stage=None, max_token
     if max_tokens is not None:
         budget_key = "num_predict" if spec.get("provider") == "ollama" else "max_tokens"
         kwargs[budget_key] = min(max_tokens, PIPELINE_MAX_TOKENS)
-    from backend.shared import twt_receipts
-
     if spec.get("provider") == "ollama":
         from langchain_ollama import ChatOllama  # noqa: E402
 
         kwargs["reasoning"] = think
-        kwargs["sync_client_kwargs"] = twt_transport.client_kwargs(
-            hook=twt_receipts.capture
-        )
-        kwargs["async_client_kwargs"] = twt_transport.client_kwargs(
-            asynchronous=True, hook=twt_receipts.acapture
-        )
         if num_ctx is None and _env("OLLAMA_NUM_CTX"):
             try:
                 num_ctx = int(_env("OLLAMA_NUM_CTX"))

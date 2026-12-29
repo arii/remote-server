@@ -127,6 +127,31 @@ def getf(d, *names, default=None):
     return default
 
 
+def current_failures(runs):
+    """Failed runs that still count, for Now and the Briefing.
+
+    Pull request runs are branch CI for unmerged work (#1150), and a
+    newer success of the same workflow replaces a failure (#1224).
+    """
+    runs = [r for r in runs if isinstance(r, dict)] if isinstance(runs, list) else []
+
+    def stamp(run):
+        return getf(run, "created_at", "createdAt", default="")
+
+    latest_success = {}
+    for run in runs:
+        name = getf(run, "name")
+        if name and run.get("conclusion") == "success":
+            latest_success[name] = max(latest_success.get(name, ""), stamp(run))
+    return [
+        run
+        for run in runs
+        if (getf(run, "conclusion") or getf(run, "status")) == "failure"
+        and run.get("event") != "pull_request"
+        and latest_success.get(getf(run, "name"), "") <= stamp(run)
+    ]
+
+
 def _json_error_message(blob):
     """A useful message from a td --json error blob, or ''.
 
@@ -515,15 +540,7 @@ def fetch():
         runs_list = (
             getf(data["runs"], "workflow_runs", "workflowRuns", default=[]) or []
         )
-    if not isinstance(runs_list, list):
-        runs_list = []
-    for run in runs_list:
-        if not isinstance(run, dict):
-            continue
-        concl = getf(run, "conclusion")
-        status = getf(run, "status")
-        if not (concl == "failure" or (concl is None and status == "failure")):
-            continue
+    for run in current_failures(runs_list)[:5]:
         run_id = getf(run, "id")
         if run_id is None:
             continue
@@ -814,14 +831,7 @@ def analyze(data):
     if data["runs_err"]:
         workflow_lines.append(f"Workflow run list unavailable: {data['runs_err']}")
     else:
-        raw_failing = []
-        if isinstance(runs, list):
-            for run in runs:
-                concl = getf(run, "conclusion")
-                status = getf(run, "status")
-                if concl == "failure" or (concl is None and status == "failure"):
-                    raw_failing.append(run)
-        for run in raw_failing[:5]:
+        for run in current_failures(runs)[:5]:
             name = getf(run, "name", "workflow", "workflowName", default="?")
             line = (
                 f"- failing: {name} on "

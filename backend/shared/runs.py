@@ -326,7 +326,12 @@ def list_runs(limit=50, ledger_path=None):
             row = json.loads(line)
         except (json.JSONDecodeError, ValueError):
             continue
-        if isinstance(row, dict) and not _is_deleted(row):
+        # Webhook and restart rows can share the file; they are not runs.
+        if (
+            isinstance(row, dict)
+            and row.get("kind", "deep-agent-run") == "deep-agent-run"
+            and not _is_deleted(row)
+        ):
             rows.append(_entry_summary(index, row))
     rows.reverse()
     return rows[:limit]
