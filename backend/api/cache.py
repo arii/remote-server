@@ -12,7 +12,8 @@ Contract:
 - read(key, fetch): fresh entries serve instantly; stale entries
   serve instantly and refresh on a daemon thread; entries past
   max-stale (or missing) recompute synchronously via fetch() so a
-  broken refresher can never pin ancient data. Every response is a
+  broken refresher can never pin ancient data. Concurrent readers of
+  one missing key share a single fetch(). Every response is a
   copy carrying freshness markers; the stored entry is never mutated.
 - fetch exceptions on a cold/must-revalidate read propagate to the
   caller (routes convert them to HTTP errors, nothing is cached);
@@ -45,6 +46,7 @@ class SWRCache:
         self.max_stale = max_stale
         self._entries: dict[str, tuple[float, dict]] = {}
         self._refreshing: set[str] = set()
+        self._builds: dict[str, threading.Lock] = {}
         self._lock = threading.Lock()
 
     def read(self, key: str, fetch: Callable[[], dict]) -> dict:
@@ -63,8 +65,23 @@ class SWRCache:
             if age < self.max_stale:
                 self._revalidate(key, fetch)
                 return {**hit[1], "cached": True, "stale": True, "generated_at": hit[0]}
-        data = fetch()
-        ts = self.store(key, data)
+        # One cold build per key: readers that arrive while it runs wait
+        # for it and share its result. Without this, every poll of a slow
+        # feed started its own build and none finished (the all-repos
+        # inbox takes about 20 s cold on S5).
+        with self._lock:
+            build = self._builds.setdefault(key, threading.Lock())
+        with build:
+            fresh = self._entries.get(key)
+            if fresh is not None and time.time() - fresh[0] < self.ttl:
+                return {
+                    **fresh[1],
+                    "cached": True,
+                    "stale": False,
+                    "generated_at": fresh[0],
+                }
+            data = fetch()
+            ts = self.store(key, data)
         return {**data, "cached": False, "stale": False, "generated_at": ts}
 
     def store(self, key: str, data: dict) -> float:
