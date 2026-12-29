@@ -1288,11 +1288,84 @@ def _ensure_default_supervise_schedules(now: float | None = None) -> int:
         return 0
 
 
+SEED_ACTIONS = (
+    NOTIFY_SEED_ACTION,
+    AUTOFILE_SEED_ACTION,
+    IMPACT_SEED_ACTION,
+    SUPERVISE_SEED_ACTION,
+)
+
+
+def _gone_repos(names) -> set:
+    """The names whose repo is gone for good: its folder no longer
+    exists, or GitHub marks it archived. A checkout that is unreadable
+    or mid-update still has its folder, so it is not gone. With the
+    repos folder itself missing (an unmounted volume) nothing is."""
+    from backend.core.git_helpers import archived_repo_names
+    from backend.core.repos import get_repos_dir
+
+    root = str(get_repos_dir())
+    if not os.path.isdir(root):
+        return set()
+    archived = archived_repo_names()
+    return {
+        name
+        for name in names
+        if name != "remote-server"
+        and (name in archived or not os.path.isdir(os.path.join(root, name)))
+    }
+
+
+def _prune_gone_seed_schedules() -> int:
+    """Delete the default schedules of repos that are gone. Returns the
+    deleted count. Every checkout gets these schedules by itself, and a
+    temporary worktree folder counted as a checkout, so after the folder
+    was removed its schedules failed every interval and raised an alert
+    nobody could act on. The repo also leaves the seed lists, so it is
+    seeded again if it ever comes back. Schedules a person created are
+    left alone. Never raises."""
+    try:
+        with action_schedule_lock:
+            state = load_action_schedules()
+            seeded = {
+                sid: str(s.get("repo") or "").rsplit("/", 1)[-1]
+                for sid, s in state.items()
+                if isinstance(s, dict) and s.get("action") in SEED_ACTIONS
+            }
+            gone = _gone_repos({name for name in seeded.values() if name})
+            doomed = [sid for sid, name in seeded.items() if name in gone]
+            if not doomed:
+                return 0
+            for sid in doomed:
+                del state[sid]
+            save_action_schedules(state)
+            for path in (
+                _notify_seed_path(),
+                _autofile_seed_path(),
+                _impact_seed_path(),
+                _supervise_seed_path(),
+            ):
+                names = _load_seed_names(path)
+                kept = [n for n in names if n not in gone]
+                if len(kept) != len(names):
+                    _save_seed_names(path, kept)
+        logger.info(
+            "schedules: removed %d default schedules of gone repos: %s",
+            len(doomed),
+            ", ".join(sorted(gone)),
+        )
+        return len(doomed)
+    except Exception as exc:
+        logger.warning("schedule prune failed, removed nothing: %s", exc)
+        return 0
+
+
 def fire_due_action_schedules(now: float | None = None) -> int:
     """Fire every due action schedule. Returns the fired count.
     Never raises: the shared tick must not die on a job failure."""
     try:
         at = time.time() if now is None else now
+        _prune_gone_seed_schedules()
         _ensure_default_notify_schedules(at)
         _ensure_default_autofile_schedules(at)
         _ensure_default_impact_schedules(at)

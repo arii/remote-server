@@ -196,7 +196,9 @@ def archived_repo_names(run=None, now: float | None = None) -> frozenset:
                 ],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                timeout=30,
+                # Short: every repo list waits behind this lock while it runs,
+                # and a failure only means the last answer stands.
+                timeout=5,
                 text=True,
             )
             if proc.returncode != 0:
