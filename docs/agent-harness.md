@@ -14,6 +14,7 @@ mode — a qwen3 thinking trace costs 15+ min per prompt on this box.
 
 - Investigate: `backend/agents/deep_chat.py` uses read-only repository tools.
 - Propose: GitHub issues, allowlisted `td` commands, and PR comments or reviews require operator approval.
+- Browser input: `browser_act` types, clicks and presses keys only on a site (scheme, host and port) the operator approved once in that chat thread through a `propose_action(kind='browser')` card. Navigating and scrolling need no approval.
 - Review: the executor never reviews its own work. Review stays
   GitHub-native (PR comments, request-changes round-trips, bounded
   rounds, then escalate to Ari).
