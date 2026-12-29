@@ -332,10 +332,13 @@ def list_runs(limit=50, ledger_path=None):
         # Webhook and restart rows can share the file; they are not runs.
         # Neither are the rows twt_receipts.py writes for LLM calls whose
         # reply never arrived: they record spend, and listing them filled
-        # History with thousands of "FAILED" runs nobody started.
+        # History with thousands of "FAILED" runs nobody started. A row
+        # with no script is a spend record too (a direct provider call
+        # copied from an audit file), and History showed it as "?".
         if (
             isinstance(row, dict)
             and row.get("kind", "deep-agent-run") == "deep-agent-run"
+            and row.get("script")
             and row.get("script") != RECEIPT_SCRIPT
             and not _is_deleted(row)
         ):
