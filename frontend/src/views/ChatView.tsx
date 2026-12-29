@@ -47,7 +47,7 @@ export function isKeyboardSend(e: {
 }
 
 // Composer backend picker options: Auto keeps today's ladder and
-// Cloud allowed forces Nebius for the turn. There is no local-only
+// Cloud allowed sends the turn to the TwT gateway and nowhere else. There is no local-only
 // choice: S5 has no GPU, so a forced Ollama turn took minutes.
 export const CHAT_BACKEND_OPTIONS: Array<{ value: ChatBackend; label: string }> = [
   { value: 'auto', label: 'Auto (default)' },
