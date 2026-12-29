@@ -616,6 +616,21 @@ def _plans_dir(repo: str) -> Path:
     return base / ".agents" / "plans"
 
 
+def plan_title(path: Path) -> str:
+    """What the plan is about: its first heading, or failing that its
+    first line of text. A list of dated file names and byte sizes said
+    nothing about which plan was which."""
+    try:
+        with path.open(encoding="utf-8", errors="replace") as fh:
+            head = fh.read(4000)
+    except OSError:
+        return ""
+    lines = [line.strip() for line in head.splitlines()]
+    lines = [line for line in lines if line and line != "---"]
+    heading = next((line for line in lines if line.startswith("#")), "")
+    return (heading.lstrip("#").strip() or (lines[0] if lines else ""))[:120]
+
+
 @router.get("/plans", response_model=PlanList)
 def list_plans(repo: str = "remote-server") -> dict:
     try:
@@ -631,9 +646,18 @@ def list_plans(repo: str = "remote-server") -> dict:
                 except OSError:
                     continue
                 rows.append(
-                    {"name": child.name, "size": st.st_size, "mtime": st.st_mtime}
+                    {
+                        "name": child.name,
+                        "size": st.st_size,
+                        "mtime": st.st_mtime,
+                        "title": "",
+                        "path": child,
+                    }
                 )
-    return {"repo": repo, "plans": rows[:50]}
+    rows = rows[:50]
+    for row in rows:
+        row["title"] = plan_title(row.pop("path"))
+    return {"repo": repo, "plans": rows}
 
 
 @router.get("/plans/{name}", response_model=PlanRead)

@@ -1702,6 +1702,8 @@ export interface PlanListRow {
   name: string;
   size: number;
   mtime: number;
+  // The plan's first heading; empty when the file has none.
+  title?: string;
 }
 
 export interface PlanListResponse {

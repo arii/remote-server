@@ -915,8 +915,8 @@ export function PlanRow({
   const steps = content === null ? null : planSteps(content);
   return (
     <li className="detail" data-testid="briefing-plan-row">
-      <span className="row-title">{plan.name}</span>
-      <p className="row-meta pipeline-meta">{plan.size} bytes</p>
+      <span className="row-title">{plan.title || plan.name}</span>
+      {plan.title && <p className="row-meta pipeline-meta">{plan.name}</p>}
       <div className="actions">
         <button
           type="button"
@@ -1688,14 +1688,13 @@ export function BriefingBody({
         <summary>Plans</summary>
         <PlansSection repo={data.repo} onAskAgent={onAskAgent} />
       </details>
+      {/* The top action already rides inline under the lead; the
+          section keeps the remainder so no seed renders twice. With
+          no remainder there is no section: it opened to one line
+          pointing back up the page. */}
+      {!(showLead && actions.length <= 1) && (
       <details aria-label="Next actions">
         <summary>Next actions</summary>
-        {/* The top action already rides inline under the lead; the
-            section keeps the remainder so no seed renders twice.
-            Without a lead the full list renders, as before. */}
-        {showLead && actions.length <= 1 ? (
-          <p className="row-meta">The top action is above, beside the summary.</p>
-        ) : (
           <div className="actions" data-testid="briefing-actions">
             {(showLead ? actions.slice(1) : actions).map((a, i) => (
               <button
@@ -1708,8 +1707,8 @@ export function BriefingBody({
               </button>
             ))}
           </div>
-        )}
       </details>
+      )}
       <details aria-label="Recent activity">
         <summary>Recent activity</summary>
         <div
