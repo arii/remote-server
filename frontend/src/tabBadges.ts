@@ -1,5 +1,4 @@
 import type { InboxFeed } from './apiClient';
-import { isActionableAttention } from './attentionFilters';
 import type { JobRecord, LedgerEntry } from './apiTypes';
 import type { PrRow } from './reviewTypes';
 import { facetCounts, inRepoScope, toHistoryRows } from './views/historyUtils';
@@ -37,15 +36,13 @@ export interface NavBadge {
 }
 
 /**
- * Now badge: inbox items needing the operator. Counts the
- * actionable queue, not the raw feed: non-required workflow
- * failures never page (issue #1109.1), so the badge and the list
- * the poll feeds stay reconciled (issue #1129). Snoozed items
- * still count — they render in the snoozed section, only deferred.
+ * Now badge: inbox items needing the operator, the same rows the
+ * Now list shows (issue #1129). Snoozed items still count — they
+ * render in the snoozed section, only deferred.
  */
 export function nowBadgeCount(feed: InboxFeed | null | undefined): number | null {
   if (!feed) return null;
-  return feed.attention.filter(isActionableAttention).length;
+  return feed.attention.length;
 }
 
 /** Review badge: open pull requests for the viewed repo. */

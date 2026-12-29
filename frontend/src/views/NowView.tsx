@@ -20,7 +20,7 @@ import {
 import type { InboxFeed, NowIssue, NowPr, SnoozedRow, SystemHealthResponse } from '../apiClient';
 import type { JobRecord } from '../apiTypes';
 import type { AttentionItem } from '../attentionTypes';
-import { deriveCardLabels, isActionableAttention } from '../attentionFilters';
+import { deriveCardLabels } from '../attentionFilters';
 import { loadInbox, loadInboxEmpty } from '../mocks/inbox';
 import { ContainerPills, HostTelemetry, relativeStamp, StackHealth, TwTObservability } from './ObservabilitySection';
 import DirtyReposStrip from './DirtyReposStrip';
@@ -1218,18 +1218,13 @@ export default function NowView({
   // Snoozed members leave the actionable list at render time
   // (issue #1109.6): groups see active items
   // only, so counts reconcile instead of double-showing.
-  // Non-required workflow failures never surface at all (issue
-  // #1109.1): console-e2e smoke stays out of the queue and groups
-  // until its gate flips to required.
   const { active: activeAttention, snoozed: snoozedLive } = data
     ? partitionAttention(data.attention, snoozed)
     : { active: [], snoozed: [] };
   // Missing card titles (issue #1109.8) read back a bracket tag from
   // the body — "[CI] 2 failing: build…" titles as "CI" — instead of
   // a blank or generic chip.
-  const visibleAttention = activeAttention
-    .filter(isActionableAttention)
-    .map((item) => ({ ...item, title: cardDisplayTitle(item) }));
+  const visibleAttention = activeAttention.map((item) => ({ ...item, title: cardDisplayTitle(item) }));
 
 
   useEffect(() => {

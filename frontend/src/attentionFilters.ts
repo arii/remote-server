@@ -1,5 +1,3 @@
-import type { AttentionItem } from './attentionTypes';
-
 // Non-required workflows never page the operator (issue #1109.1).
 // Matched by GitHub workflow name: console-e2e runs in CI as
 // "console E2E smoke (non-required)". If that gate flips to
@@ -22,14 +20,6 @@ const RUN_NAME_RE = /^(?:- failing:|Failing run:|Failing workflow:)\s*(.+?)\s+on
 function failureNameSlot(text: string): string {
   const m = RUN_NAME_RE.exec((text || '').trimStart());
   return m ? m[1] : text;
-}
-
-// Now/attention feed: drop non-required workflow failures, keep
-// everything else (approvals, failed jobs, required CI).
-export function isActionableAttention(item: AttentionItem): boolean {
-  if (item.kind === 'failing-run' && isNonRequiredWorkflowFailure(failureNameSlot(item.title)))
-    return false;
-  return true;
 }
 
 // Briefing string lines (attention + workflow_lines): same rule on
