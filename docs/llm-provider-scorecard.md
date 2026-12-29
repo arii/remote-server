@@ -14,8 +14,9 @@ This file records outcomes; it does not create a parallel review framework.
 Default router order: Ollama, keyed OpenRouter, keyed Nebius. OpenRouter uses
 `OPENROUTER_MODEL=openrouter/free`; `:free` variants are also supported.
 `OPENROUTER_ALLOW_PAID=1` permits paid model overrides, priced through the
-existing `METERED_RATE_*` settings. Every remote selection uses the existing
-`NEBIUS_SPEND_CAP_USD` lifetime gate, including free selections.
+existing `METERED_RATE_*` settings. Every direct remote selection uses the
+existing `NEBIUS_SPEND_CAP_USD` lifetime gate, including free selections. TwT
+over its socket uses its own daily budget; see [twt-agents](twt-agents.md).
 
 | Provider | Probe result | Input/output tokens |
 |---|---|---|
