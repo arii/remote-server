@@ -10,7 +10,7 @@
 # 1.0 LTS line or newer, langchain-core is pinned explicitly (not left
 # to transitive resolution), no langchain-community catch-all (dedicated
 # langchain-* integration packages only).
-deepagents==0.7.54
+deepagents==0.7.56
 langchain==1.7.1
 langchain-core==1.9.6
 langchain-openai==1.8.11
@@ -23,7 +23,7 @@ langgraph-checkpoint-sqlite==3.2.0
 # Kept on purpose (#1535): no first-party import, but langchain-core
 # requires langsmith and backend/agents/tracing.py is driven by LANGSMITH_*
 # env vars through it. The explicit pin keeps the version reviewed.
-langsmith==0.18.1
-python-dotenv==1.2.4
+langsmith==0.18.3
+python-dotenv==1.2.5
 # Targeted verification parses YAML configs instead of checking whitespace only.
 PyYAML==6.0.5
