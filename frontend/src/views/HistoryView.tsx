@@ -465,18 +465,36 @@ export default function HistoryView({
     <div data-testid="history-view">
       <WorkflowRunsSection repo={repo} onFindInFeed={(text) => setQuery(text)} />
 
-      <ActivityTimeline active={active} repo={repo} query="" />
+      <div className="actions history-search-bar">
+        <label className="row-meta" htmlFor="history-search">
+          Search{' '}
+          <input
+            id="history-search"
+            data-testid="history-search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search activity and history"
+          />
+        </label>
+        {query.trim() && (
+          <button type="button" data-testid="history-search-clear" onClick={() => setQuery('')}>
+            Clear
+          </button>
+        )}
+      </div>
+
+      <ActivityTimeline active={active} repo={repo} query={query} />
 
       <section aria-label="History">
         <div className="page-head">
           <div>
             <h2>History</h2>
             <p className="row-meta">Jobs and ledger events, newest first.</p>
-          <p className="row-meta" role="status">
-            Search and facets apply to History entries only; Activity and
-            workflow runs above are not filtered.
-            {query.trim() && ` ${visibleRows.length} matching History ${visibleRows.length === 1 ? 'entry' : 'entries'}.`}
-          </p>
+          {query.trim() && (
+            <p className="row-meta" role="status">
+              {visibleRows.length} matching {visibleRows.length === 1 ? 'entry' : 'entries'}.
+            </p>
+          )}
           </div>
           <div className="actions" role="group" aria-label="History actions">
             <label className="row-meta" htmlFor="history-kind">
@@ -493,16 +511,6 @@ export default function HistoryView({
                   </option>
                 ))}
               </select>
-            </label>
-            <label className="row-meta" htmlFor="history-search">
-              Search{' '}
-              <input
-                id="history-search"
-                data-testid="history-search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search History entries only: summary, detail, or kind"
-              />
             </label>
             <label className="row-meta" htmlFor="history-show-skips">
               <input

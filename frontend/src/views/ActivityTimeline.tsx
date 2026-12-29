@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { fetchAgentRuns, fetchJobs, fetchLedger, startAuthedInterval } from '../apiClient';
 import type { AgentRun } from '../apiClient';
 import type { JobRecord, LedgerEntry } from '../apiTypes';
@@ -85,6 +85,9 @@ export function TimelineList({ items, query = '' }: { items: TimelineItem[]; que
   );
 }
 
+// Rows shown before "Show all".
+const TIMELINE_FIRST = 10;
+
 export default function ActivityTimeline({
   active = true,
   repo = '',
@@ -110,6 +113,9 @@ export default function ActivityTimeline({
     };
   }, [load, active]);
 
+  // The History list sits under this one. Unbounded, 80 rows of
+  // activity pushed it and its filters six screens down.
+  const [showAll, setShowAll] = useState(false);
   const items = toTimelineItems(feeds.jobs, feeds.turns, feeds.pulls, feeds.merges, { repo, query });
   // Stale-first (#907): the poll must not flash the list away —
   // rows persist with a Refreshing note while reloading.
@@ -142,7 +148,18 @@ export default function ActivityTimeline({
           Refreshing…
         </div>
       )}
-      {showContent && <TimelineList items={items} query={query} />}
+      {showContent && (
+        <TimelineList items={showAll ? items : items.slice(0, TIMELINE_FIRST)} query={query} />
+      )}
+      {showContent && items.length > TIMELINE_FIRST && (
+        <button
+          type="button"
+          data-testid="timeline-show-all"
+          onClick={() => setShowAll((v) => !v)}
+        >
+          {showAll ? `Show the latest ${TIMELINE_FIRST} only` : `Show all ${items.length}`}
+        </button>
+      )}
     </section>
   );
 }

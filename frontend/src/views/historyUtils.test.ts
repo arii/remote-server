@@ -170,7 +170,7 @@ describe('collapsed outcome clauses (issue #423)', () => {
       })),
     );
     expect(rows).toHaveLength(1);
-    expect(rows[0].summary).toContain('skipped: tree not ff-able');
+    expect(rows[0].summary).toContain('skipped: this checkout has commits of its own, so it was not updated');
     expect(rows[0].summary).toMatch(/×4/);
   });
 
@@ -263,7 +263,7 @@ describe('collapsed outcome clauses (issue #423)', () => {
       { kind: 'webhook', ok: false, detail: 'merge conflict', ts: 1 },
     ]);
     expect(rows).toHaveLength(3);
-    expect(rows[0].summary).toContain('skipped: tree dirty');
+    expect(rows[0].summary).toContain('skipped: this checkout has uncommitted changes, so it was not updated');
     expect(rows[0].tone).toBe('muted');
     expect(rows[0].recovery).not.toBe('');
     expect(rows[1].tone).toBe('ok');
@@ -279,7 +279,7 @@ describe('collapsed outcome clauses (issue #423)', () => {
       { kind: 'webhook', detail: 'up to date', ts: 1 },
     ]);
     expect(rows).toHaveLength(2);
-    expect(rows[0].summary).toContain('skipped: tree dirty');
+    expect(rows[0].summary).toContain('skipped: this checkout has uncommitted changes, so it was not updated');
     expect(rows[1].summary).toContain('up to date');
   });
 });
@@ -490,6 +490,14 @@ describe('webhook skip recovery (issue #855)', () => {
     expect(rows[0].recovery).toBe(
       'stash or commit local changes, then retry the pull',
     );
+  });
+
+  it('says a skipped pull in plain words, with how far behind', () => {
+    const rows = toHistoryRows([], [skip('skipped: tree not ff-able — behind by 38 (local changes)')]);
+    expect(rows[0].summary).toBe(
+      'Webhook — skipped: this checkout has commits of its own and is 38 commits behind, so it was not updated',
+    );
+    expect(rows[0].recovery).toBe('rebase local commits onto the remote default, then retry');
   });
 
   it('hints rebase on a diverged skip', () => {
