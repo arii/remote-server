@@ -77,6 +77,23 @@ describe('timeline merge (issue #812)', () => {
     expect(items[0].at).not.toContain('unknown time');
   });
 
+  it('leads a turn with what was asked when it has a prompt', () => {
+    const long = `Explain ${'x'.repeat(90)}`;
+    const items = toTimelineItems(
+      [],
+      [
+        turn({ id: 'a', prompt_first_line: 'What does buttons-up.sh do?', started_ts: 2000 }),
+        turn({ id: 'b', prompt_first_line: long, started_ts: 1000 }),
+      ],
+      [],
+      [],
+    );
+    expect(items[0].summary).toBe('What does buttons-up.sh do? · ok · 12s · free');
+    expect(items[0].detail).toContain('model: qwen3:8b · 1500 tok');
+    expect(items[1].summary.split(' · ')[0]).toHaveLength(72);
+    expect(items[1].detail).toContain(`asked: ${long}`);
+  });
+
   it('marks a failed turn and quotes metered cost', () => {
     const items = toTimelineItems(
       [],

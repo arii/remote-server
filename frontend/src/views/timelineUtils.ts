@@ -62,12 +62,27 @@ function turnCost(t: AgentRun): string {
   return `$${t.cost_usd.toFixed(4).replace(/\.?0+$/, '')}`;
 }
 
+const TURN_PROMPT_MAX = 72;
+
+// A turn that has a prompt leads with what was asked, since a row of
+// "deep_chat.py · twt:default" says nothing about which chat it was.
+// The script, model and tokens move to the detail. A turn with no
+// prompt keeps the Past runs line.
 function turnItem(t: AgentRun): TimelineItem {
-  const parts = [t.script, t.model].filter((v) => !!v);
-  parts.push(t.ok ? 'ok' : 'FAILED');
-  if (typeof t.duration_s === 'number') parts.push(`${t.duration_s}s`);
-  parts.push(`${t.tokens} tok`, turnCost(t));
-  const detail = [`turn: ${t.script}`, `thread: ${t.thread}`, t.preview.split('\n')[0].trim()]
+  const asked = (t.prompt_first_line ?? '').trim();
+  const stats = [t.ok ? 'ok' : 'FAILED'];
+  if (typeof t.duration_s === 'number') stats.push(`${t.duration_s}s`);
+  const ids = [t.script, t.model].filter((v) => !!v);
+  const parts = asked
+    ? [asked.length > TURN_PROMPT_MAX ? `${asked.slice(0, TURN_PROMPT_MAX - 1)}…` : asked, ...stats, turnCost(t)]
+    : [...ids, ...stats, `${t.tokens} tok`, turnCost(t)];
+  const detail = [
+    `turn: ${t.script}`,
+    asked ? `model: ${t.model} · ${t.tokens} tok` : '',
+    `thread: ${t.thread}`,
+    asked ? `asked: ${asked}` : '',
+    t.preview.split('\n')[0].trim(),
+  ]
     .filter((v) => !!v)
     .join('\n');
   return {
