@@ -236,7 +236,9 @@ SYSTEM = (
     "Answer the question directly; when it is about the repo, "
     "investigate read-only first "
     "(list_dir, grep_repo, read_repo_file, search_docs; "
-    "pr_read for GitHub PR questions; run_repo_command for an "
+    'pr_read for GitHub questions: number="open" lists the open pull '
+    'requests, "issues" the open issues, a number reads one PR; '
+    "run_repo_command for an "
     "allowlisted verification command). "
     "You cannot change, deploy, or post anything yourself — the only "
     "repo write path is the propose_action tool: call it once with the "
@@ -724,23 +726,30 @@ def build_tools(
 
     @tool
     def pr_read(number: str, repo: str = "", diff: bool = False) -> str:
-        """Read a GitHub PR: title, author, state, reviews, checks.
+        """Read GitHub PRs and issues: list what is open, or one PR.
 
-        Use for open-PR questions — private repos are invisible to
-        keyless search_web and td PR reads need a project_config.json
-        the checkout may not carry. Read-only; never comments or edits.
-        Reviewers: pass diff=True to also get the capped patch —
-        without it there is no way to see what changed.
+        number="open" lists the repo's open pull requests with draft,
+        CI, review and merge state: use it for "which PRs are open /
+        ready to merge". number="issues" lists the open issues. A PR
+        number reads that one PR: title, author, state, reviews, checks.
+        Read-only; never comments or edits. Reviewers: pass diff=True
+        with a PR number to also get the capped patch.
 
         Args:
-            number: PR number as digits, e.g. "9826".
+            number: "open", "issues", or a PR number as digits, e.g. "9826".
             repo: Optional owner/name (or bare checkout name); blank
                 reads the turn's repo.
-            diff: Also return the capped unified diff.
+            diff: Also return the capped unified diff (one PR only).
         """
-        res = s5tools.read_pr(
-            number, repo or s5tools.repo_for_checkout(checkout), diff=diff
-        )
+        target = repo or s5tools.repo_for_checkout(checkout)
+        word = str(number or "").strip().lower()
+        if word in s5tools.PR_LIST_WORDS or word in s5tools.ISSUE_LIST_WORDS:
+            kind = "issues" if word in s5tools.ISSUE_LIST_WORDS else "prs"
+            res = s5tools.list_open(kind, target)
+            if res.startswith("PR_ERROR:"):
+                return format_tool_error(res, number=number, repo=repo)
+            return res
+        res = s5tools.read_pr(number, target, diff=diff)
         if res.startswith("PR_ERROR:"):
             return format_tool_error(res, number=number, repo=repo)
         return res

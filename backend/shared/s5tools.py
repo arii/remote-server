@@ -643,6 +643,84 @@ def _validated_pr_target(number, repo):
     return num, text
 
 
+# Words accepted in place of a PR number: list what is open.
+PR_LIST_WORDS = ("open", "list", "all", "prs")
+ISSUE_LIST_WORDS = ("issues",)
+
+
+def _ci_word(checks):
+    states = {
+        str(c.get("conclusion") or c.get("status") or "?").upper()
+        for c in checks or []
+        if isinstance(c, dict)
+    }
+    if not states:
+        return "no CI"
+    if states & {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED"}:
+        return "CI failing"
+    if states - {"SUCCESS", "SKIPPED", "NEUTRAL"}:
+        return "CI running"
+    return "CI passing"
+
+
+def list_open(kind, repo, timeout=60, limit=30):
+    """The repo's open pull requests (kind "prs") or issues (kind
+    "issues"), one line each, via gh. Read-only. Never raises: a
+    failure returns "PR_ERROR: <one-line reason>". The console's pages
+    show these lists, so its chat has to be able to read them too."""
+    text = repo.strip() if isinstance(repo, str) else ""
+    if text and "/" not in text:
+        text = "arii/" + text
+    if not valid_repo(text):
+        return "PR_ERROR: bad repo (want owner/name)"
+    if kind == "issues":
+        argv = ["gh", "issue", "list", "--json", "number,title,labels,updatedAt"]
+    else:
+        fields = "number,title,isDraft,reviewDecision,mergeable,statusCheckRollup,updatedAt,author"
+        argv = ["gh", "pr", "list", "--json", fields]
+    argv += ["--repo", text, "--state", "open", "--limit", str(limit)]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"PR_ERROR: gh failed: {exc}"[:MAX_OUT]
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip().splitlines()
+        return f"PR_ERROR: {(err[0] if err else 'gh error')[:200]}"
+    try:
+        rows = json.loads(proc.stdout or "")
+    except (ValueError, TypeError):
+        return "PR_ERROR: gh returned non-JSON"
+    if not isinstance(rows, list):
+        return "PR_ERROR: gh returned unexpected payload"
+    rows = [r for r in rows if isinstance(r, dict)]
+    what = "issues" if kind == "issues" else "pull requests"
+    if not rows:
+        return f"No open {what} in {text}."
+    lines = [f"{len(rows)} open {what} in {text}:"]
+    for r in rows:
+        day = str(r.get("updatedAt") or "")[:10]
+        if kind == "issues":
+            labels = ", ".join(
+                str(label.get("name"))
+                for label in r.get("labels") or []
+                if isinstance(label, dict)
+            )
+            tail = f" [{labels}]" if labels else ""
+            lines.append(f"#{r.get('number')} {r.get('title')}{tail} (changed {day})")
+            continue
+        author = r.get("author") or {}
+        facts = [
+            "draft" if r.get("isDraft") else "ready for review",
+            _ci_word(r.get("statusCheckRollup")),
+            f"review {str(r.get('reviewDecision') or 'none').lower()}",
+            f"merge {str(r.get('mergeable') or 'unknown').lower()}",
+            f"by {(author.get('login') if isinstance(author, dict) else author) or '?'}",
+            f"changed {day}",
+        ]
+        lines.append(f"#{r.get('number')} {r.get('title')} ({'; '.join(facts)})")
+    return "\n".join(lines)[:MAX_OUT]
+
+
 def read_pr(number, repo, timeout=60, diff=False):
     """Read-only GitHub PR summary via gh. Never raises.
 
