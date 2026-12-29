@@ -11,6 +11,9 @@ approval, on the existing resume path (no new endpoints):
 - comment:  ``gh pr comment`` on an arii PR, returns the URL
 - review:   ``gh pr review --comment|--request-changes`` (never
   ``--approve``: unrepresentable by construction), returns the URL
+- browser:  site approval for browser_act input (#2066). deep_chat.py
+  records it on the approve resume, so this only reports whether the
+  record is there
 
 Validation mirrors ``deep_chat.validate_proposal`` — the
 approval-time gate, still authoritative — so the executor never runs
@@ -27,6 +30,7 @@ from backend.core.validation import validate_repo_name
 from backend.exec.engine import validate_td_command
 from backend.gh import run_gh, validate_gh
 
+from backend.shared import browser_origins  # noqa: E402
 from backend.shared import s5tools  # noqa: E402
 
 # Mirrors deep_chat.validate_proposal limits (the approval-time gate).
@@ -193,7 +197,11 @@ def run_td_command(tokens: list, repo: str) -> str:
 
 
 def execute_proposal(
-    args: dict, session_gh: str, session_repo: str, proposal_id: str
+    args: dict,
+    session_gh: str,
+    session_repo: str,
+    proposal_id: str,
+    session_id: str = "",
 ) -> dict:
     """Run one approved request. Never raises.
 
@@ -330,12 +338,45 @@ def execute_proposal(
             "detail": url or "(no url returned)",
             "skipped": False,
         }
+    if kind == "browser":
+        try:
+            origin = browser_origins.normalize_origin(args.get("origin"))
+        except ValueError as exc:
+            return {
+                "proposal_id": proposal_id,
+                "kind": "browser",
+                "target": "",
+                "ok": False,
+                "detail": f"skipped: browser {exc}",
+                "skipped": True,
+            }
+        try:
+            recorded = browser_origins.is_approved(session_id, origin)
+        except Exception as exc:
+            return {
+                "proposal_id": proposal_id,
+                "kind": "browser",
+                "target": origin,
+                "ok": False,
+                "detail": _capped(f"approval lookup failed: {exc}"),
+                "skipped": False,
+            }
+        return {
+            "proposal_id": proposal_id,
+            "kind": "browser",
+            "target": origin,
+            "ok": recorded,
+            "detail": origin if recorded else f"no approval recorded for {origin}",
+            "skipped": False,
+        }
     return {
         "proposal_id": proposal_id,
         "kind": str(kind),
         "target": "",
         "ok": False,
-        "detail": "skipped: kind must be 'issue', 'td', 'comment', or 'review'",
+        "detail": (
+            "skipped: kind must be 'issue', 'td', 'comment', 'review', or 'browser'"
+        ),
         "skipped": True,
     }
 
@@ -349,7 +390,9 @@ def execute_proposals(
     retry never re-runs).
     """
     return [
-        execute_proposal(args, session_gh, session_repo, f"{session_id}:{index}")
+        execute_proposal(
+            args, session_gh, session_repo, f"{session_id}:{index}", session_id
+        )
         for index, args in items
     ]
 
@@ -388,5 +431,11 @@ def format_suffix(outcomes: list) -> str:
                 f"✓ review submitted: {o['detail']}"
                 if o["ok"]
                 else f"✗ review failed: {o['detail']}"
+            )
+        elif o["kind"] == "browser":
+            lines.append(
+                f"✓ typing and clicking allowed on {o['detail']} for this chat"
+                if o["ok"]
+                else f"✗ site approval failed: {o['detail']}"
             )
     return "\n".join(lines)

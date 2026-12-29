@@ -1132,6 +1132,7 @@ export function RunsPane({
 function requestSummary(args: Record<string, unknown>): string {
   if (args.kind === 'td') return `Run: ${str(args.command)}`;
   if (args.kind === 'issue') return `File issue: ${str(args.title)}`;
+  if (args.kind === 'browser') return `Allow typing and clicking on ${str(args.origin)}`;
   return 'Proposed write';
 }
 
