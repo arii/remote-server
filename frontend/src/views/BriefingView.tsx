@@ -1450,7 +1450,8 @@ export default function BriefingView({
   if (!data && !error) {
     return (
       <section data-testid="briefing-loading" role="status">
-        {slowLoad ? 'Still generating — first loads can take up to 2 minutes…' : 'Loading…'}
+        {slowLoad ? 'Still generating — first loads can take up to 2 minutes…'
+          : `Reading ${repo}'s pull requests, issues and workflow runs from GitHub. This can take half a minute…`}
       </section>
     );
   }

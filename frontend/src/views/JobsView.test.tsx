@@ -433,7 +433,7 @@ describe('jobs actionable rows (issue #907)', () => {
     const html = renderToStaticMarkup(
       <JobsListPanel
         list={list}
-        repo="demo"
+        repo="remote-server"
         cursor={null}
         onSelect={noop}
         onRerun={noop}
@@ -454,7 +454,7 @@ describe('jobs actionable rows (issue #907)', () => {
       mkJob({ id: 'c', name: 'deploy', done: true, exit_code: 0, created_at: 1766007200 }),
     ];
     const html = renderToStaticMarkup(
-      <JobsListPanel list={list} repo="demo" cursor={null} onSelect={noop} onRerun={noop} onCancel={noop} onSchedule={noop} />,
+      <JobsListPanel list={list} repo="remote-server" cursor={null} onSelect={noop} onRerun={noop} onCancel={noop} onSchedule={noop} />,
     );
     expect(html).toContain('Filter job runs');
     expect(html).toContain('Group identical runs');
@@ -475,6 +475,21 @@ describe('jobs actionable rows (issue #907)', () => {
     expect(html).toContain('4 of 4 runs in 2 groups');
   });
 
+  it('lists only the viewed repo, and offers the other repos behind a box', () => {
+    const list = ['glossy', 'boomtick', 'boomtick'].map((repo, i) =>
+      mkJob({ id: `o${i}`, name: `deploy-${i}`, repo, done: true, exit_code: 0 }),
+    );
+    const html = renderToStaticMarkup(
+      <JobsListPanel list={list} repo="glossy" cursor={null} onSelect={noop} onRerun={noop} onCancel={noop} onSchedule={noop} />,
+    );
+    expect(html).toContain('1 of 1 runs');
+    expect(html).toContain('Show 2 runs from other repos');
+    const none = renderToStaticMarkup(
+      <JobsListPanel list={list} repo="hello" cursor={null} onSelect={noop} onRerun={noop} onCancel={noop} onSchedule={noop} />,
+    );
+    expect(none).toContain('No runs for hello.');
+  });
+
   it('hides passing notification checks until asked, and keeps a failed one', () => {
     const list = [
       mkJob({ id: 'n1', name: 'check-notifications', done: true, exit_code: 0 }),
@@ -483,7 +498,7 @@ describe('jobs actionable rows (issue #907)', () => {
       mkJob({ id: 'd1', name: 'deploy', done: true, exit_code: 0 }),
     ];
     const html = renderToStaticMarkup(
-      <JobsListPanel list={list} repo="demo" cursor={null} onSelect={noop} onRerun={noop} onCancel={noop} onSchedule={noop} />,
+      <JobsListPanel list={list} repo="remote-server" cursor={null} onSelect={noop} onRerun={noop} onCancel={noop} onSchedule={noop} />,
     );
     expect(html).toContain('Show 2 passing notification checks');
     expect(html).toContain('2 of 4 runs in 2 groups');
@@ -493,7 +508,7 @@ describe('jobs actionable rows (issue #907)', () => {
   it('says so when only passing notification checks have run', () => {
     const list = [mkJob({ id: 'n1', name: 'check-notifications', done: true, exit_code: 0 })];
     const html = renderToStaticMarkup(
-      <JobsListPanel list={list} repo="demo" cursor={null} onSelect={noop} onRerun={noop} onCancel={noop} onSchedule={noop} />,
+      <JobsListPanel list={list} repo="remote-server" cursor={null} onSelect={noop} onRerun={noop} onCancel={noop} onSchedule={noop} />,
     );
     expect(html).toContain('Only passing notification checks have run.');
     expect(html).toContain('Show them');
@@ -506,7 +521,7 @@ describe('jobs actionable rows (issue #907)', () => {
     const html = renderToStaticMarkup(
       <JobsListPanel
         list={list}
-        repo="demo"
+        repo="remote-server"
         cursor={null}
         onSelect={noop}
         onRerun={noop}

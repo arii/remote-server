@@ -44,7 +44,8 @@ import {
   tdCommandLabel,
   uxAuditPagesFromInput,
 } from './jobsUtils';
-import { rowTime } from './historyUtils';
+import { inRepoScope, rowTime } from './historyUtils';
+import { isRollupRepo } from '../components/RepoPicker';
 import { isRoutinePassingJob } from './timelineUtils';
 import type { DiffLineTone } from './jobsUtils';
 import DangerZone, { dangerEntryFor } from './DangerZone';
@@ -803,6 +804,9 @@ export function JobsListPanel({
   // Passing notification checks run for every repo every few minutes.
   // They hide by default so a real run is not buried under them.
   const [showRoutine, setShowRoutine] = useState(false);
+  // The registry holds every repo's runs. The page is opened on one
+  // repo, so it lists that repo's runs unless asked for the rest.
+  const [showOtherRepos, setShowOtherRepos] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   useEffect(() => {
     setShowAll(false);
@@ -825,8 +829,11 @@ export function JobsListPanel({
     );
   }
   const q = query.trim().toLowerCase();
-  const routine = list.filter((j) => j.done && isRoutinePassingJob(j)).length;
-  const filtered = list.filter((j) => {
+  const scopeRepo = isRollupRepo(repo) ? '' : repo;
+  const otherRepos = list.filter((j) => !inRepoScope(j.repo, scopeRepo)).length;
+  const scoped = showOtherRepos ? list : list.filter((j) => inRepoScope(j.repo, scopeRepo));
+  const routine = scoped.filter((j) => j.done && isRoutinePassingJob(j)).length;
+  const filtered = scoped.filter((j) => {
     if (!showRoutine && j.done && isRoutinePassingJob(j)) return false;
     if (statusFilter !== 'all' && jobStatusBucket(j) !== statusFilter) return false;
     if (!q) return true;
@@ -863,10 +870,24 @@ export function JobsListPanel({
                 onChange={(e) => setShowRoutine(e.target.checked)} /> Show {routine} passing notification check{routine === 1 ? '' : 's'}
             </label>
           )}
-          <p className="muted">{filtered.length} of {list.length} runs{grouped ? ` in ${groups.length} groups` : ''}</p>
+          {otherRepos > 0 && (
+            <label>
+              <input type="checkbox" data-testid="jobs-show-other-repos" checked={showOtherRepos}
+                onChange={(e) => setShowOtherRepos(e.target.checked)} /> Show {otherRepos} run{otherRepos === 1 ? '' : 's'} from other repos
+            </label>
+          )}
+          <p className="muted">{filtered.length} of {scoped.length} runs{grouped ? ` in ${groups.length} groups` : ''}</p>
         </li>
         
-      {filtered.length === 0 && (
+      {scoped.length === 0 && (
+          <li className="detail" data-testid="jobs-none-for-repo">
+            No runs for {repo}.{' '}
+            <button type="button" onClick={() => setShowOtherRepos(true)}>
+              Show other repos&apos; runs
+            </button>
+          </li>
+        )}
+      {scoped.length > 0 && filtered.length === 0 && (
           <li className="detail" data-testid="jobs-none-match">
             {!q && statusFilter === 'all' ? 'Only passing notification checks have run.' : 'No runs match this filter.'}{' '}
             <button type="button" onClick={() => { setQuery(''); setStatusFilter('all'); setShowRoutine(true); }}>
