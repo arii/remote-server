@@ -79,6 +79,17 @@ jobs:
         run: rm -f .env.ci
         if: always()
 
+  boundary:
+    name: service boundary matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Real Caddyfile and real boundary middleware on a throwaway
+      # Compose network: who gets 200 and who gets 403 (#2017).
+      - name: allow and deny matrix
+        run: bash scripts/check-service-boundary.sh
+
   terminal-image:
     needs: [terminal-scope]
     if: ${{ always() && !cancelled() && (needs.terminal-scope.result != 'success' || needs.terminal-scope.outputs.terminal_unaffected != 'true') }}
@@ -258,7 +269,7 @@ jobs:
     name: comment CI failures on the PR
     # A failing PR yields a PR comment, never a new issue per failure
     # (issue #1081). One marker comment per PR, updated per run.
-    needs: [terminal-scope, shell, compose, terminal-image, skills-lock, skill-shadows, secret-scan, audit, frontend, extension, backend, format]
+    needs: [terminal-scope, shell, compose, boundary, terminal-image, skills-lock, skill-shadows, secret-scan, audit, frontend, extension, backend, format]
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15

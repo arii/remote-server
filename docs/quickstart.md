@@ -67,6 +67,7 @@ the allowed GitHub account.
 | A chat turn fails with "no worker attached" and a reason | No model route answered. With "Cloud allowed" that means the TwT gateway | Fix what the reason names. No other provider takes the turn |
 | The agent's browser step fails with "browser busy — no shared session" | Nobody has the Browser view open | Open **Browser** in the console, then retry |
 | The agent's browser step is refused for a site | You have not approved that site for this chat, or the 12-hour approval ended | Approve the card in Chat. "Stop allowing" under the chat ends an approval early |
+| A call to `buttons:8000` from another container answers 403 "This caller may not use the Buttons API." | Only the terminal and the OAuth-gated proxy may call Buttons ([access model](remote-access.md)) | Call it from `remote-terminal-1`, or through the signed-in site |
 | `docker compose up` fails with `127.0.0.1:9010 ... address already in use` and the site returns 502 | Open defect #2024. The cause is not known | `docker compose up -d terminal` |
 | `remote-browser-relay-1` shows `Exited` after the terminal was recreated | The relay shares the terminal's network and still points at the removed container | Not run here: `docker compose up -d --force-recreate browser-relay` |
 
