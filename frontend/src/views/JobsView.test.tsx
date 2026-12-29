@@ -449,8 +449,8 @@ describe('jobs actionable rows (issue #907)', () => {
   });
   it('groups identical runs with timestamps and a filter (#2050)', () => {
     const list = [
-      mkJob({ id: 'a', name: 'check-notifications', done: true, exit_code: 0, created_at: 1766000000 }),
-      mkJob({ id: 'b', name: 'check-notifications', done: true, exit_code: 0, created_at: 1766003600 }),
+      mkJob({ id: 'a', name: 'briefing', done: true, exit_code: 0, created_at: 1766000000 }),
+      mkJob({ id: 'b', name: 'briefing', done: true, exit_code: 0, created_at: 1766003600 }),
       mkJob({ id: 'c', name: 'deploy', done: true, exit_code: 0, created_at: 1766007200 }),
     ];
     const html = renderToStaticMarkup(
@@ -465,7 +465,7 @@ describe('jobs actionable rows (issue #907)', () => {
   });
   it('names the repo on each group, since one job runs in many repos', () => {
     const list = ['boomtick', 'boomtick', 'glossy', 'glossy'].map((repo, i) =>
-      mkJob({ id: `r${i}`, name: 'check-notifications', repo, done: true, exit_code: 0, created_at: 1766000000 + i }),
+      mkJob({ id: `r${i}`, name: 'briefing', repo, done: true, exit_code: 0, created_at: 1766000000 + i }),
     );
     const html = renderToStaticMarkup(
       <JobsListPanel list={list} repo="all" cursor={null} onSelect={noop} onRerun={noop} onCancel={noop} onSchedule={noop} />,
@@ -473,6 +473,30 @@ describe('jobs actionable rows (issue #907)', () => {
     expect(html).toContain('</strong> · boomtick × 2 identical runs');
     expect(html).toContain('</strong> · glossy × 2 identical runs');
     expect(html).toContain('4 of 4 runs in 2 groups');
+  });
+
+  it('hides passing notification checks until asked, and keeps a failed one', () => {
+    const list = [
+      mkJob({ id: 'n1', name: 'check-notifications', done: true, exit_code: 0 }),
+      mkJob({ id: 'n2', name: 'check-notifications', done: true, exit_code: 0 }),
+      mkJob({ id: 'n3', name: 'check-notifications', done: true, exit_code: 1 }),
+      mkJob({ id: 'd1', name: 'deploy', done: true, exit_code: 0 }),
+    ];
+    const html = renderToStaticMarkup(
+      <JobsListPanel list={list} repo="demo" cursor={null} onSelect={noop} onRerun={noop} onCancel={noop} onSchedule={noop} />,
+    );
+    expect(html).toContain('Show 2 passing notification checks');
+    expect(html).toContain('2 of 4 runs in 2 groups');
+    expect(html).not.toContain('× 2 identical runs');
+  });
+
+  it('says so when only passing notification checks have run', () => {
+    const list = [mkJob({ id: 'n1', name: 'check-notifications', done: true, exit_code: 0 })];
+    const html = renderToStaticMarkup(
+      <JobsListPanel list={list} repo="demo" cursor={null} onSelect={noop} onRerun={noop} onCancel={noop} onSchedule={noop} />,
+    );
+    expect(html).toContain('Only passing notification checks have run.');
+    expect(html).toContain('Show them');
   });
 
   it('renders a capped-exactly list with no show-more control', () => {
