@@ -453,8 +453,11 @@ describe('briefing narrative lede (issue #671)', () => {
     expect(html).toContain('data-testid="briefing-narrative"');
     expect(html).toContain('Auth CI is red on main. Fix it first.');
     expect(html.indexOf('briefing-narrative')).toBeLessThan(
-      html.indexOf('Next actions'),
+      html.indexOf('Recent activity'),
     );
+    // One action, shown beside the lede: no section that only points back up.
+    expect(html).not.toContain('Next actions');
+    expect(html).not.toContain('The top action is above');
   });
 
   it('omits the block when prose is missing, empty, or blank', () => {
