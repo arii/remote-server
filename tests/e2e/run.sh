@@ -16,6 +16,10 @@ python3 -c 'import fastapi, uvicorn, jsonschema, httpx, websockets' || {
   exit 1
 }
 command -v td >/dev/null || { echo "error: td not found; use the terminal image runtime" >&2; exit 1; }
+python3 -c 'import twt' || {
+  echo 'error: the TwT gateway is not installed: pip install "git+https://github.com/arii/boomtick.git#subdirectory=tokens-with-taste" into the same isolated venv' >&2
+  exit 1
+}
 
 if [ ! -d "$REPO_ROOT/node_modules" ]; then
   (cd "$REPO_ROOT" && pnpm install --frozen-lockfile)

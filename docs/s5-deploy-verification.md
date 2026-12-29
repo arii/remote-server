@@ -1,5 +1,7 @@
 # S5 Deploy and Verification Checklist
 
+> **Historical.** This describes the earlier five-tab console with Ask Pi. For the current steps use the [quickstart and launch checklist](quickstart.md).
+
 This document details the deployment, configuration fixes, and end-to-end verification steps for the S5 server environment.
 
 ---

@@ -34,7 +34,9 @@ from backend.core.env_config import (
 from backend.core.intake_risk import risk_categories
 from backend.core.validation import require_confirm, validate_repo_name
 from backend.exec import turn_engine
-from backend.shared import local_model, model_registry
+from backend.shared import ledger as run_ledger
+from backend.shared import local_model, model_registry, model_router
+from backend.shared import twt_transport
 from backend.exec.engine import stack_dir
 from backend.ledger import LEDGER_KINDS, append as ledger_append, clear as ledger_clear
 from backend.ledger import read as ledger_read
@@ -52,10 +54,14 @@ logger = logging.getLogger(__name__)
 #
 # Cutoff story: local-first. BRIEFING_NARRATOR takes
 # "ollama:<model>" (default when unset: ASK_MODEL or qwen3:8b) or
-# "nebius:<model>" as an explicit metered opt-in; "off" disables.
-# Unknown values disable. Raw urllib only — no langchain in backend/.
-# Env names/defaults mirror deep-agent/model_router without importing it.
+# "twt" as an explicit metered opt-in; "off" disables. Unknown values
+# disable. "twt" sends the call to the TwT gateway, which picks the
+# model, holds the budget and prices the call. No langchain in backend/.
 NARRATOR_ENV = "BRIEFING_NARRATOR"
+# The gateway refuses a TwT intro that could cost more than this. The
+# intro stays on the default route: on 2026-12-29 the fast route
+# returned an empty reply for the 32-token compact intro.
+NARRATOR_TWT_MAX_COST_USD = "0.02"
 # Issue #721: 90s never fit stock CPU/Ollama latency — a tiny probe
 # took 81.7s and the real 6000-char prompt always exceeded 90s, so
 # narrative stayed null forever. 300s covers observed latency.
@@ -118,10 +124,6 @@ DEFAULT_NARRATOR_OLLAMA_URL = "http://ollama:11434"
 # The one default model name (D2): turn_engine owns it.
 DEFAULT_NARRATOR_OLLAMA_MODEL = (
     model_registry.pin_for("briefing") or turn_engine.DEFAULT_MODEL
-)
-DEFAULT_NARRATOR_NEBIUS_URL = "https://api.tokenfactory.nebius.com/v1"
-DEFAULT_NARRATOR_NEBIUS_MODEL = (
-    model_registry.pin_for("briefing_nebius") or "zai-org/GLM-5.3-Flash"
 )
 
 
@@ -591,13 +593,14 @@ def narrator_spec() -> dict | None:
             "model": model or _narrator_env("ASK_MODEL", DEFAULT_NARRATOR_OLLAMA_MODEL),
             "base_url": _narrator_env("OLLAMA_URL", DEFAULT_NARRATOR_OLLAMA_URL),
         }
-    if low == "nebius" or low.startswith("nebius:"):
-        model = text.split(":", 1)[1].strip() if ":" in text else ""
+    if low == "twt":
+        # The gateway picks the model from its live catalog at send.
         return {
-            "provider": "nebius",
-            "model": model
-            or _narrator_env("NEBIUS_MODEL", DEFAULT_NARRATOR_NEBIUS_MODEL),
-            "base_url": _narrator_env("NEBIUS_BASE_URL", DEFAULT_NARRATOR_NEBIUS_URL),
+            "provider": "twt",
+            "model": model_router.TWT_DEFAULT_MODEL,
+            "base_url": _narrator_env(
+                "TWT_BASE_URL", model_router.DEFAULT_TWT_BASE_URL
+            ),
         }
     logger.warning("briefing: ignoring unknown %s value %r", NARRATOR_ENV, raw)
     return None
@@ -737,15 +740,27 @@ def _narrate_ollama(
     return body.get("response", ""), body.get("done_reason") == "length"
 
 
-def _narrate_nebius(
+def _post_twt(
+    url: str, payload: dict, timeout: float, headers: dict
+) -> tuple[dict, dict]:
+    """Injectable seam: one call to the TwT gateway, over its socket
+    when TWT_UDS is set. Returns the reply body and its headers."""
+    import httpx
+
+    with httpx.Client(timeout=timeout, **twt_transport.client_kwargs()) as client:
+        resp = client.post(url, json=payload, headers=headers)
+        resp.raise_for_status()
+        return resp.json(), dict(resp.headers)
+
+
+def _narrate_twt(
     spec: dict, prompt: str, timeout: float, system: str, max_tokens: int
 ) -> tuple[str, bool]:
-    """Nebius call; second return flags token-cap truncation."""
-    key = _narrator_env("NEBIUS_API_KEY")
-    if not key:
-        logger.warning("briefing: nebius narrator opted in without NEBIUS_API_KEY")
-        return "", False
-    body = _post_narrator(
+    """TwT call; second return flags token-cap truncation. The gateway
+    picks the model, applies its budget and prices the call. The run
+    ledger gets one row with the gateway's cost, trace id and route."""
+    started = time.time()
+    body, headers = _post_twt(
         (spec["base_url"] or "").strip().rstrip("/") + "/chat/completions",
         {
             "model": spec["model"],
@@ -756,17 +771,44 @@ def _narrate_nebius(
             "temperature": 0.2,
             "max_tokens": max_tokens,
         },
-        {"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
         timeout,
+        {
+            # One session a day, so the gateway's session cap bounds a
+            # day of intros, and a ceiling on each call.
+            model_router.TWT_SESSION_HEADER: time.strftime(
+                "briefing-%Y-%m-%d", time.gmtime()
+            ),
+            "X-Max-Cost-Usd": NARRATOR_TWT_MAX_COST_USD,
+        },
     )
     choices = body.get("choices") or []
-    if not choices:
-        return "", False
-    first = choices[0] or {}
-    return (
-        (first.get("message") or {}).get("content", ""),
-        first.get("finish_reason") == "length",
+    first = (choices[0] or {}) if choices else {}
+    text = (first.get("message") or {}).get("content", "") or ""
+    usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+    run_ledger.record(
+        script="briefing",
+        model=f"twt:{spec['model']}",
+        thread_id="",
+        messages=[
+            {
+                "type": "ai",
+                "content": text,
+                "usage_metadata": {
+                    "input_tokens": usage.get("prompt_tokens") or 0,
+                    "output_tokens": usage.get("completion_tokens") or 0,
+                    "total_tokens": usage.get("total_tokens") or 0,
+                },
+                "response_metadata": {
+                    "headers": headers,
+                    "model_name": body.get("model") or "",
+                    "token_usage": usage,
+                },
+            }
+        ],
+        started=started,
+        provider="twt",
     )
+    return text, first.get("finish_reason") == "length"
 
 
 def has_trouble(data: dict) -> bool:
@@ -794,8 +836,10 @@ def narrate_briefing(
 ) -> str | None:
     """Generate the lede, or None on any failure.
 
-    Never raises and never makes a metered call unless the nebius:
-    opt-in is set — the default path only talks to local Ollama.
+    Never raises and never makes a metered call unless
+    BRIEFING_NARRATOR=twt opts in — the default path only talks to
+    local Ollama. A TwT failure logs and returns None: no other
+    provider takes the call.
     Compact mode uses the key-facts prompt, the one-line Risk/Fix
     system shape, and the smaller output cap (cold-fetch fast path);
     a length-truncated compact tail is clause-cut or dropped.
@@ -814,8 +858,8 @@ def narrate_briefing(
     try:
         if spec["provider"] == "ollama":
             text, truncated = _narrate_ollama(spec, prompt, timeout, system, max_tokens)
-        elif spec["provider"] == "nebius":
-            text, truncated = _narrate_nebius(spec, prompt, timeout, system, max_tokens)
+        elif spec["provider"] == "twt":
+            text, truncated = _narrate_twt(spec, prompt, timeout, system, max_tokens)
         else:  # pragma: no cover - narrator_spec only yields these two
             return None
     except local_model.ChatFirst:

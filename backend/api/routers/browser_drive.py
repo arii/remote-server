@@ -27,6 +27,7 @@ from backend.browser_safety import (
     HumanWheelPaused,
     require_human_not_driving as _require_human_not_driving,
 )
+from backend.shared import browser_origins
 from backend.skill_trace import finish_step, page_hash_of, sensitive_element, step_trace
 
 router = APIRouter(prefix="/api/browser", tags=["browser_drive"])
@@ -74,6 +75,123 @@ class DriveRequest(BaseModel):
     text: str = ""
     key: str = ""
     code: str = ""
+    # The chat thread asking. With one, click, type and key need the
+    # operator's approval for the site that would receive them.
+    thread_id: str = ""
+
+
+class SiteNotApproved(HTTPException):
+    """The site gate refused input before anything reached the page."""
+
+
+#: Ops the site gate covers. navigate and wheel send nothing to a form.
+INPUT_OPS = ("click", "type", "key")
+#: How deep a chain of nested frames the gate follows before it refuses.
+FRAME_DEPTH_MAX = 8
+OTHER_SITE_FRAME = (
+    "REJECTED: that input would land in a frame embedded from another "
+    "site, which the agent may not type or click in. Ask the human to "
+    "do this step."
+)
+
+
+def _frame_table(tree: dict) -> dict[str, tuple[str, str | None]]:
+    """Frame id -> (url, parent id) for every frame Chrome lists."""
+    table: dict[str, tuple[str, str | None]] = {}
+    pending: list[tuple[dict, str | None]] = [(tree, None)]
+    while pending:
+        node, parent = pending.pop()
+        frame = node["frame"]
+        table[frame["id"]] = (frame.get("url", ""), parent)
+        pending.extend((child, frame["id"]) for child in node.get("childFrames") or [])
+    return table
+
+
+def _frame_origin(table: dict, frame_id: str | None) -> str:
+    """The site a frame belongs to. A blank or srcdoc frame has no
+    address of its own and takes its parent's. Raises ValueError."""
+    for _ in range(FRAME_DEPTH_MAX):
+        if frame_id not in table:
+            break
+        url, parent = table[frame_id]
+        if not url.startswith("about:"):
+            return browser_origins.origin_of_url(url)
+        frame_id = parent
+    raise ValueError("frame has no http(s) address")
+
+
+async def _receiving_frames(bridge, body: DriveRequest, table: dict, top: str) -> list:
+    """Ids of the frames the input would reach below the top page.
+
+    None in the list marks a frame Chrome runs in another process,
+    which is how it keeps another site's frame apart. The page's own
+    script cannot steer either answer: a click is placed by Chrome's
+    hit test, and focus is read in an isolated world.
+    """
+    if body.op == "click":
+        hit = await bridge.call("DOM.getNodeForLocation", {"x": body.x, "y": body.y})
+        node = (
+            await bridge.call(
+                "DOM.describeNode", {"backendNodeId": hit["backendNodeId"]}
+            )
+        )["node"]
+        # A frame element under the point means the hit test stopped
+        # at a frame it could not look into.
+        frame_id = node.get("frameId") or hit.get("frameId") or top
+        return [frame_id if frame_id in table else None]
+    frames = []
+    frame_id = top
+    for _ in range(FRAME_DEPTH_MAX):
+        world = await bridge.call(
+            "Page.createIsolatedWorld", {"frameId": frame_id, "worldName": "site-gate"}
+        )
+        focused = (
+            await bridge.call(
+                "Runtime.evaluate",
+                {
+                    "expression": "document.activeElement",
+                    "contextId": world["executionContextId"],
+                },
+            )
+        )["result"]
+        if not focused.get("objectId"):
+            return frames
+        node = (
+            await bridge.call("DOM.describeNode", {"objectId": focused["objectId"]})
+        )["node"]
+        frame_id = node.get("frameId")
+        if not frame_id:
+            return frames
+        if frame_id not in table:
+            return [*frames, None]
+        frames.append(frame_id)
+    return [*frames, None]
+
+
+async def _site_refusal(bridge, body: DriveRequest) -> str:
+    """Why the thread may not send this input right now, or ""."""
+    try:
+        tree = (await bridge.call("Page.getFrameTree"))["frameTree"]
+        table = _frame_table(tree)
+        top = tree["frame"]["id"]
+        frames = [top, *await _receiving_frames(bridge, body, table, top)]
+        if None in frames:
+            return OTHER_SITE_FRAME
+        origins = list(dict.fromkeys(_frame_origin(table, f) for f in frames))
+    except Exception as exc:
+        return (
+            "REJECTED: cannot tell which site would receive the input, so "
+            f"it is not allowed ({str(exc)[:200]})"
+        )
+    for origin in origins:
+        if not browser_origins.is_approved(body.thread_id, origin):
+            return (
+                "REJECTED: the human has not approved typing and clicking on "
+                f"{origin} in this chat, or the approval has ended. Call "
+                f"propose_action(kind='browser', origin='{origin}') once, "
+                "then STOP and wait."
+            )
+    return ""
 
 
 @contextlib.asynccontextmanager
@@ -327,6 +445,31 @@ async def drive_state(target: DriveTarget = "grid") -> dict[str, Any]:
     }
 
 
+class SiteRevoke(BaseModel):
+    session_id: str
+    origin: str
+
+
+@router.get("/approvals")
+def site_approvals(session_id: str) -> dict[str, Any]:
+    """Sites the chat may type and click on now, and when each ends."""
+    return {"ok": True, "approvals": browser_origins.approved(session_id)}
+
+
+@router.post("/approvals/revoke")
+def revoke_site_approval(body: SiteRevoke) -> dict[str, Any]:
+    """Take a site's approval back. The agent's next input there is refused."""
+    try:
+        origin = browser_origins.normalize_origin(body.origin)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "ok": True,
+        "origin": origin,
+        "revoked": browser_origins.revoke(body.session_id, origin),
+    }
+
+
 @router.post("/drive")
 async def drive(body: DriveRequest, target: DriveTarget = "grid") -> dict[str, Any]:
     """Drive the shared page. Refuses while the human holds the wheel."""
@@ -366,7 +509,7 @@ async def drive(body: DriveRequest, target: DriveTarget = "grid") -> dict[str, A
                 trace["context"]["page_hash_unavailable"] = "dialog"
         finish_step(trace, "passed")
         return result
-    except HumanWheelPaused as exc:
+    except (HumanWheelPaused, SiteNotApproved) as exc:
         trace["executed"] = False
         finish_step(trace, "blocked", str(exc.detail))
         raise
@@ -424,6 +567,12 @@ async def _execute_drive(
         if body.op == "key" and not body.key:
             raise HTTPException(status_code=400, detail="key needs key")
         _require_human_not_driving()
+        if body.thread_id and body.op in INPUT_OPS:
+            # Same request and same browser connection as the input
+            # below, so the page cannot change between check and act.
+            refusal = await _site_refusal(bridge, body)
+            if refusal:
+                raise SiteNotApproved(status_code=403, detail=refusal)
         trace["executed"] = True
         if body.op == "navigate":
             url = (body.url or "").strip()

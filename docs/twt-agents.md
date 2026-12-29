@@ -27,8 +27,10 @@ A key set in `twt.env` replaces the default. Both caps must be dollar amounts ab
 against the configured UTC-day cap before dispatch, and refuses one whose cost
 it cannot bound. That cap is the only spending limit on chats through the TwT
 socket: `NEBIUS_SPEND_CAP_USD` covers direct Nebius and OpenRouter calls, and
-any TwT gateway reached without the socket. The session cap needs an
-`X-Session-Id` header, which Buttons chats do not send today. Factory routing
+any TwT gateway reached without the socket. The session cap applies per
+`X-Session-Id`: a Buttons chat sends its thread id, so one thread can spend
+up to the session cap, and the Briefing intro sends one id a day plus a
+$0.02 ceiling on each call (`X-Max-Cost-Usd`). Factory routing
 prefers eligible free catalog rows, then paid Google, then paid Nebius.
 Recreate only `twt` when changing its environment,
 with the queue idle. The service does not accept a static strong-model
@@ -85,6 +87,7 @@ Retry-After cooldowns, with at most one retry of a free-provider 429.
 Metered attempts must fit the remaining request and applicable provider budgets.
 Zero-priced free attempts cost zero even when errors omit token usage.
 
+Chat's "Cloud allowed" choice and the opt-in Briefing intro (`BRIEFING_NARRATOR=twt`) both send to TwT and to no other provider. If the gateway is down, the chat turn fails with the reason and the Briefing shows no intro.
 Hosted ledger costs use TwT's `x-cost-usd` header or `usage.cost`.
 Coder trace aggregation preserves the reported cost. Missing, partial,
 negative, or non-finite costs remain unknown and block direct provider calls

@@ -229,6 +229,31 @@ The consequences:
   trust (only used for admin VPN, not the terminal path); GitHub's own
   security.
 
+## Inside the Compose network (issue #2017)
+
+The OAuth gate guards the public way in. Inside the Compose network
+every service could also reach `buttons:8000` directly, and Buttons
+holds the Docker socket. A page open in the shared browser could send
+requests there.
+
+Buttons now serves a request only when it comes from Buttons itself,
+from the terminal, or from Caddy forwarding for the OAuth proxy or the
+terminal. Any other service gets 403, also when it goes through
+`caddy:8080`. `/health` and the profile probe's static page stay open.
+The rule is `backend/core/service_boundary.py`, switched on by three
+`BUTTONS_BOUNDARY_*` variables in `docker-compose.yml`.
+
+Check it on a throwaway project, not the live stack:
+`bash scripts/check-service-boundary.sh` (9 callers, about 20 seconds).
+
+Still open on the same network:
+
+- The terminal's ttyd (`terminal:7681`) and code-server have no check
+  of their own, so another service can reach them directly or through
+  `caddy:8080`. The terminal is a root shell with the Docker socket.
+- Callers are told apart by source address. A container that can forge
+  addresses on the bridge could pass as the terminal.
+
 ## What I could not verify
 
 - **ttyd release asset name** (`ttyd.x86_64`): the Dockerfile downloads it

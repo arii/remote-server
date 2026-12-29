@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import urllib.error
 import urllib.request
 from typing import Any, Callable
 
@@ -144,8 +145,13 @@ def _browser_http(
         url, data=data, headers={"Content-Type": "application/json"}, method=method
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as refused:
+            # A refusal (human driving, site not approved) carries its
+            # reason in the body. The agent needs it to know what to do.
+            body = json.loads(refused.read().decode("utf-8"))
     except Exception as exc:
         return f"BROWSER_ERROR: {exc}"
     if isinstance(body, dict) and body.get("ok"):
@@ -176,11 +182,14 @@ def browser_drive_impl(
     key: str = "",
     code: str = "",
     target: str = "grid",
+    thread_id: str = "",
 ) -> str:
     """Drive Grid or paired Chrome: navigate (http(s) only),
     click, type, key, or wheel. Refuses while the human holds the
     wheel (PAUSED_BY_USER) — narrate instead of retrying. Never
-    creates a Grid session; paired requires a connected extension."""
+    creates a Grid session; paired requires a connected extension.
+    With a thread_id the server refuses click, type and key on a site
+    the human has not approved for that chat."""
     if target not in ("grid", "paired"):
         return "REJECTED: unknown browser target"
     return _browser_http(
@@ -196,6 +205,7 @@ def browser_drive_impl(
             "text": text,
             "key": key,
             "code": code or key,
+            "thread_id": thread_id,
         },
         timeout=40,
     )

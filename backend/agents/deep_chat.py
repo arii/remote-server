@@ -431,32 +431,6 @@ def record_browser_approvals(thread_id, action_requests):
                 browser_origins.approve(thread_id, args["origin"])
 
 
-def browser_input_refusal(thread_id, target):
-    """Why browser input is refused on the target's current page, or "".
-
-    Reads the live page URL through the snapshot route and allows
-    input only when its origin is approved for this thread. A page
-    whose origin cannot be read is refused.
-    """
-    if not thread_id:
-        return "REJECTED: browser input needs a chat thread with an approved site"
-    snap = cobrowse_handoff.browser_snapshot_impl(target=target)
-    try:
-        origin = browser_origins.origin_of_url(json.loads(snap)["url"])
-    except (ValueError, KeyError, TypeError):
-        return (
-            "REJECTED: cannot tell which site the browser is on, so input "
-            f"is not allowed ({snap[:200]})"
-        )
-    if browser_origins.is_approved(thread_id, origin):
-        return ""
-    return (
-        f"REJECTED: the human has not approved typing and clicking on {origin} "
-        f"in this chat. Call propose_action(kind='browser', origin='{origin}') "
-        "once, then STOP and wait."
-    )
-
-
 def resume_payload(decisions):
     """Wrap per-request decisions for Command(resume=...)."""
     if not isinstance(decisions, list) or not decisions:
@@ -798,6 +772,8 @@ def build_tools(
         to the human in chat. click, type and key are refused until
         the human approves the page's site for this chat through
         propose_action(kind='browser'); navigate and wheel are not.
+        An approval lasts 12 hours. Input into a frame embedded from
+        another site is always refused: the human does that step.
 
         Args:
             op: 'navigate' (http(s) url required), 'click' (x, y
@@ -814,10 +790,12 @@ def build_tools(
             dy: Vertical scroll amount for wheel.
             target: 'grid' for the shared viewer or 'paired' for My Chrome.
         """
-        if op not in BROWSER_UNGATED_OPS:
-            refusal = browser_input_refusal(thread_id, target)
-            if refusal:
-                return format_tool_error(refusal, op=op, target=target)
+        if op not in BROWSER_UNGATED_OPS and not thread_id:
+            return format_tool_error(
+                "REJECTED: browser input needs a chat thread with an approved site",
+                op=op,
+                target=target,
+            )
         res = cobrowse_handoff.browser_drive_impl(
             op,
             url=url,
@@ -829,6 +807,9 @@ def build_tools(
             key=key,
             code=code,
             target=target,
+            # The server checks the site in the same request that
+            # sends the input (#2094).
+            thread_id=thread_id or "",
         )
         if (
             res.startswith("REJECTED:")
@@ -1074,11 +1055,12 @@ def build_chat_tools(checkout, thread_id=None):
     return tools
 
 
-def build_model(prefer=None):
+def build_model(prefer=None, session_id=None):
     """Chat model via model_router. Returns (model, spec). Venv-only.
 
     prefer is the per-turn provider override; None keeps
-    today's ladder (env contract applies)."""
+    today's ladder (env contract applies). session_id is the chat
+    thread, which TwT holds to its session spend cap."""
     spec = model_router.resolve_llm(prefer=prefer)
     # No-think is the production setting: on this CPU-only box a qwen3
     # thinking trace takes 15+ min per prompt. CHAT_THINK=1 re-enables.
@@ -1092,7 +1074,9 @@ def build_model(prefer=None):
         from backend.exec import context_budget  # noqa: E402
 
         num_ctx = context_budget.num_ctx()
-    return model_router.build_chat_model(spec=spec, think=think, num_ctx=num_ctx)
+    return model_router.build_chat_model(
+        spec=spec, think=think, num_ctx=num_ctx, session_id=session_id
+    )
 
 
 def _invoke_with_failover(model, spec, messages):
@@ -1723,7 +1707,7 @@ def _cmd_turn(repo, thread_id, raw_prompt, prefer=None):
         return gate
     started = time.time()
     try:
-        model, spec = build_model(prefer=prefer)
+        model, spec = build_model(prefer=prefer, session_id=thread_id)
     except (RuntimeError, ValueError) as exc:
         return cli.sorry(f"Sorry, no model is available right now: {_short_err(exc)}")
     except ImportError as exc:
@@ -1864,7 +1848,7 @@ def _cmd_resume(repo, thread_id, verdict, raw_message):
             return cli.usage_error(str(exc))
     started = time.time()
     try:
-        model, spec = build_model()
+        model, spec = build_model(session_id=thread_id)
     except (RuntimeError, ValueError) as exc:
         return cli.sorry(f"Sorry, no model is available right now: {_short_err(exc)}")
     except ImportError as exc:

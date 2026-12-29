@@ -14,7 +14,9 @@ one. Pair Chrome through the Browser tab for the paired target.
 | Method and path | Contract |
 | --- | --- |
 | `GET /api/browser/snapshot` | Current URL, title and element targets. |
-| `POST /api/browser/drive` | `{"op":"navigate","url":"http://example.invalid/"}`; other ops: `click` with `x,y`, `type` with `text`, `key` with `key,code`, `wheel` with `x,y,dx,dy`. Coordinates are CSS pixels. |
+| `POST /api/browser/drive` | `{"op":"navigate","url":"http://example.invalid/"}`; other ops: `click` with `x,y`, `type` with `text`, `key` with `key,code`, `wheel` with `x,y,dx,dy`. Coordinates are CSS pixels. With `thread_id` (the chat agent always sends it), `click`, `type` and `key` need the operator's approval for the site that would receive them, and input into a frame from another site is refused with 403. |
+| `GET /api/browser/approvals?session_id=` | Sites the chat may type and click on now. Each approval lasts 12 hours. |
+| `POST /api/browser/approvals/revoke` | `{"session_id":"…","origin":"https://example.invalid"}` ends one approval. |
 | `GET /api/browser/state` | Session availability, human-wheel state, pairing and learn status. |
 | `GET /api/browser/activity?limit=50` | Human/agent input events, oldest first within the returned window. |
 | `GET /api/browser/notes` | Shared notebook. |

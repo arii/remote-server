@@ -2,7 +2,8 @@
 #
 # Proves the money flows (agent turn, approve/merge gates, review
 # context, job runs) against a live backend + built SPA with
-# stubbed gh/docker — no models, no daemons, no side effects.
+# stubbed gh/docker — no models, no side effects. The TwT gateway
+# is the real one, on a Unix socket, with a stub provider (#2016).
 #
 # Required context (issue #1827): the sole blocking gate. Unit suites
 # were removed from CI; branch protection requires only this check.
@@ -59,6 +60,12 @@ jobs:
       # The backend shells out to td; install the latest main.
       - name: install boomtick td CLI
         run: pip install "git+https://github.com/arii/boomtick.git#subdirectory=cli"
+
+      # The suite runs the real TwT gateway on a Unix socket against a
+      # stub provider (tests/e2e/fixtures/twt_gateway.py). Same source
+      # as the Compose twt service: BoomTick main.
+      - name: install the TwT gateway
+        run: pip install "git+https://github.com/arii/boomtick.git#subdirectory=tokens-with-taste"
 
       - name: cache e2e npm store
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
