@@ -734,7 +734,7 @@ export function ToFixSection({ issues, onFix }: { issues: NowIssue[]; onFix: (is
         <p className="row-meta">
           {ready.length > 0
             ? `${ready.length} ready for a coding agent:`
-            : 'None are labeled ready for a coding agent yet.'}
+            : 'None has the “ready” label yet. Label an issue “ready” on GitHub to list it here, or open a repo below and start one with “Fix with agent”.'}
         </p>
       )}
       <FoldedList
