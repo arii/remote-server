@@ -113,19 +113,37 @@ export function boardIssueNumber(chip: string): string {
   return m ? m[1] : '';
 }
 
+// Plain board lines for the text fallback. A line whose branch has
+// an open-PR row above is a repeat of that row, and the "unavailable"
+// line repeats the error shown under the heading.
+export function visibleBoardLines(
+  lines: readonly string[],
+  prBranches: readonly string[],
+  err?: string,
+): string[] {
+  const have = new Set(prBranches.map((b) => b.trim()).filter(Boolean));
+  return lines.filter((line) => {
+    if (err && line.startsWith('Work board unavailable')) return false;
+    const branch = line.replace(/^-\s*/, '').split(' — ')[0].trim();
+    return !have.has(branch);
+  });
+}
+
 function BoardSection({
   board,
   lines,
+  prBranches,
   err,
   onOpenReview,
 }: {
   board: BoardItem[];
   lines: string[];
+  prBranches: readonly string[];
   err?: string;
   onOpenReview?: (prNumber: string) => void;
 }) {
   if (board.length === 0) {
-    return <Section title="Board" lines={lines} err={err} />;
+    return <Section title="Board" lines={visibleBoardLines(lines, prBranches, err)} err={err} />;
   }
   return (
     <section>
@@ -1641,7 +1659,7 @@ export function BriefingBody({
             </section>
           )}
           <Section title="Reviews" lines={data.reviews_lines} err={reviewsErrText(data.reviews_err)} />
-          <BoardSection board={board} lines={data.board_lines} err={data.board_err} onOpenReview={onOpenReview} />
+          <BoardSection board={board} lines={data.board_lines} prBranches={prBranches} err={data.board_err} onOpenReview={onOpenReview} />
           <Section title="Conflicts" lines={data.conflicts_lines} err={data.conf_err} />
           <Section title="Overlaps" lines={data.overlaps_lines} />
           <RepairPicker repo={data.repo} prs={data.prs} onAskAgent={onAskAgent} />
