@@ -310,6 +310,9 @@ def _entry_summary(index, row):
         "has_prompt": isinstance(extra.get("prompt"), str)
         and bool(extra.get("prompt")),
         "cost_usd": cost_usd,
+        # The usage never arrived, so cost_usd is the most the call
+        # could have cost and not what it did cost.
+        "cost_is_upper_bound": row.get("cost_basis") == "upper_bound",
         "metered": metered,
     }
 

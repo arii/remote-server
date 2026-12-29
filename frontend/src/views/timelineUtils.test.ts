@@ -107,6 +107,16 @@ describe('timeline merge (issue #812)', () => {
     expect(items[0].summary).not.toContain('12s');
   });
 
+  it('says "up to" when the cost is a ceiling and the usage never arrived', () => {
+    const items = toTimelineItems(
+      [],
+      [turn({ ok: false, metered: true, cost_usd: 5, cost_is_upper_bound: true })],
+      [],
+      [],
+    );
+    expect(items[0].summary).toContain('up to $5');
+  });
+
   it('keeps unrated metered turns an honest bare tag', () => {
     const items = toTimelineItems([], [turn({ metered: true, cost_usd: null })], [], []);
     expect(items[0].summary).toContain('metered');

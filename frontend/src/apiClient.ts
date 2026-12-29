@@ -1745,6 +1745,8 @@ export interface AgentRun {
   prompt_first_line: string;
   has_prompt: boolean;
   cost_usd: number | null;
+  // True when the usage never arrived: cost_usd is then a ceiling.
+  cost_is_upper_bound?: boolean;
   metered: boolean;
 }
 
