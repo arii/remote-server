@@ -1412,7 +1412,11 @@ label.bulk-select-all { display: inline-flex; align-items: center; gap: 0.4rem; 
   .topbar-group.topbar-tools { flex-wrap: wrap; overflow-x: visible; }
   .topbar .topnav { flex: 1 1 100%; flex-wrap: wrap; overflow-x: visible; }
   .topnav { flex-wrap: nowrap; overflow-x: auto; }
-  .topbar .topnav button { padding-inline: 0.55rem; }
+  /* Phone tabs keep the tight metrics the wrap was tuned for: eight
+     tabs fit two rows, and the first Now row stays in the top third. */
+  .topbar { padding-top: 0.25rem; row-gap: 0; }
+  .topbar .topnav { gap: 0.1rem; }
+  .topbar .topnav button { padding-inline: 0.25rem; font-size: 0.875rem; }
   .topbar-group.topbar-tools { margin-left: 0; }
 }
 /* Session-expiry strip (issue #1035): same surface as the sync
