@@ -19,6 +19,9 @@ interface TriageDrawerProps {
   onSectionChange: (section: TriageSection) => void;
   onClose: () => void;
   repo: string;
+  // For the All repos gate: one tap opens the section on a repo.
+  repoNames?: string[];
+  onPickRepo?: (name: string) => void;
   defaultBranch?: string;
   historyErrors?: number | null;
   onAskAgent: (seed: string) => void;
@@ -43,6 +46,8 @@ export default function TriageDrawer({
   onSectionChange,
   onClose,
   repo,
+  repoNames = [],
+  onPickRepo,
   defaultBranch,
   historyErrors,
   onAskAgent,
@@ -78,7 +83,7 @@ export default function TriageDrawer({
       </div>
       {section === 'review' && (
         isRollupRepo(repo) ? (
-          <RollupGate view="Review" />
+          <RollupGate view="Review" repos={repoNames} onPick={onPickRepo} />
         ) : (
           <ReviewView
             repo={repo}
@@ -91,7 +96,7 @@ export default function TriageDrawer({
       )}
       {section === 'jobs' && (
         isRollupRepo(repo) ? (
-          <RollupGate view="Jobs" />
+          <RollupGate view="Jobs" repos={repoNames} onPick={onPickRepo} />
         ) : (
           <JobsView
             repo={repo}
@@ -108,7 +113,7 @@ export default function TriageDrawer({
       {section === 'ledger' && <LedgerTriageView />}
       {section === 'briefing' && (
         isRollupRepo(repo) ? (
-          <RollupGate view="Briefing" />
+          <RollupGate view="Briefing" repos={repoNames} onPick={onPickRepo} />
         ) : (
           <BriefingView
             repo={repo}

@@ -1083,7 +1083,9 @@ export default function NowView({
   reportContext: string;
   // A row names its own repo, so its action never lands on the
   // picked one.
-  onAskAgent: (seed: string, repo?: string) => void;
+  // send: the row's Ask agent buttons follow a preview of the exact
+  // prompt, so they go straight to Chat.
+  onAskAgent: (seed: string, repo?: string, send?: boolean) => void;
   onOpenTab: (tab: AttentionNavTab) => void;
   // History deep link (issue #930): opens History with its search
   // seeded.
@@ -1352,7 +1354,7 @@ export default function NowView({
         onError={setError}
         onSection={(s) => onOpenSection?.(s, item.repo)}
         onTab={(t) => onOpenTab(t)}
-        onAskAgent={(seed) => onAskAgent(seed, item.repo)}
+        onAskAgent={(seed) => onAskAgent(seed, item.repo, true)}
         onSnooze={(target, m) => void onSnooze(target, m)}
       />
     );
