@@ -59,7 +59,9 @@ const settledUsd = new Intl.NumberFormat('en-US', {
   style: 'currency',
   currency: 'USD',
   useGrouping: false,
-  maximumSignificantDigits: 21,
+  // Float sums arrive as 0.014945849999999993. Six significant
+  // digits drop that noise and still show a spend of $0.000000001.
+  maximumSignificantDigits: 6,
 });
 
 export function TwTObservability() {
