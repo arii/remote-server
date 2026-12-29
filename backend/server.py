@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from backend import skill_store
+from backend.core import service_boundary
 from backend.api.routers import (
     agent,
     agent_control,
@@ -109,6 +110,12 @@ app.include_router(issues.router)
 app.include_router(attention.router)
 app.include_router(inbox.router)
 app.include_router(deferred.router)
+
+# Inside the Compose network only the OAuth-gated proxy and the terminal
+# may call this API (#2017). Off unless Compose sets the variables.
+_boundary = service_boundary.settings_from_env()
+if _boundary is not None:
+    app.add_middleware(service_boundary.ServiceBoundary, **_boundary)
 
 # CDP-direct viewer (raw ASGI: the baked FastAPI/Starlette combo 403s
 # websocket routes, so this mounts as plain ASGI, not a router).

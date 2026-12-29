@@ -1,0 +1,40 @@
+# Throwaway project for scripts/check-service-boundary.sh (#2017). The
+# service names match the real stack, because the boundary tells
+# callers apart by name. oauth2-proxy, terminal and browser are idle
+# containers the script sends requests from.
+x-caller: &caller
+  image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+  command: ["sleep", "infinity"]
+  stop_grace_period: 1s
+
+services:
+  buttons:
+    image: python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
+    working_dir: /src
+    volumes:
+      - ../..:/src:ro
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      BUTTONS_BOUNDARY_PROXY: caddy
+      BUTTONS_BOUNDARY_PROXY_CLIENTS: oauth2-proxy
+      BUTTONS_BOUNDARY_DIRECT: terminal
+    command:
+      - sh
+      - -ec
+      - |
+        pip install -q --root-user-action=ignore -r backend/requirements.txt
+        exec python -m uvicorn tests.boundary.app:app --host 0.0.0.0 --port 8000
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+    stop_grace_period: 1s
+  caddy:
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    volumes:
+      - ../../caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+    stop_grace_period: 1s
+  oauth2-proxy: *caller
+  terminal: *caller
+  browser: *caller
