@@ -23,6 +23,7 @@ import {
 import type { HistoryFacet, HistoryMember, HistoryRow } from './historyUtils';
 import { WorkflowRunsSection } from './ObservabilitySection';
 import { isTabVisible, onTabVisible } from './jobsUtils';
+import { isRollupRepo } from '../components/RepoPicker';
 import { shouldShowSnapshotContent, useSnapshotData } from './useSnapshotData';
 import { StatusIcon } from './StatusIcon';
 
@@ -440,7 +441,10 @@ export default function HistoryView({
   }, [filterRequest]);
   const all = entries;
   const filtering = query.trim().length > 0 || facet !== 'all';
-  const pullLines = lastPullLines(data.pulls, Date.now() / 1000);
+  // Another repo's last pull does not belong on this repo's page.
+  const pullLines = lastPullLines(data.pulls, Date.now() / 1000).filter((l) =>
+    inRepoScope(l.repo, isRollupRepo(repo) ? '' : repo),
+  );
   const scoped = toHistoryRows(
     jobs.filter((j) => jobPassesKindFilter(j.kind, kind)),
     filterByKind(all, kind),
