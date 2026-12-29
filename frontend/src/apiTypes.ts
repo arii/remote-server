@@ -92,6 +92,9 @@ export interface LedgerEntry {
     target?: string | null;
     origin?: string | null;
     head?: string | null;
+    // Files an advancing pull changed, capped, with the full count.
+    files?: string[];
+    files_total?: number;
   } | null;
   // Normalized cli-turn fields from the deep-agent ledger (#590).
   script?: string;

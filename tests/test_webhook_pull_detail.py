@@ -59,6 +59,18 @@ class PullDetail(unittest.TestCase):
         self.assertTrue(detail.endswith("x and 1 more commit"))
         self.assertLessEqual(len(detail), 200)
 
+    def test_a_pull_records_the_files_it_changed(self):
+        self.commit("fix(now): answer in time (#1)")
+        _, _, advanced, observed = webhook.webhook_pull(self.checkout)
+        self.assertTrue(advanced)
+        self.assertEqual(observed["files"], ["file"])
+        self.assertEqual(observed["files_total"], 1)
+
+    def test_a_pull_with_nothing_new_records_no_files(self):
+        _, _, advanced, observed = webhook.webhook_pull(self.checkout)
+        self.assertFalse(advanced)
+        self.assertNotIn("files", observed)
+
 
 if __name__ == "__main__":
     unittest.main()
