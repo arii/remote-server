@@ -29,7 +29,8 @@ Env contract:
   NEBIUS_ONLY=1 (legacy force-remote flag; now selects TwT),
   OLLAMA_STRICT=1 (fail instead of falling back).
   NEBIUS_SPEND_CAP_USD (lifetime metered cap, default $5.00
-  when unset; 0 blocks every metered call).
+  when unset; 0 blocks every metered call). TwT over TWT_UDS is limited by
+  its own daily budget instead.
 
 Without a model override, hosted provider preferences are resolved from the
 TwT catalog. Ollama uses the local adapter's configured model.
@@ -296,7 +297,8 @@ def _remote_spec(provider, model, base_url, *, check_spend=True):
         "unlimited" if cap is None else f"{cap:.2f}",
     )
     if cap is not None:
-        # Single choke point: every metered path flows through here
+        # Single choke point: every metered path except TwT over its
+        # socket flows through here
         # (guarded by tests/test_nebius_choke.py — no direct Nebius
         # ChatOpenAI construction outside router-backed builders).
         # Spend is recorded ledger cost (in-flight turns land at
@@ -307,8 +309,9 @@ def _remote_spec(provider, model, base_url, *, check_spend=True):
             # the models (card or METERED_RATE_* override) to lift.
             raise RuntimeError(
                 f"{provider.title()} spend cap unverifiable: {total['unknown']} "
-                "metered run(s) have no rate; add a rate card entry "
-                "or set METERED_RATE_IN_PER_1M/METERED_RATE_OUT_PER_1M"
+                "metered run(s) have no rate; a rate card entry or "
+                "METERED_RATE_IN_PER_1M/METERED_RATE_OUT_PER_1M prices "
+                "direct runs only, not TwT runs"
             )
         spent = total["spent"]
         if spent >= cap:
@@ -368,8 +371,14 @@ def _nebius_spec():
 
 
 def _twt_spec():
+    # Compose's gateway, reached over the socket, always runs with a daily
+    # budget (twt.defaults.env) and refuses a paid attempt it cannot price.
+    # Any other gateway may have no budget, so the lifetime cap still applies.
     return _remote_spec(
-        "twt", TWT_DEFAULT_MODEL, _env("TWT_BASE_URL", DEFAULT_TWT_BASE_URL)
+        "twt",
+        TWT_DEFAULT_MODEL,
+        _env("TWT_BASE_URL", DEFAULT_TWT_BASE_URL),
+        check_spend=twt_transport.uds_path() is None,
     )
 
 
