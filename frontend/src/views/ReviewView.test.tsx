@@ -744,12 +744,12 @@ describe('review list sort (issue #817)', () => {
     { number: 3, title: 'mid chore', updatedAt: '2026-10-15T00:00:00Z' },
   ];
 
-  it('parses the select value, defaulting to API order', () => {
+  it('parses the select value, defaulting to newest first (#2047)', () => {
     expect(parseReviewSort('newest')).toBe('newest');
     expect(parseReviewSort('oldest')).toBe('oldest');
     expect(parseReviewSort('api')).toBe('api');
-    expect(parseReviewSort('bogus')).toBe('api');
-    expect(parseReviewSort('')).toBe('api');
+    expect(parseReviewSort('bogus')).toBe('newest');
+    expect(parseReviewSort('')).toBe('newest');
   });
 
   it('leaves API order byte-identical by default', () => {
