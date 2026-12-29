@@ -421,7 +421,10 @@ services:
     deploy:
       resources:
         limits:
-          cpus: '2.0'
+          # Each all-repos read starts about 60 td and gh processes. At 2 CPUs
+          # they pinned the container and every other request queued behind
+          # them. S5 has 16 cores.
+          cpus: '6.0'
           memory: 2G
         reservations:
           memory: 256M
