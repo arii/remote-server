@@ -663,6 +663,41 @@ def _ci_word(checks):
     return "CI passing"
 
 
+MERGE_STATE_WORDS = {
+    "BEHIND": "behind the base branch",
+    "DIRTY": "has merge conflicts",
+    "BLOCKED": "blocked by a branch rule or a missing review",
+    "UNSTABLE": "a check is failing or still running",
+    "DRAFT": "draft",
+}
+
+
+# release-please opens its pull requests from branches named like this.
+RELEASE_BRANCH_PREFIX = "release-please--"
+
+
+def _is_release_pr(row):
+    """A release-please pull request: merging it cuts a release."""
+    return str(row.get("headRefName") or "").startswith(RELEASE_BRANCH_PREFIX)
+
+
+def _pr_verdict(row):
+    """READY TO MERGE or NOT READY with the reason, decided here.
+    Left to read "open" plus a list of facts, the model called a draft
+    that was behind main ready to merge."""
+    if row.get("isDraft"):
+        return "NOT READY: draft"
+    ci = _ci_word(row.get("statusCheckRollup"))
+    if ci in ("CI failing", "CI running"):
+        return f"NOT READY: {ci}"
+    if str(row.get("reviewDecision") or "") == "CHANGES_REQUESTED":
+        return "NOT READY: changes requested"
+    state = str(row.get("mergeStateStatus") or "UNKNOWN").upper()
+    if state in ("CLEAN", "HAS_HOOKS"):
+        return "READY TO MERGE"
+    return f"NOT READY: {MERGE_STATE_WORDS.get(state, 'merge state ' + state.lower())}"
+
+
 def list_open(kind, repo, timeout=60, limit=30):
     """The repo's open pull requests (kind "prs") or issues (kind
     "issues"), one line each, via gh. Read-only. Never raises: a
@@ -676,7 +711,10 @@ def list_open(kind, repo, timeout=60, limit=30):
     if kind == "issues":
         argv = ["gh", "issue", "list", "--json", "number,title,labels,updatedAt"]
     else:
-        fields = "number,title,isDraft,reviewDecision,mergeable,statusCheckRollup,updatedAt,author"
+        fields = (
+            "number,title,isDraft,reviewDecision,mergeable,mergeStateStatus,"
+            "statusCheckRollup,updatedAt,author,headRefName"
+        )
         argv = ["gh", "pr", "list", "--json", fields]
     argv += ["--repo", text, "--state", "open", "--limit", str(limit)]
     try:
@@ -710,14 +748,16 @@ def list_open(kind, repo, timeout=60, limit=30):
             continue
         author = r.get("author") or {}
         facts = [
-            "draft" if r.get("isDraft") else "ready for review",
             _ci_word(r.get("statusCheckRollup")),
             f"review {str(r.get('reviewDecision') or 'none').lower()}",
-            f"merge {str(r.get('mergeable') or 'unknown').lower()}",
             f"by {(author.get('login') if isinstance(author, dict) else author) or '?'}",
             f"changed {day}",
         ]
-        lines.append(f"#{r.get('number')} {r.get('title')} ({'; '.join(facts)})")
+        if _is_release_pr(r):
+            facts.insert(0, "RELEASE PR: merging it publishes a new version")
+        lines.append(
+            f"#{r.get('number')} {r.get('title')}: {_pr_verdict(r)} ({'; '.join(facts)})"
+        )
     return "\n".join(lines)[:MAX_OUT]
 
 

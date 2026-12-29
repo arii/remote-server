@@ -14,6 +14,7 @@ PRS = [
         "isDraft": False,
         "reviewDecision": "APPROVED",
         "mergeable": "MERGEABLE",
+        "mergeStateStatus": "CLEAN",
         "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}],
         "updatedAt": "2026-12-29T10:00:00Z",
         "author": {"login": "arii"},
@@ -45,9 +46,31 @@ class ChatListsOpenPrs(unittest.TestCase):
         lines = text.splitlines()
         self.assertEqual(lines[0], "2 open pull requests in arii/glossy:")
         self.assertIn(
-            "#7 Add search (ready for review; CI passing; review approved", lines[1]
+            "#7 Add search: READY TO MERGE (CI passing; review approved", lines[1]
         )
-        self.assertIn("#8 Try a new layout (draft; no CI;", lines[2])
+        self.assertIn("#8 Try a new layout: NOT READY: draft (no CI;", lines[2])
+
+    def test_open_is_not_ready(self):
+        base = {**PRS[0], "isDraft": False}
+        cases = [
+            ({"isDraft": True, "mergeStateStatus": "BEHIND"}, "NOT READY: draft"),
+            ({"mergeStateStatus": "BEHIND"}, "NOT READY: behind the base branch"),
+            ({"mergeStateStatus": "DIRTY"}, "NOT READY: has merge conflicts"),
+            ({"mergeStateStatus": None}, "NOT READY: merge state unknown"),
+            (
+                {"statusCheckRollup": [{"status": "IN_PROGRESS", "conclusion": None}]},
+                "NOT READY: CI running",
+            ),
+            ({"statusCheckRollup": []}, "READY TO MERGE"),
+        ]
+        for over, want in cases:
+            self.assertEqual(s5tools._pr_verdict({**base, **over}), want)
+
+    def test_a_release_pull_request_says_what_merging_does(self):
+        row = {**PRS[0], "headRefName": "release-please--branches--main"}
+        with gh(json.dumps([row])):
+            text = s5tools.list_open("prs", "boomtick")
+        self.assertIn("RELEASE PR: merging it publishes a new version", text)
 
     def test_issues_and_an_empty_list(self):
         issues = [

@@ -36,6 +36,7 @@ from backend.core.git_helpers import checkout_dirs
 from backend.core.validation import validate_repo_name
 from backend.gh import repo_gh
 from backend.pr_gates import CI_OK
+from backend.shared import s5tools
 
 logger = logging.getLogger(__name__)
 
@@ -336,11 +337,12 @@ def _known(keys: list) -> dict:
 
 
 def _pr_rank(row: dict) -> int:
-    """Ready to merge, then blocked, then drafts. A blocked pull request
+    """Ready to merge, then ready releases, then blocked, then drafts. A blocked pull request
     is waiting on a person; a draft is not asking for anything yet."""
     if row["blocked"] is None:
-        return 0
-    return 2 if row["isDraft"] else 1
+        # A release publishes on merge, so it is not the first button.
+        return 1 if row.get("release") else 0
+    return 3 if row["isDraft"] else 2
 
 
 def _pr_sorted(rows) -> list:
@@ -391,6 +393,9 @@ def rollup_inbox() -> dict:
             "title": row["title"],
             "url": row["url"],
             "isDraft": row["isDraft"],
+            "release": str(row.get("branch") or "").startswith(
+                s5tools.RELEASE_BRANCH_PREFIX
+            ),
             "updatedAt": row["updatedAt"],
             "blocked": merge_block_reason(row),
         }
