@@ -62,6 +62,7 @@ from backend.shared import cli
 from backend.shared import s5tools  # noqa: E402
 from backend.shared import model_router  # noqa: E402
 from backend.shared import ledger  # noqa: E402
+from backend.shared import browser_origins  # noqa: E402
 from backend.agents import observe  # noqa: E402
 from backend.shared import runs  # noqa: E402
 from backend.agents import tracing  # noqa: E402
@@ -129,6 +130,9 @@ CHAT_MAX_TOOLS = 9
 # Default parameter cap; action exceptions remain flat.
 CHAT_MAX_TOOL_PARAMS = 6
 CHAT_TOOL_PARAM_CAPS = {"propose_action": 10**6, "browser_act": 10}
+# browser_act ops that send no input to the page. Every other op
+# needs the page's site approved for the chat thread (#2066).
+BROWSER_UNGATED_OPS = ("navigate", "wheel")
 # Sliding window over checkpoint history, applied at turn start.
 # Checkpoints append indefinitely; without this long threads blow
 # the context window. ~5-10 turns of history. The count is a guard
@@ -239,6 +243,9 @@ SYSTEM = (
     "exact change and STOP; a human approves or rejects it. The shared "
     "browser (the Buttons browser view) is human-driven; if asked about "
     "it, say what you would check there and let the human drive. "
+    "browser_act may type, click, or press keys only on a site the human "
+    "approved for this chat: call propose_action(kind='browser', "
+    "origin='https://host') once for that site and STOP. "
     "Always invoke tools through the function-calling interface. "
     "Never write a tool call out as JSON text. "
     "If a grep pattern has no matches, retry with a shorter distinctive "
@@ -366,7 +373,15 @@ def validate_proposal(payload):
             f"PROPOSE review\nREPO: {repo}\nPR: {pr}\nEVENT: {event}\n"
             f"BODY:\n{body.strip()}\nEND PROPOSE"
         )
-    return False, ("REJECTED: kind must be 'issue', 'td', 'comment', or 'review'")
+    if kind == "browser":
+        try:
+            origin = browser_origins.normalize_origin(payload.get("origin"))
+        except ValueError as exc:
+            return False, f"REJECTED: browser {exc}"
+        return True, f"PROPOSE browser\nORIGIN: {origin}\nEND PROPOSE"
+    return False, (
+        "REJECTED: kind must be 'issue', 'td', 'comment', 'review', or 'browser'"
+    )
 
 
 def decision_for_verdict(verdict, message=""):
@@ -400,6 +415,46 @@ def approved_proposal_blocks(action_requests):
     return texts
 
 
+def record_browser_approvals(thread_id, action_requests):
+    """Record the sites of approved kind='browser' requests (#2066).
+
+    Runs on an approve resume, before the agent continues, so
+    browser_act can send input to the site in the same turn.
+    """
+    for req in action_requests or []:
+        args = req.get("args") if isinstance(req, dict) else None
+        if isinstance(args, dict) and args.get("kind") == "browser":
+            ok, _text = validate_proposal(args)
+            if ok:
+                browser_origins.approve(thread_id, args["origin"])
+
+
+def browser_input_refusal(thread_id, target):
+    """Why browser input is refused on the target's current page, or "".
+
+    Reads the live page URL through the snapshot route and allows
+    input only when its origin is approved for this thread. A page
+    whose origin cannot be read is refused.
+    """
+    if not thread_id:
+        return "REJECTED: browser input needs a chat thread with an approved site"
+    snap = cobrowse_handoff.browser_snapshot_impl(target=target)
+    try:
+        origin = browser_origins.origin_of_url(json.loads(snap)["url"])
+    except (ValueError, KeyError, TypeError):
+        return (
+            "REJECTED: cannot tell which site the browser is on, so input "
+            f"is not allowed ({snap[:200]})"
+        )
+    if browser_origins.is_approved(thread_id, origin):
+        return ""
+    return (
+        f"REJECTED: the human has not approved typing and clicking on {origin} "
+        f"in this chat. Call propose_action(kind='browser', origin='{origin}') "
+        "once, then STOP and wait."
+    )
+
+
 def resume_payload(decisions):
     """Wrap per-request decisions for Command(resume=...)."""
     if not isinstance(decisions, list) or not decisions:
@@ -427,6 +482,7 @@ def build_tools(
     impact_tools=False,
     mode="all",
     include_browser=None,
+    thread_id=None,
 ):
     """The custom tools. Venv-only (imports langchain + retrieval).
 
@@ -529,6 +585,7 @@ def build_tools(
         repo: str = "",
         pr_number: int = 0,
         review_event: str = "",
+        origin: str = "",
     ) -> str:
         """Propose the ONE write action this turn needs (human-approved).
 
@@ -539,9 +596,10 @@ def build_tools(
 
         Args:
             kind: 'issue' (file a GitHub issue), 'td' (run one
-                allowlisted td command), 'comment' (post a PR comment), or 'review' (submit a
+                allowlisted td command), 'comment' (post a PR comment), 'review' (submit a
                 PR review: comment or request-changes only, never
-                approve).
+                approve), or 'browser' (allow browser_act to type,
+                click and press keys on one site for this chat).
             title: Issue title (kind='issue').
             body: Issue body markdown (kind='issue'), PR comment
                 markdown (kind='comment'), or review body
@@ -553,6 +611,8 @@ def build_tools(
                 (kind='comment', 'review').
             review_event: 'comment' or 'request-changes'
                 (kind='review').
+            origin: Site as http(s)://host[:port], no path
+                (kind='browser').
         """
         ok, text = validate_proposal(
             {
@@ -563,6 +623,7 @@ def build_tools(
                 "repo": repo,
                 "pr_number": pr_number,
                 "review_event": review_event,
+                "origin": origin,
             }
         )
         if not ok:
@@ -725,7 +786,9 @@ def build_tools(
         step, then report what the page shows. Refuses while the
         human drives (PAUSED) — narrate instead of retrying. Never
         automates past login walls, payments, or sends: hand those
-        to the human in chat.
+        to the human in chat. click, type and key are refused until
+        the human approves the page's site for this chat through
+        propose_action(kind='browser'); navigate and wheel are not.
 
         Args:
             op: 'navigate' (http(s) url required), 'click' (x, y
@@ -742,6 +805,10 @@ def build_tools(
             dy: Vertical scroll amount for wheel.
             target: 'grid' for the shared viewer or 'paired' for My Chrome.
         """
+        if op not in BROWSER_UNGATED_OPS:
+            refusal = browser_input_refusal(thread_id, target)
+            if refusal:
+                return format_tool_error(refusal, op=op, target=target)
         res = cobrowse_handoff.browser_drive_impl(
             op,
             url=url,
@@ -972,7 +1039,7 @@ def flat_schema_violations(args: dict, *, max_params: int) -> list[str]:
     return violations
 
 
-def build_chat_tools(checkout):
+def build_chat_tools(checkout, thread_id=None):
     """The lean chat profile (D1): CHAT_TOOL_NAMES selected from
     build_tools, flat-schema checked at build time.
 
@@ -981,7 +1048,7 @@ def build_chat_tools(checkout):
     nested structure names itself here, on every turn build, instead
     of silently re-weighting the 8b model's window.
     """
-    built = {t.name: t for t in build_tools(checkout)}
+    built = {t.name: t for t in build_tools(checkout, thread_id=thread_id)}
     missing = [name for name in CHAT_TOOL_NAMES if name not in built]
     if missing:
         raise RuntimeError(f"chat profile tools missing from build_tools: {missing}")
@@ -1170,7 +1237,13 @@ def _check_static_budget(system: str, tools: list):
 
 
 def build_agent(
-    repo, checkpointer, model=None, recorder=None, intent_hint=None, spec=None
+    repo,
+    checkpointer,
+    model=None,
+    recorder=None,
+    intent_hint=None,
+    spec=None,
+    thread_id=None,
 ):
     """create_deep_agent chat slice. Venv-only. Model injectable."""
     from deepagents import create_deep_agent  # noqa: E402
@@ -1185,7 +1258,7 @@ def build_agent(
     system = f"Repo: {repo}. " + SYSTEM
     if intent_hint:
         system += " " + intent_hint
-    tools = build_chat_tools(s5tools.checkout_for(repo))
+    tools = build_chat_tools(s5tools.checkout_for(repo), thread_id=thread_id)
     _check_static_budget(system, tools)
     return create_deep_agent(
         model=model,
@@ -1674,6 +1747,7 @@ def _cmd_turn(repo, thread_id, raw_prompt, prefer=None):
         recorder=recorder,
         intent_hint=intent_hint or None,
         spec=spec,
+        thread_id=thread_id,
     )
     config = {"configurable": {"thread_id": thread_id}}
     from backend.exec import context_budget
@@ -1795,7 +1869,9 @@ def _cmd_resume(repo, thread_id, verdict, raw_message):
     recorder = observe.TraceRecorder(observe.default_trace_path("deep_chat", thread_id))
     recorder.run_start("deep_chat.py", thread_id, f"{spec['provider']}:{spec['model']}")
     saver, _, _holder = open_checkpointer()
-    agent = build_agent(repo, saver, model=model, recorder=recorder, spec=spec)
+    agent = build_agent(
+        repo, saver, model=model, recorder=recorder, spec=spec, thread_id=thread_id
+    )
     config = {"configurable": {"thread_id": thread_id}}
     pending = _pending_interrupts(agent, config)
     if not pending:
@@ -1806,6 +1882,8 @@ def _cmd_resume(repo, thread_id, verdict, raw_message):
     # Batched mode: one decision per action_request, by position.
     first = pending[0].get("value") or {}
     count = len(first.get("action_requests", []) or []) or 1
+    if verdict == "approve":
+        record_browser_approvals(thread_id, first.get("action_requests"))
     failover = {}
     try:
         reply, tool_msgs, _, salvaged = _stream(

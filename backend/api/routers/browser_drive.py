@@ -174,6 +174,11 @@ async def _snapshot(
             {"expression": SNAPSHOT_JS, "returnByValue": True},
         )
         page = snapshot_from_cdp(raw)
+        # The page's own script can redefine document.URL, and the
+        # chat agent's input gate trusts this URL (#2066). Take it
+        # from the browser's frame tree instead.
+        frame = (await bridge.call("Page.getFrameTree"))["frameTree"]["frame"]
+        page["url"] = frame["url"] + frame.get("urlFragment", "")
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"snapshot failed: {exc}") from exc
     if target == "paired":
