@@ -18,16 +18,16 @@ const hintOk = {
 test('Send is disabled with a plain reason when the backend preflight fails', async ({ page }) => {
   await page.route(/\/api\/chat\/route-hint\?/, (route) =>
     route.fulfill({
-      json: { ...hintOk, ok: false, error: 'Ollama unreachable at http://localhost:11434' },
+      json: { ...hintOk, ok: false, error: 'Nebius unreachable: no API key' },
     }),
   );
   await page.goto('/');
   await page.getByTestId('nav-chat').click();
-  await page.getByTestId('chat-backend-local').click();
-  await page.getByTestId('chat-prompt').fill('hello local');
+  await page.getByTestId('chat-backend-cloud').click();
+  await page.getByTestId('chat-prompt').fill('hello cloud');
   await expect(page.getByTestId('chat-send')).toBeDisabled();
   await expect(page.getByTestId('chat-send-reason')).toContainText('Send unavailable');
-  await expect(page.getByTestId('chat-send-reason')).toContainText('Ollama unreachable');
+  await expect(page.getByTestId('chat-send-reason')).toContainText('Nebius unreachable');
 });
 
 test('a failed turn shows an error, restores the draft, and leaves no empty bubble', async ({ page }) => {

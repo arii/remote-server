@@ -43,12 +43,11 @@ export function isKeyboardSend(e: {
   return e.key === 'Enter' && (e.ctrlKey || e.metaKey);
 }
 
-// Composer backend picker options: Auto keeps today's ladder,
-// Local only forces Ollama (fails instead of spending), Cloud
-// allowed forces Nebius for the turn.
+// Composer backend picker options: Auto keeps today's ladder and
+// Cloud allowed forces Nebius for the turn. There is no local-only
+// choice: S5 has no GPU, so a forced Ollama turn took minutes.
 export const CHAT_BACKEND_OPTIONS: Array<{ value: ChatBackend; label: string }> = [
   { value: 'auto', label: 'Auto (default)' },
-  { value: 'local', label: 'Local only' },
   { value: 'cloud', label: 'Cloud allowed' },
 ];
 
