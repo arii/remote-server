@@ -1482,3 +1482,7 @@ dialog.triage-drawer::backdrop { background: rgba(3, 7, 18, 0.55); }
 }
 .triage-head button { min-height: 44px; min-width: 44px; }
 .triage-head button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* History: one search for the whole page, above both lists. */
+.history-search-bar { margin: 0.75rem 0; }
+.history-search-bar input { min-width: min(24rem, 70vw); }

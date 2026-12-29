@@ -497,6 +497,19 @@ export function tailText(output: string, maxLines = 40): string {
   return `… (${hidden} earlier line${hidden === 1 ? '' : 's'} hidden)\n${lines.slice(-maxLines).join('\n')}`;
 }
 
+// The webhook records a skipped pull in git's terms ("tree not
+// ff-able — behind by 38 (local changes)"). Say what that means: why
+// the checkout stayed put, and how far behind it is. Still opens
+// with "skipped", which isSkipText reads.
+function plainSkip(summary: string): string {
+  const m = /skipped: tree (not ff-able|dirty)(?: — behind by (\d+) \(local changes\))?/.exec(summary);
+  if (!m) return summary;
+  const why = m[1] === 'dirty' ? 'has uncommitted changes' : 'has commits of its own';
+  const n = m[2] ? Number(m[2]) : null;
+  const lag = n === null ? '' : ` and is ${n} commit${n === 1 ? '' : 's'} behind`;
+  return summary.replace(m[0], `skipped: this checkout ${why}${lag}, so it was not updated`);
+}
+
 function toRow(entry: FlatEntry, members: FlatEntry[], index: number): HistoryRow {
   const count = members.length;
   const routineRun = entry.routine && count > 1;
@@ -508,15 +521,16 @@ function toRow(entry: FlatEntry, members: FlatEntry[], index: number): HistoryRo
   // Repeated skips keep folding into the existing ×N collapse.
   const pipeline = entry.kind === 'pipeline-run';
   const skipped = !pipeline && !failed && isSkipText(entry.summary);
+  const shown = skipped ? plainSkip(entry.summary) : entry.summary;
   const repeated = count > 1 && !routineRun
     ? failed
       ? `${entry.summary} ×${count} — same failure repeated`
-      : `${entry.summary} ×${count}`
+      : `${shown} ×${count}`
     : null;
   return {
     key: `${entry.kind}-${entry.summary}-${index}`,
     kind: routineRun ? group : entry.kind,
-    summary: sentenceCase(routineRun ? activityLabel(group, count) : (repeated ?? entry.summary)),
+    summary: sentenceCase(routineRun ? activityLabel(group, count) : (repeated ?? shown)),
     at: entry.at,
     repeat: count,
     recovery: !pipeline && (failed || skipped) ? recoveryFor(entry.kind, entry.summary) : '',
