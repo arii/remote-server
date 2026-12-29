@@ -437,7 +437,7 @@ describe('Now work list', () => {
     expect(issuesByRepo(issues).map(([repo, rows]) => [repo, rows.length])).toEqual([['b', 2], ['a', 1]]);
     const html = renderToStaticMarkup(<ToFixSection issues={issues} onFix={() => {}} />);
     expect(html).toContain('To fix: 3 issues, 1 on hold');
-    expect(html).toContain('None are labeled ready for a coding agent yet.');
+    expect(html).toContain('Label an issue “ready” on GitHub to list it here');
     expect(html).not.toContain('Issue 4');
   });
 
