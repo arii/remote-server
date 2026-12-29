@@ -138,7 +138,7 @@ export function mergeBlockReason(p: PrRow): string | null {
       return `review is ${p.reviewDecision}`;
     }
   }
-  if (p.ciStatus !== 'passing') return `CI is ${p.ciStatus || 'unknown'}`;
+  if (!ciAllowsMerge(p.ciStatus)) return `CI is ${p.ciStatus || 'unknown'}`;
   if (p.mergeable !== 'MERGEABLE') return `merge state is ${p.mergeable || 'unknown'}`;
   return null;
 }
@@ -189,13 +189,19 @@ export function approveMergeEligible(p: PrRow, viewer?: string): boolean {
   const decision = p.reviewDecision ?? '';
   if (p.isDraft || decision === 'APPROVED') return false;
   if (decision !== '' && decision !== 'REVIEW_REQUIRED') return false;
-  if (p.ciStatus !== 'passing' || p.mergeable !== 'MERGEABLE') return false;
+  if (!ciAllowsMerge(p.ciStatus) || p.mergeable !== 'MERGEABLE') return false;
   if (approveBlockReason(p, viewer) !== null) return false;
   return mergeBlockReason(p) !== null;
 }
 
+// A repo with no CI has nothing to wait for: "no checks" does not
+// hold a merge back. GitHub's merge state still has to be clean.
+function ciAllowsMerge(ci: string | null | undefined): boolean {
+  return ci === 'passing' || ci === 'no checks';
+}
+
 export function detailsMergeBlockReason(d: PrDetailsResponse): string | null {
-  if (d.ci !== 'passing' || d.merge !== 'clean') {
+  if (!ciAllowsMerge(d.ci) || d.merge !== 'clean') {
     return `Not mergeable: CI ${d.ci}, merge ${d.merge}.`;
   }
   return null;
