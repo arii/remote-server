@@ -375,8 +375,11 @@ services:
       NEBIUS_API_KEY: ${NEBIUS_API_KEY:-}
       NEBIUS_MODEL: ${NEBIUS_MODEL:-zai-org/GLM-5.3-Flash}
       NEBIUS_BASE_URL: ${NEBIUS_BASE_URL:-}
-      # Metered-spend cap (gate + budget UI).
+      # Metered-spend cap for direct Nebius and OpenRouter calls (gate +
+      # budget UI). TwT has its own daily budget, in twt.env.
       NEBIUS_SPEND_CAP_USD: ${NEBIUS_SPEND_CAP_USD:-2.00}
+      METERED_RATE_IN_PER_1M: ${METERED_RATE_IN_PER_1M:-}
+      METERED_RATE_OUT_PER_1M: ${METERED_RATE_OUT_PER_1M:-}
       # Ollama on the compose network (repair worker, narrators).
       # localhost is this container itself — the reachable default is
       # the ollama service alias (issue #966). Host override wins.
