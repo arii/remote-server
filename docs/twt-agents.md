@@ -85,6 +85,7 @@ Retry-After cooldowns, with at most one retry of a free-provider 429.
 Metered attempts must fit the remaining request and applicable provider budgets.
 Zero-priced free attempts cost zero even when errors omit token usage.
 
+Chat's "Cloud allowed" choice and the opt-in Briefing intro (`BRIEFING_NARRATOR=twt`) both send to TwT and to no other provider. If the gateway is down, the chat turn fails with the reason and the Briefing shows no intro.
 Hosted ledger costs use TwT's `x-cost-usd` header or `usage.cost`.
 Coder trace aggregation preserves the reported cost. Missing, partial,
 negative, or non-finite costs remain unknown and block direct provider calls

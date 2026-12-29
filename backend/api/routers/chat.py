@@ -979,7 +979,9 @@ def _resume_decision(
 # means Auto — no flag, today's ladder exactly (env contract
 # applies). local/cloud map to the router's strict prefers, the
 # one-turn equivalents of OLLAMA_STRICT=1 / NEBIUS_ONLY=1.
-CHAT_PREFER = {"auto": None, "local": "ollama", "cloud": "nebius"}
+# Cloud is the TwT gateway and nothing else: it picks the model, holds
+# the budget and writes the receipt. No turn calls a provider directly.
+CHAT_PREFER = {"auto": None, "local": "ollama", "cloud": "twt"}
 
 
 # @-mention file attach (#653): the composer inserts plain "@path"
