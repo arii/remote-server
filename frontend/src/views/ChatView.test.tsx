@@ -809,7 +809,7 @@ describe('spend budget (issue #409)', () => {
       budgetLine(
         budget({ cap_usd: 1.0, spent_usd: 1.2, remaining_usd: 0.0, blocked: true }),
       ),
-    ).toBe('Budget cap hit — metered calls blocked ($1.2 of $1 used)');
+    ).toBe('Budget cap hit — direct Nebius and OpenRouter calls blocked ($1.2 of $1 used)');
   });
 
   it('renders the budget line in the pane', () => {

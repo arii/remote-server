@@ -1,4 +1,4 @@
-"""The TwT route skips the lifetime spend gate; direct routes keep it."""
+"""TwT over its socket skips the lifetime gate; every other route keeps it."""
 
 import unittest
 from unittest import mock
@@ -20,9 +20,17 @@ class TwtRouteSpendGate(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def test_twt_route_resolves_over_the_lifetime_cap(self):
-        spec = model_router._twt_spec()
+        with mock.patch.dict(
+            "os.environ", {"TWT_UDS": "/run/twt/gateway.sock"}
+        ):
+            spec = model_router._twt_spec()
         self.assertEqual(spec["provider"], "twt")
         self.assertEqual(spec["model"], model_router.TWT_DEFAULT_MODEL)
+
+    def test_twt_without_the_socket_stays_blocked(self):
+        with mock.patch.dict("os.environ", {}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "spend cap unverifiable"):
+                model_router._twt_spec()
 
     def test_direct_nebius_route_stays_blocked(self):
         with self.assertRaisesRegex(RuntimeError, "spend cap unverifiable"):
