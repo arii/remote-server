@@ -59,7 +59,8 @@ function ledgerItem(feed: 'pull' | 'merge', e: LedgerEntry, index: number): Time
 function turnCost(t: AgentRun): string {
   if (!t.metered) return 'free';
   if (t.cost_usd === null || t.cost_usd === undefined) return 'metered';
-  return `$${t.cost_usd.toFixed(4).replace(/\.?0+$/, '')}`;
+  const amount = `$${t.cost_usd.toFixed(4).replace(/\.?0+$/, '')}`;
+  return t.cost_is_upper_bound ? `up to ${amount}` : amount;
 }
 
 const TURN_PROMPT_MAX = 72;

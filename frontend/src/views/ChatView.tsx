@@ -841,7 +841,7 @@ function usd(n: number): string {
 export function runCost(run: AgentRun): string {
   if (!run.metered) return 'free';
   if (run.cost_usd === null || run.cost_usd === undefined) return 'metered';
-  return usd(run.cost_usd);
+  return run.cost_is_upper_bound ? `up to ${usd(run.cost_usd)}` : usd(run.cost_usd);
 }
 
 // Pre-send composer line from a route hint: backend + cost signal.
