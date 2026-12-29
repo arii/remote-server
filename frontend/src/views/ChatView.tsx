@@ -2115,11 +2115,12 @@ export default function ChatView({
         } catch {
           // Resume is best-effort; the snapshot still renders.
         }
-        try {
-          const sid = loadChatSessionId(repo);
-          if (sid && !cancelled) await loadSites(sid);
-        } catch {
-          // The line stays hidden; the server still enforces approvals.
+        // Not awaited: a staged prompt must not wait on this read.
+        const stored = loadChatSessionId(repo);
+        if (stored && !cancelled) {
+          void loadSites(stored).catch(() => {
+            // The line stays hidden; the server still enforces approvals.
+          });
         }
       }
       // Resume must finish before a new turn claims the thread (#1317).
