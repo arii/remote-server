@@ -117,7 +117,7 @@ pi_runs_lock = threading.Lock()
 pending_resumes: dict = {}
 pending_resumes_lock = threading.Lock()
 
-from backend.shared import model_router  # noqa: E402
+from backend.shared import local_model, model_router  # noqa: E402
 from backend.shared import pricing  # noqa: E402
 
 
@@ -1132,7 +1132,7 @@ def _chat_events(
     # otherwise the child hangs until CHAT_TURN_TIMEOUT and the
     # client stalls the full STALL_SECONDS.
     try:
-        model_router.resolve_llm(prefer=CHAT_PREFER[want])
+        spec = model_router.resolve_llm(prefer=CHAT_PREFER[want])
     except Exception as exc:
         err = f"no worker attached: {str(exc)[:200]}"
         yield sse_frame("error", {"error": err})
@@ -1198,6 +1198,8 @@ def _chat_events(
         )
     try:
         proc = spawn_chat_process(argv)
+        if spec["provider"] == "ollama":
+            local_model.chat_started(proc)
         with chat_sessions_lock:
             if session_id in chat_sessions:
                 chat_sessions[session_id]["proc"] = proc

@@ -34,7 +34,7 @@ from backend.core.env_config import (
 from backend.core.intake_risk import risk_categories
 from backend.core.validation import require_confirm, validate_repo_name
 from backend.exec import turn_engine
-from backend.shared import model_registry
+from backend.shared import local_model, model_registry
 from backend.exec.engine import stack_dir
 from backend.ledger import LEDGER_KINDS, append as ledger_append, clear as ledger_clear
 from backend.ledger import read as ledger_read
@@ -702,7 +702,7 @@ def _narrate_ollama(
     spec: dict, prompt: str, timeout: float, system: str, max_tokens: int
 ) -> tuple[str, bool]:
     """Ollama call; second return flags token-cap truncation."""
-    body = _post_narrator(
+    body = local_model.post_in_background(
         _ollama_base(spec["base_url"]) + "/api/generate",
         # think=false: reasoning traces burn the token budget and
         # minutes of CPU on a 2-sentence lede (measured 31s/10tok
@@ -716,7 +716,6 @@ def _narrate_ollama(
             "think": False,
             "options": {"temperature": 0.2, "num_predict": max_tokens},
         },
-        {"Content-Type": "application/json"},
         timeout,
     )
     return body.get("response", ""), body.get("done_reason") == "length"
@@ -781,6 +780,10 @@ def narrate_briefing(
             text, truncated = _narrate_nebius(spec, prompt, timeout, system, max_tokens)
         else:  # pragma: no cover - narrator_spec only yields these two
             return None
+    except local_model.ChatFirst:
+        # The last intro stays up. The next Briefing refresh tries again.
+        logger.warning("briefing: intro gave way to a chat turn")
+        return None
     except Exception as exc:
         elapsed = time.monotonic() - start
         logger.warning("briefing: narrator failed after %.1fs (%s)", elapsed, exc)
