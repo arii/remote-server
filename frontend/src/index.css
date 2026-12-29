@@ -1445,7 +1445,8 @@ dialog.triage-drawer {
   height: 100dvh;
   max-height: 100dvh;
   margin: 0;
-  padding: 0.75rem 1rem;
+  /* Same reading width as the page under it (.layout). */
+  padding: 0.75rem max(1rem, calc((100vw - 1400px) / 2 + 1.25rem));
   box-sizing: border-box;
   overflow-y: auto;
   background: var(--bg);
@@ -1457,6 +1458,27 @@ dialog.triage-drawer::backdrop { background: rgba(3, 7, 18, 0.55); }
 @media (min-width: 640px) {
   dialog.triage-drawer { width: 100vw; }
 }
-.triage-head { display: flex; justify-content: flex-end; margin-bottom: 0.5rem; }
+.triage-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  margin-bottom: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+.triage-repo { font-weight: 600; }
+.triage-tabs { display: flex; flex-wrap: wrap; flex: 1; gap: 0.25rem; }
+.triage-head .triage-tabs button {
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--muted);
+}
+.triage-head .triage-tabs button[aria-pressed='true'] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
 .triage-head button { min-height: 44px; min-width: 44px; }
 .triage-head button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
