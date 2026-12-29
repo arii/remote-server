@@ -38,6 +38,7 @@ from backend import webhook_heal
 from backend.api.routers import agents
 from backend.api.routers import ops
 from backend.api.routers.jobs import registry
+from backend.core import git_helpers
 from backend.core.validation import validate_repo_name
 
 logger = logging.getLogger(__name__)
@@ -433,11 +434,18 @@ def list_container_restart_loops() -> list:
     return container_restarts.list_loops()
 
 
+def list_archived_repo_names() -> frozenset:
+    """Injectable seam: repos GitHub marks archived."""
+    return git_helpers.archived_repo_names()
+
+
 def orphan_repo_names(known) -> list:
     """Repo names with failing schedules or failed runs that are not
     a discovered checkout. The per-repo fan-out never queries them,
     so without this the rollup reads clear while they fail (#1487)."""
-    known = set(known)
+    # An archived repo has no checkout in the list, and it is not an
+    # orphan either: its old schedules should not bring it back.
+    known = set(known) | set(list_archived_repo_names())
     seen: list = []
     raw = [s.get("repo") for s in list_failing_schedules()]
     raw += [j.get("repo") for j in list_failed_jobs()]
