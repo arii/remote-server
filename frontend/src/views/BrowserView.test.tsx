@@ -48,7 +48,6 @@ describe('co-browsing drawer (follow_up Issue 11)', () => {
     expect(html).toContain('data-testid="cobrowse-chat-hint"');
     expect(html).toContain('ask it to take');
     expect(html).toContain('aria-label="Browser agent');
-    expect(html).toContain('no repo attached');
   });
 
   it('names a pending handoff above every other banner (#1097)', () => {
@@ -100,10 +99,10 @@ describe('co-browsing drawer (follow_up Issue 11)', () => {
     expect(html).toContain('data-testid="cobrowse-frame"');
   });
 
-  it('gives the browser full height with the agent in the side rail', () => {
+  it('gives the browser full height with the chat in the side rail', () => {
     const html = renderDrawer({});
-    expect(html).toContain('data-testid="agent-drawer"');
-    expect(html).toContain('data-testid="agent-provider"');
+    // The rail holds chat only: #2046 removed the agent launcher from it.
+    expect(html).not.toContain('data-testid="agent-drawer"');
     expect(html).toContain('cobrowse-split');
     expect(html).toContain('cobrowse-chat');
   });
