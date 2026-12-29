@@ -11,6 +11,7 @@ Kind allowlist covers terminal/td + buttons action kinds plus the
 interactive agent-turn kind.
 """
 
+import copy
 import json
 import os
 import threading
@@ -92,30 +93,52 @@ def read(
         return rows[:limit]
     console = _read_console_rows(kind, since)
     if source == "console":
-        return console[-limit:][::-1]
+        return copy.deepcopy(console[-limit:][::-1])
     cli = _read_cli_rows(kind, since)
     if not cli:
-        return console[-limit:][::-1]
+        return copy.deepcopy(console[-limit:][::-1])
     merged = console + cli
     merged.sort(key=_ts_sort_key, reverse=True)
-    return merged[:limit]
+    return copy.deepcopy(merged[:limit])
 
 
-def _read_console_rows(kind: str, since: float) -> list:
+# Parsed console ledger, keyed by the file's identity and stat. The
+# all-repos inbox reads the ledger about five times per repo; parsing a
+# 78k-line file each time held the GIL for about 1 s per repo and made
+# GET /api/inbox?repo=all time out. An append or prune changes the stat,
+# so the next read parses again. Rows here are shared: read() copies
+# the rows it returns.
+_console_cache: tuple = (None, [])
+
+
+def _parsed_console_rows() -> list:
+    global _console_cache
     try:
         with ledger_lock:
-            with open(ledger_path()) as f:
+            path = ledger_path()
+            stat = os.stat(path)
+            key = (path, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            if _console_cache[0] == key:
+                return _console_cache[1]
+            with open(path) as f:
                 lines = f.readlines()
     except Exception:
         return []
-    entries = []
+    rows = []
     for line in lines:
         try:
             e = json.loads(line)
         except Exception:
             continue  # skip unparseable lines, keep the rest
-        if not isinstance(e, dict):
-            continue
+        if isinstance(e, dict):
+            rows.append(e)
+    _console_cache = (key, rows)
+    return rows
+
+
+def _read_console_rows(kind: str, since: float) -> list:
+    entries = []
+    for e in _parsed_console_rows():
         if kind != "all" and e.get("kind") != kind:
             continue
         if _dropped_by_since(e.get("ts"), since):
