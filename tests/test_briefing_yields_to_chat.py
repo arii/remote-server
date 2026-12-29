@@ -15,6 +15,10 @@ from backend.api.routers import briefing, chat
 from backend.shared import local_model
 
 
+# The model writes the intro only when something is wrong.
+FAILING = {"repo": "a", "failing_runs": ["deploy failed"]}
+
+
 class OneAtATime(BaseHTTPRequestHandler):
     """Like Ollama here: one request at a time, and it stops working on a
     request when the caller hangs up."""
@@ -65,7 +69,7 @@ class BriefingYieldsToChat(unittest.TestCase):
         self.model.seconds = 30
         out = []
         intro = threading.Thread(
-            target=lambda: out.append(briefing.narrate_briefing({"repo": "a"}))
+            target=lambda: out.append(briefing.narrate_briefing(FAILING))
         )
         intro.start()
         while not self.model.slot.locked():
@@ -81,12 +85,12 @@ class BriefingYieldsToChat(unittest.TestCase):
     def test_no_intro_starts_during_a_turn_and_one_does_after(self):
         proc = self.chat()
         local_model.chat_started(proc)
-        self.assertIsNone(briefing.narrate_briefing({"repo": "a"}))
+        self.assertIsNone(briefing.narrate_briefing(FAILING))
         self.assertEqual(self.model.asked, [])
         proc.stdin.write(b"\n")
         proc.stdin.flush()
         proc.wait()
-        self.assertEqual(briefing.narrate_briefing({"repo": "a"}), "Fix CI first.")
+        self.assertEqual(briefing.narrate_briefing(FAILING), "Fix CI first.")
 
     def test_only_turns_on_the_local_model_take_it(self):
         here = os.path.abspath(__file__)
@@ -111,7 +115,7 @@ class BriefingYieldsToChat(unittest.TestCase):
     def test_the_last_intro_stays_up_when_the_new_one_gives_way(self):
         local_model.chat_started(self.chat())
         before = {"narrative": "Old intro.", "narrative_at": 5}
-        after = briefing._attach_narrative({"repo": "a"}, before)
+        after = briefing._attach_narrative(FAILING, before)
         self.assertEqual(after["narrative"], "Old intro.")
         self.assertEqual(after["narrative_at"], 5)
 
