@@ -195,6 +195,26 @@ Override with `BUTTONS_DATA_DIR` and `BUTTONS_REQUIRED_STATE`. The script is
 covered by `tests/test_buttons_volume_check.py` against a temp directory, which
 is how local runs stay separate from live-deployment checks.
 
+## Model registry
+
+Model pins (which model a task such as `triage` or `briefing` uses) and
+prices come from `backend/shared/model_registry.py`. It reads a SQLite
+file on the state volume, `/var/lib/buttons/model_registry.sqlite3`, and
+uses its built-in seed until that file exists. Edit it from the Buttons
+container:
+
+```sh
+docker compose exec buttons python3 -m backend.shared.model_registry show
+docker compose exec buttons python3 -m backend.shared.model_registry pin triage <model> --reason "<why>"
+docker compose exec buttons python3 -m backend.shared.model_registry add-model <provider> <model>
+docker compose exec buttons python3 -m backend.shared.model_registry price <model> <in per 1M> <out per 1M>
+```
+
+A pin adds a row to the history and never overwrites one. To undo a pin,
+pin the earlier model again with a new reason. A new chat turn reads the
+registry afresh. Pins that Buttons reads once at start (`briefing`,
+`triage`) apply after `docker compose up -d buttons`.
+
 ## Deploy
 
 On the S5, from the stack checkout:
