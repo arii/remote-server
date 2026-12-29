@@ -20,9 +20,7 @@ class TwtRouteSpendGate(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def test_twt_route_resolves_over_the_lifetime_cap(self):
-        with mock.patch.dict(
-            "os.environ", {"TWT_UDS": "/run/twt/gateway.sock"}
-        ):
+        with mock.patch.dict("os.environ", {"TWT_UDS": "/run/twt/gateway.sock"}):
             spec = model_router._twt_spec()
         self.assertEqual(spec["provider"], "twt")
         self.assertEqual(spec["model"], model_router.TWT_DEFAULT_MODEL)
