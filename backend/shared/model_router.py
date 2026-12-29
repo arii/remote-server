@@ -79,6 +79,9 @@ DEFAULT_NEBIUS_BASE_URL = "https://api.tokenfactory.nebius.com/v1"
 DEFAULT_TWT_BASE_URL = "http://127.0.0.1:8000/v1"
 # The TwT gateway accepts provider_models only on the default route.
 TWT_DEFAULT_MODEL = "default"
+# TwT sums a session's spend under this header and refuses the next
+# call once it reaches TWT_SESSION_CAP_USD.
+TWT_SESSION_HEADER = "X-Session-Id"
 PIPELINE_MAX_TOKENS = 8192
 PIPELINE_HISTORY_CHARS = 64000
 
@@ -689,7 +692,9 @@ def _pipeline_model_spec(spec, stage):
     return spec
 
 
-def build_chat_model(spec=None, think=False, num_ctx=None, stage=None, max_tokens=None):
+def build_chat_model(
+    spec=None, think=False, num_ctx=None, stage=None, max_tokens=None, session_id=None
+):
     """Container-correct chat model (Ollama no-think default). Venv-only.
 
     resolve_llm() picks local or keyed remote through the spend choke;
@@ -697,6 +702,8 @@ def build_chat_model(spec=None, think=False, num_ctx=None, stage=None, max_token
     provider-correct constructor args including the in-container
     Ollama base_url. Returns (model, spec). max_tokens is an optional
     per-caller output budget, clamped to PIPELINE_MAX_TOKENS.
+    session_id names the conversation to TwT (X-Session-Id), which
+    holds each one to its session spend cap. Other providers ignore it.
     """
     spec = _pipeline_model_spec(spec, stage)
     if spec.get("provider") == "twt":
@@ -733,6 +740,8 @@ def build_chat_model(spec=None, think=False, num_ctx=None, stage=None, max_token
 
     if spec.get("provider") == "twt" and "http_client" not in kwargs:
         kwargs.update(twt_transport.openai_clients())
+    if spec.get("provider") == "twt" and session_id:
+        kwargs["default_headers"] = {TWT_SESSION_HEADER: str(session_id)[:200]}
     preserve_reasoning = stage in ("coder", "done_review")
     if preserve_reasoning:
         kwargs["disable_streaming"] = True

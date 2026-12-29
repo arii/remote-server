@@ -350,6 +350,12 @@ services:
       HOME: /home/ari # ${HOME} in the compose file must interpolate to host paths
       BROWSER_DATA_DIR: /var/lib/buttons
       BROWSER_GRID_URL: http://browser:4444
+      # Who may call this API from inside the Compose network (#2017):
+      # the terminal directly, and Caddy when it forwards for the OAuth
+      # proxy. Other services get 403. See backend/core/service_boundary.py.
+      BUTTONS_BOUNDARY_PROXY: caddy
+      BUTTONS_BOUNDARY_PROXY_CLIENTS: oauth2-proxy
+      BUTTONS_BOUNDARY_DIRECT: terminal
       BROWSER_PROFILE_DIR: /data/shared-browser/agent
       # GitHub webhook HMAC secret (see .env.example). Empty/unset =
       # webhook endpoint refuses everything (fail closed).

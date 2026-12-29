@@ -58,6 +58,10 @@ logger = logging.getLogger(__name__)
 # disable. "twt" sends the call to the TwT gateway, which picks the
 # model, holds the budget and prices the call. No langchain in backend/.
 NARRATOR_ENV = "BRIEFING_NARRATOR"
+# The gateway refuses a TwT intro that could cost more than this. The
+# intro stays on the default route: on 2026-12-29 the fast route
+# returned an empty reply for the 32-token compact intro.
+NARRATOR_TWT_MAX_COST_USD = "0.02"
 # Issue #721: 90s never fit stock CPU/Ollama latency — a tiny probe
 # took 81.7s and the real 6000-char prompt always exceeded 90s, so
 # narrative stayed null forever. 300s covers observed latency.
@@ -736,13 +740,15 @@ def _narrate_ollama(
     return body.get("response", ""), body.get("done_reason") == "length"
 
 
-def _post_twt(url: str, payload: dict, timeout: float) -> tuple[dict, dict]:
+def _post_twt(
+    url: str, payload: dict, timeout: float, headers: dict
+) -> tuple[dict, dict]:
     """Injectable seam: one call to the TwT gateway, over its socket
     when TWT_UDS is set. Returns the reply body and its headers."""
     import httpx
 
     with httpx.Client(timeout=timeout, **twt_transport.client_kwargs()) as client:
-        resp = client.post(url, json=payload)
+        resp = client.post(url, json=payload, headers=headers)
         resp.raise_for_status()
         return resp.json(), dict(resp.headers)
 
@@ -766,6 +772,14 @@ def _narrate_twt(
             "max_tokens": max_tokens,
         },
         timeout,
+        {
+            # One session a day, so the gateway's session cap bounds a
+            # day of intros, and a ceiling on each call.
+            model_router.TWT_SESSION_HEADER: time.strftime(
+                "briefing-%Y-%m-%d", time.gmtime()
+            ),
+            "X-Max-Cost-Usd": NARRATOR_TWT_MAX_COST_USD,
+        },
     )
     choices = body.get("choices") or []
     first = (choices[0] or {}) if choices else {}
