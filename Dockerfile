@@ -9,7 +9,7 @@
 ARG PNPM_VERSION=10.28.2
 
 # ---- SPA build (pnpm workspace: single root lockfile) ----
-FROM node:24-alpine AS spa
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS spa
 ARG PNPM_VERSION
 WORKDIR /build
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -27,7 +27,7 @@ RUN VITE_BASE=/buttons/ pnpm --filter frontend build
 RUN mkdir -p /tscheck && cp -rL /build/frontend/node_modules/typescript/lib /tscheck/lib
 
 # ---- Python dependencies ----
-FROM python:3.11-slim AS python-base
+FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d AS python-base
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates \
  && rm -rf /var/lib/apt/lists/*
