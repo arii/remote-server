@@ -47,7 +47,7 @@ New skills `claude-ask`, `chatgpt-ask`, (tentatively) `mistral-ask`:
 
 - Allowed paste classes: public repo content, public profiles, drafts
   already destined for outside submission. Everything else stays local.
-- Never paste: credentials, tokens, private docs, Civ Robotics material,
+- Never paste: credentials, tokens, private docs, former-employer material,
   unverified resume claims (team-lead reports, paper finalist status).
 - Prompts to an AI client are not "message sends" to people, so they
   are agent-drivable; anything addressed to a real person still follows
