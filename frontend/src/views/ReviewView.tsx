@@ -64,6 +64,13 @@ export function mergeBadge(p: PrRow): string {
   return blocked ? `Blocked: ${blocked}` : 'merge-clean';
 }
 
+// The row's meta line names CI, unless the "Blocked:" badge on the
+// same line is already about CI. With the reason beside Merge as
+// well, a failing row said "CI failing" four times.
+export function ciInMeta(p: PrRow): string {
+  return (mergeBlockReason(p) ?? '').startsWith('CI is') ? '' : ` · CI ${p.ciLabel}`;
+}
+
 export function IssueRowTitle({ issue }: { issue: IssueRow }) {
   const text = `#${issue.number} ${issue.title}`;
   if (!issue.url) return <>{text}</>;
@@ -529,7 +536,6 @@ export function PrRowMerge({
         disabled={blocked !== null || merging}
         onFire={() => onMerge(pr.number)}
       />
-      {blocked && <span className="row-meta">{blocked}</span>}
       {merging && <span className="row-meta">Merging…</span>}
     </>
   );
@@ -2231,7 +2237,7 @@ export default function ReviewView({
                   />{' '}
                   <span className="row-title">#{p.number} {p.title}</span>
                   <p className="row-meta">
-                    {p.author} · {p.branch} · CI {p.ciLabel}
+                    {p.author} · {p.branch}{ciInMeta(p)}
                     {p.isDraft ? ' · draft' : ''}
                     {merging.has(p.number) ? ' · Merging…' : ''}
                     {reviewing.has(p.number) ? ' · Reviewing…' : ''}
