@@ -1147,6 +1147,8 @@ export default function App() {
               </p>
             )}
             <ChatView
+              // One conversation per repo: a new repo starts its own view.
+              key={chatRepo}
               repo={chatRepo}
               seed={chatSeed}
               sendSeed={sendChatSeed}

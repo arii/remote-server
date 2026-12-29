@@ -65,8 +65,8 @@ it('sends an explicit Now handoff exactly once in StrictMode (#1317)', async () 
 
 it('finishes a stored live turn before sending the Now seed exactly once in StrictMode', async () => {
   const used = vi.fn();
-  saveChatSessionId('stored');
-  saveChatMessages([{ role: 'user', text: 'Previous question' }]);
+  saveChatSessionId('stored', 'r');
+  saveChatMessages([{ role: 'user', text: 'Previous question' }], 'r');
   vi.mocked(fetchChatSessionStatus).mockResolvedValue({
     ok: true, session_id: 'stored', state: 'live', text: '', phase: '', elapsed: 0,
   });
@@ -96,11 +96,11 @@ it('finishes a stored live turn before sending the Now seed exactly once in Stri
 });
 
 it.each([false, true])('backfills a finished reply before sending, without duplication when already saved=%s', async (saved) => {
-  saveChatSessionId('stored');
+  saveChatSessionId('stored', 'r');
   saveChatMessages([
     { role: 'user', text: 'Previous question' },
     ...(saved ? [{ role: 'assistant' as const, text: 'Previous answer' }] : []),
-  ]);
+  ], 'r');
   await act(async () => root.render(<ChatView repo="r" seed="Next question" sendSeed onSeedUsed={() => {}} />));
   expect(fetchChatSessionStatus).toHaveBeenCalledWith('stored');
   expect(postChatStream).toHaveBeenCalledTimes(1);
@@ -112,7 +112,7 @@ it.each([false, true])('backfills a finished reply before sending, without dupli
 });
 
 it('still resumes stored conversations on an ordinary Chat mount', async () => {
-  saveChatSessionId('stored');
+  saveChatSessionId('stored', 'r');
   await act(async () => root.render(<ChatView repo="r" seed={null} onSeedUsed={() => {}} />));
   expect(fetchChatSessionStatus).toHaveBeenCalledWith('stored');
   expect(host.textContent).toContain('Previous answer');
