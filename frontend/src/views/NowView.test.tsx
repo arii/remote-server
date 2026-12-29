@@ -423,7 +423,7 @@ describe('Now work list', () => {
 
   it.each([
     [pr({}), 'Ready to merge'],
-    [pr({ isDraft: true, blocked: 'is a draft' }), 'Draft to try'],
+    [pr({ isDraft: true, blocked: 'is a draft' }), 'Draft'],
     [pr({ blocked: 'CI is failing' }), 'Blocked: CI is failing'],
   ])('says what each pull request needs', (row, state) => {
     const html = renderToStaticMarkup(<NowPrRow pr={row} onReview={() => {}} />);

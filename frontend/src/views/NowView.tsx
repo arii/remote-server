@@ -667,7 +667,7 @@ export function NowPrRow({ pr, onReview }: { pr: NowPr; onReview: (repo: string)
         <a href={pr.url} target="_blank" rel="noreferrer">#{pr.number} {pr.title}</a>
       </h3>
       <p className="row-meta">
-        {ready ? 'Ready to merge' : pr.isDraft ? 'Draft to try' : `Blocked: ${pr.blocked}`}
+        {ready ? 'Ready to merge' : pr.isDraft ? 'Draft' : `Blocked: ${pr.blocked}`}
       </p>
       <div className="actions">
         <button

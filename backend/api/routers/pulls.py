@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.api.cache import SWRCache
 from backend.gh import repo_gh, run_gh, run_gh_json
 from backend.pr_gates import (
+    CI_OK,
     FAILING_CONCLUSIONS,
     ci_label,
     evaluate_merge_gates,
@@ -142,10 +143,11 @@ def build_risk_summary(
         )
 
     if is_draft:
-        line2, level = f"Draft — not ready to merge; CI {ci}", "high"
+        ci_words = "this repo has no CI" if ci == "no checks" else f"CI {ci}"
+        line2, level = f"Draft — not ready to merge; {ci_words}", "high"
     elif ci == "failing":
         line2, level = "CI failing — fix checks before merging", "high"
-    elif ci != "passing":
+    elif ci not in CI_OK:
         line2, level = f"CI {ci} — wait for checks before merging", "medium"
     elif conflicted or mergeable_u == "CONFLICTING":
         line2, level = "Merge conflicts — resolve before merging", "high"
@@ -172,6 +174,8 @@ def build_risk_summary(
         )
     else:
         line2, level = "Low risk; 0 breaking changes detected; CI green", "low"
+    if ci == "no checks":
+        line2 = line2.replace("CI green", "this repo has no CI")
     return f"{line1}\n{line2}", level
 
 

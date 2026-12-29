@@ -2,6 +2,9 @@
 
 from backend.merge_gated import merge_hold_labels
 
+# CI states that do not hold a merge back.
+CI_OK = ("passing", "no checks")
+
 FAILING_CONCLUSIONS = {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED"}
 
 
@@ -38,7 +41,9 @@ def evaluate_merge_gates(view: dict) -> tuple:
     fails = []
     if held := merge_hold_labels(view.get("labels") or ()):
         fails.append(("hold", ", ".join(sorted(held)), "no merge hold labels"))
-    if ci != "passing":
+    # A repo with no CI has nothing to wait for. GitHub's own merge
+    # state still has to be clean, and that covers required checks.
+    if ci not in CI_OK:
         fails.append(("ci", ci, "passing"))
     if merge != "clean":
         fails.append(("merge", merge, "clean"))

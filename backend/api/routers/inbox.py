@@ -35,6 +35,7 @@ from backend.api.routers.jobs import registry
 from backend.core.git_helpers import checkout_dirs
 from backend.core.validation import validate_repo_name
 from backend.gh import repo_gh
+from backend.pr_gates import CI_OK
 
 logger = logging.getLogger(__name__)
 
@@ -139,7 +140,7 @@ def merge_block_reason(row: dict) -> str | None:
         if review in ("CHANGES_REQUESTED", "REVIEW_REQUIRED"):
             return f"review is {review}"
     ci = row.get("ciStatus") or ""
-    if ci != "passing":
+    if ci not in CI_OK:
         return f"CI is {ci or 'unknown'}"
     mergeable = row.get("mergeable") or ""
     if mergeable != "MERGEABLE":
@@ -334,16 +335,19 @@ def _known(keys: list) -> dict:
         return {k: _reads[k] for k in keys if k in _reads and _reads[k][0] > oldest}
 
 
-def _pr_order(row: dict) -> tuple:
-    """Ready to merge, then drafts to try, then blocked; within each
-    group the one untouched longest comes first."""
+def _pr_rank(row: dict) -> int:
+    """Ready to merge, then blocked, then drafts. A blocked pull request
+    is waiting on a person; a draft is not asking for anything yet."""
     if row["blocked"] is None:
-        rank = 0
-    elif row["isDraft"]:
-        rank = 1
-    else:
-        rank = 2
-    return rank, row["updatedAt"]
+        return 0
+    return 2 if row["isDraft"] else 1
+
+
+def _pr_sorted(rows) -> list:
+    """By rank, and within a rank the one changed most recently first,
+    so this week's work is not under a draft nobody touched in a month."""
+    newest_first = sorted(rows, key=lambda r: r["updatedAt"], reverse=True)
+    return sorted(newest_first, key=_pr_rank)
 
 
 def _has_label(row: dict, name: str) -> bool:
@@ -398,10 +402,7 @@ def rollup_inbox() -> dict:
         for name in known
         for row in deferred.list_deferred(name)["deferred"]
     }
-    prs = sorted(
-        (r for r in prs if (r["repo"], "pr", r["number"]) not in set_aside),
-        key=_pr_order,
-    )
+    prs = _pr_sorted(r for r in prs if (r["repo"], "pr", r["number"]) not in set_aside)
     ready = [r for r in prs if r["blocked"] is None]
     # The heading's age is the oldest list shown, apart from those in older.
     updated_at = min(
