@@ -58,6 +58,21 @@ async function readJson<T>(resp: Response, method: string, path: string): Promis
   return (await resp.json()) as T;
 }
 
+// True once the server serves a different build than this tab runs. Each
+// build names its script by content, so the page's own HTML says which one
+// is current. Anything else that answers, such as a login page, is no news.
+export async function newBuildReady(): Promise<boolean> {
+  const running = document.querySelector('script[type="module"][src]')?.getAttribute('src');
+  if (!running) return false;
+  try {
+    const resp = await fetch(import.meta.env.BASE_URL, { cache: 'no-store' });
+    const html = resp.ok ? await resp.text() : '';
+    return html.includes('id="root"') && !html.includes(running);
+  } catch {
+    return false;
+  }
+}
+
 // API failure broadcast (issue #588): the header health pill
 // revalidates on any failure so outages stop reading as stale
 // all-clear. Returns an unsubscribe function.
