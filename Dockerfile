@@ -65,6 +65,7 @@ RUN mkdir -p /usr/share/keyrings \
  && ln -sfn /usr/local/bin/python3 /usr/bin/python3 \
  && ln -sfn /usr/local/bin/python /usr/bin/python \
  && ln -sfn /home/ari/repos /srv/repos \
+ && ln -sfn /home/ari/remote-server /srv/remote-server \
  && git config --system --add safe.directory '*' \
  && git config --system credential.https://github.com.helper '!gh auth git-credential' \
  && git config --system credential.https://gist.github.com.helper '!gh auth git-credential' \

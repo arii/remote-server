@@ -43,6 +43,9 @@ ln -sfn /usr/local/bin/python3.11 /usr/bin/python3.11 2>/dev/null || true
 ln -sfn /usr/local/bin/python3 /usr/bin/python3 2>/dev/null || true
 ln -sfn /usr/local/bin/python /usr/bin/python 2>/dev/null || true
 ln -sfn /home/ari/repos /srv/repos 2>/dev/null || true
+# Chat tools, Review and Jobs address this checkout as /srv/remote-server,
+# the path it has in the terminal container.
+ln -sfn /home/ari/remote-server /srv/remote-server 2>/dev/null || true
 # Bare Ollama host: OLLAMA_URL ships with the /api/generate path in
 # compose (repair-worker convention), so strip it before appending
 # probe paths — same normalization as model_router._ollama_base
