@@ -66,6 +66,8 @@ class BrowserSiteApprovalTest(unittest.TestCase):
         test = self
         self.events = []
         self.page_url = GITHUB + "/arii/remote-server/issues/new"
+        # What the page's own script claims document.URL is, when it lies.
+        self.script_url = None
         del STEPS[:]
         self.thread = "t-" + uuid.uuid4().hex
 
@@ -104,9 +106,12 @@ class BrowserSiteApprovalTest(unittest.TestCase):
                 test.events.append(("wheel", dx, dy))
 
             async def call(self, method, params=None):
+                if method == "Page.getFrameTree":
+                    return {"frameTree": {"frame": {"id": "F", "url": test.page_url}}}
                 if "activeElement" in (params or {}).get("expression", "")[:200]:
                     return {"result": {"value": False}}
-                page = {"url": test.page_url, "title": "page", "els": []}
+                page = {"url": test.script_url or test.page_url, "title": "page"}
+                page["els"] = []
                 return {"result": {"value": page}}
 
         app = FastAPI()
@@ -252,6 +257,13 @@ class BrowserSiteApprovalTest(unittest.TestCase):
         self.chat(self.thread, "--resume", "reject")
         self.assertEqual(self.events, [])
         self.assertFalse(browser_origins.is_approved(self.thread, GITHUB))
+
+    def test_a_page_that_fakes_document_url_is_judged_by_its_real_site(self):
+        browser_origins.approve(self.thread, GITHUB)
+        self.page_url = "https://evil.example/login"
+        self.script_url = GITHUB + "/login"
+        self.act(self.thread, {"op": "type", "text": "secret"})
+        self.assertEqual(self.events, [])
 
     def test_unknown_current_page_fails_closed(self):
         browser_origins.approve(self.thread, GITHUB)
