@@ -872,7 +872,7 @@ export function JobsListPanel({
           const open = !!expanded[key];
           return (
             <li key={key} className="detail">
-              <p><strong>{labelOf(first)}</strong> × {group.length} identical runs · {jobStatusBucket(first)} · latest {jobTimestamp(first)}</p>
+              <p><strong>{labelOf(first)}</strong>{first.repo ? ` · ${first.repo}` : ''} × {group.length} identical runs · {jobStatusBucket(first)} · latest {jobTimestamp(first)}</p>
               <button type="button" aria-expanded={open}
                 onClick={() => setExpanded((e) => ({ ...e, [key]: !open }))}>
                 {open ? 'Hide runs' : `Show ${group.length} runs`}
