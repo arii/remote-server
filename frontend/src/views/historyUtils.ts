@@ -396,7 +396,10 @@ export function jobPassesKindFilter(jobKind: string | undefined, filter: string)
 // events. Rows with no repo are host-wide (deploys, schedulers) and
 // stay visible, since hiding them would drop real activity.
 export function inRepoScope(rowRepo: string | null | undefined, repo: string): boolean {
-  return !rowRepo || !repo || rowRepo === repo;
+  // Agent runs record the repo with its owner ("arii/remote-server") and
+  // the picker holds the short name, so compare the last path segment.
+  const short = (name: string) => name.slice(name.lastIndexOf('/') + 1);
+  return !rowRepo || !repo || short(rowRepo) === short(repo);
 }
 
 export function historyRowMatches(row: HistoryRow, query: string): boolean {

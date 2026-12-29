@@ -21,6 +21,9 @@ describe('repo filter applies to every list (#1491 finding 5)', () => {
     expect(inRepoScope(undefined, 'feels')).toBe(true);
     expect(inRepoScope(null, 'feels')).toBe(true);
     expect(inRepoScope('other', 'feels')).toBe(false);
+    // Agent runs carry the owner prefix; the picker does not.
+    expect(inRepoScope('arii/feels', 'feels')).toBe(true);
+    expect(inRepoScope('arii/other', 'feels')).toBe(false);
   });
   it('Activity drops other repos across runs, turns, and merges', () => {
     const items = toTimelineItems(
