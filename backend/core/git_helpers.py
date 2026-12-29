@@ -156,27 +156,11 @@ def _git_run(run, cmd: list[str], path: Path, timeout: int = 30):
     )
 
 
-def list_repos(
-    repos_dir: Path | str | None = None, stack_dir: Path | str | None = None, run=None
-) -> list[dict[str, Any]]:
-    """Every discovered checkout as {name, full, branch, clean,
-    ahead, behind, status_count}.
-
-    Port of buttons/server.py _discover_repos, minus the td/gh
-    runtime fields: the special stack checkout (remote-server)
-    plus every repos-dir entry with a .git. Entries that fail
-    git probing are skipped, never mapped to another repo; a
-    checkout without a parseable GitHub origin keeps the
-    default full name ``arii/<name>``. ``ahead``/``behind`` parse
-    the branch header (#937); ``status_count`` counts dirty
-    entries minus tool-runtime clutter (STATUS_IGNORED_PATHS,
-    #1386), whose count surfaces separately as
-    ``ignored_status_count``. ``repos_dir``/``stack_dir``/``run``
-    are injectable seams for tests.
-    """
-    import subprocess
-
-    run = run or subprocess.run
+def checkout_dirs(
+    repos_dir: Path | str | None = None, stack_dir: Path | str | None = None
+) -> list[tuple[str, Path]]:
+    """(name, path) of every checkout, found without running git: the
+    stack checkout plus every repos-dir entry with a .git."""
     root = Path(repos_dir) if repos_dir is not None else get_repos_dir()
     stack = (
         Path(stack_dir)
@@ -200,9 +184,32 @@ def list_repos(
         if not (git_path.is_dir() or git_path.is_file()):
             continue
         candidates.append((name, path))
+    return candidates
 
+
+def list_repos(
+    repos_dir: Path | str | None = None, stack_dir: Path | str | None = None, run=None
+) -> list[dict[str, Any]]:
+    """Every discovered checkout as {name, full, branch, clean,
+    ahead, behind, status_count}.
+
+    Port of buttons/server.py _discover_repos, minus the td/gh
+    runtime fields: the special stack checkout (remote-server)
+    plus every repos-dir entry with a .git. Entries that fail
+    git probing are skipped, never mapped to another repo; a
+    checkout without a parseable GitHub origin keeps the
+    default full name ``arii/<name>``. ``ahead``/``behind`` parse
+    the branch header (#937); ``status_count`` counts dirty
+    entries minus tool-runtime clutter (STATUS_IGNORED_PATHS,
+    #1386), whose count surfaces separately as
+    ``ignored_status_count``. ``repos_dir``/``stack_dir``/``run``
+    are injectable seams for tests.
+    """
+    import subprocess
+
+    run = run or subprocess.run
     repos: list[dict[str, Any]] = []
-    for name, path in candidates:
+    for name, path in checkout_dirs(repos_dir, stack_dir):
         try:
             origin = run(
                 [
