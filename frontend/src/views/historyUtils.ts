@@ -321,9 +321,11 @@ function ledgerToEntry(e: LedgerEntry): FlatEntry {
       summary = `${base} — ${clause}`;
     }
   }
+  const pullUrl = pulledPrUrl(e);
   const lines = [`event: ${raw ?? e.kind}`];
   if (e.error && e.error.trim()) lines.push(`error: ${e.error.trim()}`.slice(0, 1500));
   if (e.detail) lines.push(`detail: ${e.detail}`.slice(0, 1500));
+  if (pullUrl) lines.push(`pull request: ${pullUrl}`);
   // Webhook heal/skip decision (#855): machine cause first so the
   // expansion reads as cause, then outcome, then note.
   if (e.skip_reason) lines.push(`skip: ${e.skip_reason}`);
@@ -354,7 +356,17 @@ function ledgerToEntry(e: LedgerEntry): FlatEntry {
     failed,
     routine,
     detail: lines.join('\n').slice(0, 2000),
+    ...(pullUrl ? { submitUrl: pullUrl } : {}),
   };
+}
+
+// A pull that brought in a squashed pull request names it in its
+// detail ("fix(x): … (#2120)"). Link it: the row otherwise expands
+// to the same sentence and nothing to follow.
+function pulledPrUrl(e: LedgerEntry): string | undefined {
+  if (e.kind !== 'webhook' || !/^[\w.-]+\/[\w.-]+$/.test(e.repo ?? '')) return undefined;
+  const m = /\(#(\d+)\)\s*$/.exec((e.detail ?? '').trim());
+  return m ? `https://github.com/${e.repo}/pull/${m[1]}` : undefined;
 }
 
 function sameFailure(a: FlatEntry, b: FlatEntry): boolean {
