@@ -368,8 +368,14 @@ def _nebius_spec():
 
 
 def _twt_spec():
+    # The lifetime cap bounds direct Nebius and OpenRouter spend. TwT
+    # enforces its own daily budget and session cap (twt.defaults.env),
+    # so the gateway route skips the lifetime gate.
     return _remote_spec(
-        "twt", TWT_DEFAULT_MODEL, _env("TWT_BASE_URL", DEFAULT_TWT_BASE_URL)
+        "twt",
+        TWT_DEFAULT_MODEL,
+        _env("TWT_BASE_URL", DEFAULT_TWT_BASE_URL),
+        check_spend=False,
     )
 
 
