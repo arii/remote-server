@@ -98,6 +98,10 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store apt-get update \
  && python3 --version \
  && python3 -m venv /opt/venvs/td \
  && /opt/venvs/td/bin/pip install --no-cache-dir /tmp/boomtick/cli \
+ # The TwT gateway package: tests/e2e/run.sh starts the real gateway
+ # on a socket with a stub provider (#2016).
+ && /opt/venvs/td/bin/pip install --no-cache-dir /tmp/boomtick/tokens-with-taste \
+ && /opt/venvs/td/bin/python -c "import twt.gateway" \
  && /opt/venvs/td/bin/pip install --no-cache-dir -r /tmp/terminal/requirements.txt \
  && rm -rf /tmp/backend/agents \
  && /opt/venvs/td/bin/td --help > /dev/null \
