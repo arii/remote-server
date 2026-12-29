@@ -318,6 +318,47 @@ class AllReposFeed(unittest.TestCase):
         self.assertNotIn("repo07", [p["repo"] for p in feed["prs"]])
 
 
+class AlertsWithoutARepo(unittest.TestCase):
+    """They are about this server, so they show once, as remote-server."""
+
+    SOURCES = {
+        "failed_jobs": [{"id": "1", "created_at": 1}],
+        "failing_schedules": [{"id": "2", "last_result": {"at": 1}}],
+        "restart_loops": [{"name": "c", "service": "c", "restarts": 3, "since": 1}],
+        "failed_webhooks": [
+            {"id": "4", "ts": 9, "error": "timed out"},
+            {"id": "own", "ts": 1, "error": "timed out", "repo": "arii/hrm"},
+        ],
+        "skipped_webhooks": [{"id": "5", "ts": 1, "detail": "skipped: tree dirty"}],
+        "pending_approvals": [{"id": "6", "ts": 1}],
+        "skill_problems": ["x changed"],
+        "failover_budget": {"spent_usd": 0, "cap_usd": 1},
+    }
+
+    def items(self, names):
+        with mock.patch.object(attention, "_read_snooze", dict):
+            found = attention.rollup_items(dict.fromkeys(names), self.SOURCES)
+        return sorted((i["id"], i["repo"]) for i in found)
+
+    def test_they_go_to_remote_server_whatever_repos_are_listed(self):
+        names = ["SAD", "hrm", "remote-server"]
+        items = self.items(names)
+        self.assertEqual(len(items), 9)
+        # Its own failure is not lost to the one with the same words.
+        self.assertEqual([i for i, repo in items if repo == "hrm"], ["webhook-own"])
+        self.assertNotIn("SAD", [repo for _, repo in items])
+        self.assertEqual(items, self.items(names[::-1]))
+        # Also with SAD gone, and with remote-server itself not listed.
+        self.assertEqual(items, self.items(["hrm", "remote-server"]))
+        self.assertEqual(items, self.items(["SAD", "hrm"]))
+        self.assertEqual(items, self.items(["hrm"]))
+
+    def test_one_repo_on_its_own_still_shows_them(self):
+        with mock.patch.object(attention, "read_sources", lambda: self.SOURCES):
+            found = attention._assemble_items("SAD", 1.0, health={})
+        self.assertEqual(len(found), 8)
+
+
 class WorkflowHealth(unittest.TestCase):
     def test_says_when_the_failing_jobs_could_not_be_read(self):
         runs = json.dumps(

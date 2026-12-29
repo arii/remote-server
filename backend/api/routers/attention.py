@@ -533,21 +533,30 @@ def read_sources() -> dict:
     }
 
 
+# This server's own repo. Its containers, skills and local model are what
+# the alerts about no repo are about.
+SERVER_REPO = "remote-server"
+
+
 def rollup_items(health_by_repo: dict, sources: dict) -> list[dict]:
     """Every repo's items in order, each id once. The workflow health
     is already read; None means it could not be, which the caller
-    reports. Legacy records without a repo default to each queried
-    repo, so the first repo keeps them."""
+    reports. Alerts about no repo belong to SERVER_REPO, whatever the
+    order of the names, and also when it has no checkout."""
     now = time.time()
     items: dict = {}
-    for name, health in health_by_repo.items():
-        for item in _assemble_items(name, now, sources, health or {}):
+    for name, health in {SERVER_REPO: None, **health_by_repo}.items():
+        for item in _assemble_items(name, now, sources, health or {}, SERVER_REPO):
             items.setdefault(item["id"], item)
     return _snooze_filter(list(items.values()), now)
 
 
 def _assemble_items(
-    name: str, now: float, sources: dict | None = None, health: dict | None = None
+    name: str,
+    now: float,
+    sources: dict | None = None,
+    health: dict | None = None,
+    home: str | None = None,
 ) -> list[dict]:
     """Derived queue without snooze filtering (injectable-source
     assembly shared by the read path and the snooze 404 check).
@@ -556,11 +565,20 @@ def _assemble_items(
     jobs, failed/skipped webhooks, pending approvals) filter to the
     queried repo — a single-repo feed carries only its own items.
     The rollup path fans out per repo, so it still sees every item
-    exactly once.
+    exactly once. Alerts about no repo show only when ``home`` is the
+    queried repo, which it is by default.
     """
+    home = home or name
     items: list[dict] = []
     if sources is None:
         sources = read_sources()
+    if home != name:
+        sources = {
+            **sources,
+            "restart_loops": [],
+            "skill_problems": [],
+            "failover_budget": None,
+        }
     if health is None:
         try:
             health = get_workflow_health(name) or {}
@@ -613,7 +631,7 @@ def _assemble_items(
             if entry["branches"]:
                 entry["item"]["branch"] = ", ".join(entry["branches"])
     for job in sources["failed_jobs"]:
-        repo = _event_repo(job.get("repo"), name)
+        repo = _event_repo(job.get("repo"), home)
         if repo != name:
             continue
         jid = job.get("id", "?")
@@ -636,7 +654,7 @@ def _assemble_items(
             }
         )
     for sched in sources["failing_schedules"]:
-        repo = _event_repo(sched.get("repo"), name)
+        repo = _event_repo(sched.get("repo"), home)
         if repo != name:
             continue
         res = sched.get("last_result") or {}
@@ -688,7 +706,7 @@ def _assemble_items(
     # collapse into a single item with a count (latest first).
     webhook_incidents: dict = {}
     for e in sources["failed_webhooks"]:
-        repo = _event_repo(e.get("repo"), name)
+        repo = _event_repo(e.get("repo"), home)
         if repo != name:
             continue
         detail = str(
@@ -728,7 +746,7 @@ def _assemble_items(
     # construction). Skips never resolve failures — see
     # latest_webhook_success_ts.
     for e in sources["skipped_webhooks"]:
-        repo = _event_repo(e.get("repo"), name)
+        repo = _event_repo(e.get("repo"), home)
         if repo != name:
             continue
         detail = str(
@@ -763,7 +781,7 @@ def _assemble_items(
             }
         )
     for e in sources["pending_approvals"]:
-        repo = _event_repo(e.get("repo"), name)
+        repo = _event_repo(e.get("repo"), home)
         if repo != name:
             continue
         eid = e.get("id", e.get("ts", "?"))
