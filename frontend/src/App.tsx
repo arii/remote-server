@@ -937,17 +937,6 @@ export default function App() {
             {healthSummary(health)}
           </button>
         </div>
-        <nav className="topnav" aria-label="Views">
-          {NAV_ENTRIES.map((t) => (
-            <ShellNavButton
-              key={t.id}
-              entry={t}
-              pressed={navPressed(tab, triageOpen ? triageSection : null, t)}
-              badge={navBadge(t.id, badgeCounts)}
-              onGo={() => goNav(t)}
-            />
-          ))}
-        </nav>
         <div className="topbar-group topbar-tools">
           <button type="button" data-testid="report-bug-header" onClick={reportBugNow}>
             Report a bug
@@ -967,6 +956,17 @@ export default function App() {
             Code
           </a>
         </div>
+        <nav className="topnav" aria-label="Views">
+          {NAV_ENTRIES.map((t) => (
+            <ShellNavButton
+              key={t.id}
+              entry={t}
+              pressed={navPressed(tab, triageOpen ? triageSection : null, t)}
+              badge={navBadge(t.id, badgeCounts)}
+              onGo={() => goNav(t)}
+            />
+          ))}
+        </nav>
       </header>
       <main ref={mainRef} id="main-content" tabIndex={-1}>
         <h1 className="sr-only">Buttons operator console</h1>

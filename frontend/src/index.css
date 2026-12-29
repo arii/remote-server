@@ -1068,6 +1068,49 @@ li.detail .actions button { min-height: 44px; }
    wrap in the ≤700px query below). */
 .topbar-group.topbar-tools { flex-wrap: nowrap; gap: 0.25rem; }
 
+/* Header hierarchy: row one is where you are (repo, stack status) with
+   the tool links pushed right and kept quiet. Row two is the views, drawn
+   as tabs: plain text, and an accent underline on the open one. */
+.topbar {
+  background: var(--bg);
+  border-width: 0 0 1px;
+  border-radius: 0;
+  padding: 0.5rem 0 0;
+  row-gap: 0.15rem;
+}
+.topbar-group.topbar-tools { margin-left: auto; }
+.topbar-tools button, .topbar-tools a {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+.topbar-tools button:hover:not(:disabled), .topbar-tools a:hover { color: var(--text); }
+.topbar .topnav { flex: 1 1 100%; gap: 0.25rem; padding: 0; }
+.topbar .topnav button {
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 0.35rem 0.7rem;
+  color: var(--muted);
+  font-size: 0.95rem;
+}
+.topbar .topnav button:hover:not(:disabled) { color: var(--text); }
+.topbar .topnav button[aria-pressed="true"] {
+  background: transparent;
+  border-bottom-color: var(--accent);
+  color: var(--text);
+  font-weight: 650;
+}
+.topbar .topnav button[aria-pressed="true"] .nav-badge { color: var(--text); }
+.topbar .topnav button[aria-pressed="true"] .nav-badge[data-testid="nav-badge-now"] { color: var(--warn); }
+
+/* Now rows: one filled button per row. The rest lose their fill so the
+   row reads title first, main action second. */
+.now-columns .detail .actions button:not(.btn-primary):not(.btn-link):not(.btn-danger) {
+  background: transparent;
+}
+
 /* Command palette: overlay panel reusing the console's row grammar —
    surface, border, and the selected-row accent. No chrome beyond that. */
 .palette-overlay {
@@ -1369,6 +1412,12 @@ label.bulk-select-all { display: inline-flex; align-items: center; gap: 0.4rem; 
   .topbar-group.topbar-tools { flex-wrap: wrap; overflow-x: visible; }
   .topbar .topnav { flex: 1 1 100%; flex-wrap: wrap; overflow-x: visible; }
   .topnav { flex-wrap: nowrap; overflow-x: auto; }
+  /* Phone tabs keep the tight metrics the wrap was tuned for: eight
+     tabs fit two rows, and the first Now row stays in the top third. */
+  .topbar { padding-top: 0.25rem; row-gap: 0; }
+  .topbar .topnav { gap: 0.1rem; }
+  .topbar .topnav button { padding-inline: 0.25rem; font-size: 0.875rem; }
+  .topbar-group.topbar-tools { margin-left: 0; }
 }
 /* Session-expiry strip (issue #1035): same surface as the sync
    banner, alert role for the sign-in call to action. */
