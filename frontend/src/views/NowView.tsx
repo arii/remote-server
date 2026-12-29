@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import Dialog from '../components/Dialog';
 import TapToFire from '../components/TapToFire';
 import { ALL_REPOS, isRollupRepo } from '../components/RepoPicker';
+import { inRepoScope } from './historyUtils';
 import type { RepoInfo } from '../reviewTypes';
 import {
   apiUrl,
@@ -1080,6 +1081,18 @@ export function AttentionGroupRow({
 }
 
 
+// The feed narrowed to one repo. An alert with no repo is about the
+// host, so it stays.
+export function scopeFeed(feed: InboxFeed | null, repo: string): InboxFeed | null {
+  if (!feed || !repo) return feed;
+  return {
+    ...feed,
+    attention: feed.attention.filter((i) => inRepoScope(i.repo, repo)),
+    prs: feed.prs.filter((p) => inRepoScope(p.repo, repo)),
+    issues: feed.issues.filter((i) => inRepoScope(i.repo, repo)),
+  };
+}
+
 export default function NowView({
   repo,
   repos = [],
@@ -1130,7 +1143,14 @@ export default function NowView({
   onFilterHistory?: (service: string) => void;
   composer?: ReactNode;
 }) {
-  const [data, setData] = useState<InboxFeed | null>(null);
+  const [feed, setData] = useState<InboxFeed | null>(null);
+  // Now covers every repo whichever one is picked (#2079). The other
+  // views follow the picker, so the page says so and offers the
+  // picked repo alone.
+  const [onlyPicked, setOnlyPicked] = useState(false);
+  useEffect(() => setOnlyPicked(false), [repo]);
+  const scope = !isRollupRepo(repo) && onlyPicked ? repo : '';
+  const data = useMemo(() => scopeFeed(feed, scope), [feed, scope]);
   const [deployAt, setDeployAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fired, setFired] = useState<string | null>(null);
@@ -1427,6 +1447,14 @@ export default function NowView({
       {fired && (
         <p className="row-meta" data-testid="now-fired" role="status">
           Done: {fired}
+        </p>
+      )}
+      {!isRollupRepo(repo) && (
+        <p className="row-meta" data-testid="now-scope">
+          {onlyPicked ? `Showing ${repo} only.` : 'Now covers every repo, not only the one picked above.'}{' '}
+          <button type="button" data-testid="now-scope-toggle" onClick={() => setOnlyPicked((v) => !v)}>
+            {onlyPicked ? 'Show every repo' : `Show ${repo} only`}
+          </button>
         </p>
       )}
       {data && data.unchecked.length > 0 && (

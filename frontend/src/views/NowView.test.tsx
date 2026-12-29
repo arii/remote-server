@@ -836,3 +836,25 @@ describe('report-a-bug dialog compactness (issue #1027)', () => {
     expect(html).toContain('label-chip');
   });
 });
+
+describe('Now narrowed to the picked repo', () => {
+  it('keeps the picked repo and host alerts, drops the rest', async () => {
+    const { scopeFeed } = await import('./NowView');
+    const feed = {
+      repo: 'all',
+      updated_at: 1,
+      attention: [{ id: 'a', repo: 'boomtick' }, { id: 'b', repo: 'arii/remote-server' }, { id: 'c', repo: '' }],
+      merge_ready: { count: 0, top: [] },
+      runs: { active: null, recent: [] },
+      prs: [{ repo: 'glossy', number: 1 }, { repo: 'remote-server', number: 2 }],
+      issues: [{ repo: 'glossy', number: 3 }],
+      unchecked: [],
+      older: [],
+    } as unknown as Parameters<typeof scopeFeed>[0];
+    const scoped = scopeFeed(feed, 'remote-server')!;
+    expect(scoped.attention.map((i) => i.id)).toEqual(['b', 'c']);
+    expect(scoped.prs.map((p) => p.number)).toEqual([2]);
+    expect(scoped.issues).toEqual([]);
+    expect(scopeFeed(feed, '')).toBe(feed);
+  });
+});
