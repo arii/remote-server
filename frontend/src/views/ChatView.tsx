@@ -13,9 +13,11 @@ import {
   fetchRepoFiles,
   fetchRepoMetrics,
   fetchRouteHint,
+  fetchSiteApprovals,
   postChatStream,
   reattachChatStream,
   resumeChat,
+  revokeSiteApproval,
 } from '../apiClient';
 import type {
   AgentRun,
@@ -25,6 +27,7 @@ import type {
   ChatBackend,
   RepoMetricsResponse,
   RouteHintResponse,
+  SiteApproval,
   TraceEvent,
 } from '../apiClient';
 import { loadChat, useMock, type ChatMessage } from './mockViews';
@@ -1134,10 +1137,18 @@ export function RunsPane({
   );
 }
 
+// Unix seconds as a local clock time, with the day when it is not today.
+export function clockTime(seconds: number, now: Date = new Date()): string {
+  const at = new Date(seconds * 1000);
+  const time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (at.toDateString() === now.toDateString()) return time;
+  return `${time} on ${at.toLocaleDateString([], { month: 'short', day: 'numeric' })}`;
+}
+
 function requestSummary(args: Record<string, unknown>): string {
   if (args.kind === 'td') return `Run: ${str(args.command)}`;
   if (args.kind === 'issue') return `File issue: ${str(args.title)}`;
-  if (args.kind === 'browser') return `Allow typing and clicking on ${str(args.origin)}`;
+  if (args.kind === 'browser') return `Allow typing and clicking on ${str(args.origin)} for 12 hours`;
   return 'Proposed write';
 }
 
@@ -1935,6 +1946,21 @@ export default function ChatView({
   const dictationInsertedRef = useRef('');
   const [approval, setApproval] = useState<ApprovalPayload | null>(null);
   const [decided, setDecided] = useState<string | null>(null);
+  // Sites this thread's agent may type and click on (#2094).
+  const [sites, setSites] = useState<SiteApproval[]>([]);
+  async function loadSites(sid: string) {
+    setSites((await fetchSiteApprovals(sid)).approvals);
+  }
+  async function onRevokeSite(origin: string) {
+    const sid = sessionRef.current ?? loadChatSessionId(repo);
+    if (!sid) return;
+    try {
+      await revokeSiteApproval(sid, origin);
+      await loadSites(sid);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
   const [elapsed, setElapsed] = useState(0);
   const [tokenCount, setTokenCount] = useState(0);
   // Composer backend picker: per-turn override for the next reply.
@@ -2088,6 +2114,12 @@ export default function ChatView({
           if (sid && !cancelled) await resumeStoredTurn(sid, ctrl.signal, () => cancelled);
         } catch {
           // Resume is best-effort; the snapshot still renders.
+        }
+        try {
+          const sid = loadChatSessionId(repo);
+          if (sid && !cancelled) await loadSites(sid);
+        } catch {
+          // The line stays hidden; the server still enforces approvals.
         }
       }
       // Resume must finish before a new turn claims the thread (#1317).
@@ -2471,6 +2503,7 @@ export default function ChatView({
     setLastSent('');
     setApproval(null);
     setDecided(null);
+    setSites([]);
     setPhase(null);
     sessionRef.current = null;
     if (!useMock()) clearChatSessionId(repo);
@@ -2691,6 +2724,9 @@ export default function ChatView({
     try {
       const result = await resumeChat(approval.session_id, approval.approval_id, decision);
       setMessages((m) => [...m, { role: 'assistant', text: result.text }]);
+      if ((approval.action_requests ?? []).some((r) => r.args?.kind === 'browser')) {
+        await loadSites(approval.session_id);
+      }
       if (result.approval) {
         setApproval(result.approval);
         setDecided(null);
@@ -2791,6 +2827,19 @@ export default function ChatView({
       {approval && (
         <ApprovalCard approval={approval} decided={decided} onDecide={(d) => void onDecide(d)} />
       )}
+      {sites.map((site) => (
+        <p className="row-meta" data-testid="chat-site-approval" key={site.origin}>
+          The agent may type and click on {site.origin} until {clockTime(site.expires_at)}.{' '}
+          <button
+            type="button"
+            className="repo-chip link-chip"
+            data-testid="chat-site-revoke"
+            onClick={() => void onRevokeSite(site.origin)}
+          >
+            Stop allowing
+          </button>
+        </p>
+      ))}
       {/* Starters only start conversations: once a thread
           exists the chips would be a third button row (#839). */}
       {messages.length === 0 && (

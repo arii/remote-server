@@ -119,6 +119,7 @@ pending_resumes_lock = threading.Lock()
 
 from backend.shared import local_model, model_router  # noqa: E402
 from backend.shared import pricing  # noqa: E402
+from backend.shared import browser_origins  # noqa: E402
 
 
 def _repo_root() -> str:
@@ -350,6 +351,18 @@ def _interrupt_payload(chunks: list[str]) -> dict | None:
     return None
 
 
+def _stored_origin(args: dict) -> dict:
+    """A browser request with its site spelled the way the approval is
+    stored, so the card names what the operator would allow. A site
+    that does not parse stays as sent and is refused on approve."""
+    if args.get("kind") != "browser":
+        return args
+    try:
+        return {**args, "origin": browser_origins.normalize_origin(args.get("origin"))}
+    except ValueError:
+        return args
+
+
 def approval_requests(value) -> list[dict]:
     """Extract validatable action_request args from an interrupt value."""
     if isinstance(value, dict):
@@ -568,8 +581,17 @@ def _consume_approval(session_id, approval_id):
 
 
 def _approval_payload(session_id, record):
+    value = dict(record["value"])
+    reqs = value.get("action_requests")
+    if isinstance(reqs, list):
+        value["action_requests"] = [
+            {**r, "args": _stored_origin(r["args"])}
+            if isinstance(r, dict) and isinstance(r.get("args"), dict)
+            else r
+            for r in reqs
+        ]
     return {
-        **record["value"],
+        **value,
         "session_id": session_id,
         "approval_id": record["approval_id"],
         "proposals": record["proposals"],
