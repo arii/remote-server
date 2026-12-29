@@ -53,6 +53,7 @@ through as a silent pass.
   `// fallow-ignore-file unused-file` directive (Playwright
   loads them by glob, invisible to the dead-code audit).
 - `fixtures/bin/` — the `gh` + `docker` stubs.
+- `fixtures/twt_gateway.py` — the real TwT gateway on a Unix socket (`.state/twt/gateway.sock`) with one stub provider and a fresh database each run. `twt-observability.spec.ts` uses it for the catalog, billed routes, refusals, receipts and an absent-socket case. It needs the gateway package: `pip install "git+https://github.com/arii/boomtick.git#subdirectory=tokens-with-taste"`.
 - `fixtures/state/seed.json` — PRs 101–103, one issue, viewer.
 - `playwright.config.ts` / `global-setup.ts` — backend
   lifecycle + seeding. No retries anywhere: a flake must
