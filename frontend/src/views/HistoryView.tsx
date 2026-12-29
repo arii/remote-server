@@ -11,6 +11,7 @@ import {
   facetCounts,
   historyRowMatches,
   inRepoScope,
+  isSkipText,
   jobPassesKindFilter,
   kindBadge,
   rowInFacet,
@@ -59,7 +60,7 @@ function filterByKind(entries: LedgerEntry[], kind: string): LedgerEntry[] {
 // summary names a skip hide by default behind a toggle. Failed
 // rows never count as skips — they always stay visible.
 export function isSkipRow(r: HistoryRow): boolean {
-  return r.kind !== 'pipeline-run' && r.tone !== 'bad' && /skipped/i.test(r.summary);
+  return r.kind !== 'pipeline-run' && r.tone !== 'bad' && isSkipText(r.summary);
 }
 
 // Agent-run noise filter (#1014): failure-free agent-turn/cli-turn

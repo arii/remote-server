@@ -251,6 +251,12 @@ function cliTurnLines(e: LedgerEntry): string[] {
   return lines;
 }
 
+// The word has to open the outcome: a pull row can quote a commit
+// about skips.
+export function isSkipText(summary: string): boolean {
+  return /(^|— )skipped\b/i.test(summary);
+}
+
 function isRawStderr(text: string): boolean {
   return /fatal:|stderr:|\/tmp\/|traceback/i.test(text);
 }
@@ -501,7 +507,7 @@ function toRow(entry: FlatEntry, members: FlatEntry[], index: number): HistoryRo
   // lagging checkout never shows a bare skip with no next step.
   // Repeated skips keep folding into the existing ×N collapse.
   const pipeline = entry.kind === 'pipeline-run';
-  const skipped = !pipeline && !failed && /skipped/i.test(entry.summary);
+  const skipped = !pipeline && !failed && isSkipText(entry.summary);
   const repeated = count > 1 && !routineRun
     ? failed
       ? `${entry.summary} ×${count} — same failure repeated`
