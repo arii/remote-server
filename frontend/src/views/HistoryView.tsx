@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import CopyButton from '../components/CopyButton';
 import RetryableError from '../components/RetryableError';
-import { fetchBackendStatus, fetchJobRun, fetchJobs, fetchLedger, rerunJob } from '../apiClient';
+import { fetchBackendStatus, fetchJobRun, fetchJobs, fetchLedger, rerunJob, startAuthedInterval } from '../apiClient';
 import type { BackendStatusResponse, WebhookPull } from '../apiClient';
 import type { JobRecord, LedgerEntry } from '../apiTypes';
 import { loadHistory, useMock } from './mockViews';
@@ -22,7 +22,7 @@ import {
 } from './historyUtils';
 import type { HistoryFacet, HistoryMember, HistoryRow } from './historyUtils';
 import { WorkflowRunsSection } from './ObservabilitySection';
-import ActivityTimeline from './ActivityTimeline';
+import { isTabVisible, onTabVisible } from './jobsUtils';
 import { shouldShowSnapshotContent, useSnapshotData } from './useSnapshotData';
 import { StatusIcon } from './StatusIcon';
 
@@ -39,12 +39,42 @@ async function loadHistorySnapshot(): Promise<HistorySnapshot> {
     const h = loadHistory();
     return { jobs: h.jobs, entries: h.entries, pulls: {} };
   }
-  const [j, l, st] = await Promise.all([
+  const [j, l, pulls, merges, st] = await Promise.all([
     fetchJobs(),
     fetchLedger('all', 100),
+    fetchLedger('webhook', DEEP_LIMIT),
+    fetchLedger('pr-action', DEEP_LIMIT),
     fetchBackendStatus().catch(() => ({}) as BackendStatusResponse),
   ]);
-  return { jobs: j.jobs, entries: l.entries, pulls: st.webhooks ?? {} };
+  return {
+    jobs: j.jobs,
+    entries: mergeEntries(l.entries, pulls.entries, merges.entries),
+    pulls: st.webhooks ?? {},
+  };
+}
+
+// Pulls and merges are read on their own as well as in the newest
+// 100 events. Job runs fill those 100 within an hour, so a pull from
+// this morning was missing here while a second list above showed it.
+const DEEP_LIMIT = 50;
+const HISTORY_POLL_MS = 15_000;
+
+function entryTime(e: LedgerEntry): number {
+  const t = e.ts ?? e.at;
+  return typeof t === 'number' ? t : 0;
+}
+
+// One list, newest first, each event once.
+export function mergeEntries(...lists: LedgerEntry[][]): LedgerEntry[] {
+  const seen = new Set<string>();
+  const out: LedgerEntry[] = [];
+  for (const e of lists.flat()) {
+    const key = `${e.kind}|${entryTime(e)}|${e.repo ?? ''}|${e.detail ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(e);
+  }
+  return out.sort((a, b) => entryTime(b) - entryTime(a));
 }
 
 function kindOptions(entries: LedgerEntry[]): string[] {
@@ -360,6 +390,18 @@ export default function HistoryView({
   filterRequest?: HistoryFilterRequest | null;
 }) {
   const { data, error, loading, load } = useSnapshotData(loadHistorySnapshot, EMPTY_HISTORY);
+  // New events land without a tap; a hidden tab does not poll.
+  useEffect(() => {
+    if (useMock() || !active) return;
+    const stopPoll = startAuthedInterval(() => {
+      if (isTabVisible()) void load();
+    }, HISTORY_POLL_MS);
+    const stopResume = onTabVisible(() => void load());
+    return () => {
+      stopPoll();
+      stopResume();
+    };
+  }, [load, active]);
   const jobs = data.jobs.filter((j) => inRepoScope(j.repo, repo));
   const entries = data.entries.filter((e) => inRepoScope(e.repo, repo));
   const [kind, setKind] = useState('all');
@@ -483,13 +525,12 @@ export default function HistoryView({
         )}
       </div>
 
-      <ActivityTimeline active={active} repo={repo} query={query} />
 
       <section aria-label="History">
         <div className="page-head">
           <div>
             <h2>History</h2>
-            <p className="row-meta">Jobs and ledger events, newest first.</p>
+            <p className="row-meta">Runs, chats, pulls and merges, newest first.</p>
           {query.trim() && (
             <p className="row-meta" role="status">
               {visibleRows.length} matching {visibleRows.length === 1 ? 'entry' : 'entries'}.
