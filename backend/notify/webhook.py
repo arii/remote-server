@@ -29,9 +29,7 @@ def webhook_secret() -> str:
 def verify_signature(secret: str, body: bytes, header: str) -> bool:
     if not header or not header.startswith("sha256="):
         return False
-    expect = "sha256=" + hmac.new(
-        secret.encode(), body, hashlib.sha256
-    ).hexdigest()
+    expect = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expect, header)
 
 
@@ -39,8 +37,15 @@ def _git_base(path):
     """git argv prefix for the pull path: quarantined hooks, explicit
     safe.directory. Observe/advance only — never rebuilds, never
     installs deps, never runs hooks (core.hooksPath=/dev/null)."""
-    return ["git", "-c", f"safe.directory={path}", "-C", path,
-            "-c", "core.hooksPath=/dev/null"]
+    return [
+        "git",
+        "-c",
+        f"safe.directory={path}",
+        "-C",
+        path,
+        "-c",
+        "core.hooksPath=/dev/null",
+    ]
 
 
 def _webhook_target(git, env):
@@ -52,22 +57,30 @@ def _webhook_target(git, env):
     try:
         head = subprocess.run(
             git + ["symbolic-ref", "refs/remotes/origin/HEAD"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            timeout=30, text=True, env=env)
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=30,
+            text=True,
+            env=env,
+        )
     except Exception:
         head = None
     candidates = []
     if head is not None and head.returncode == 0:
         ref = (head.stdout or "").strip()
         if ref.startswith("refs/remotes/"):
-            candidates.append(ref[len("refs/remotes/"):])
+            candidates.append(ref[len("refs/remotes/") :])
     candidates.append("origin/main")
     for candidate in candidates:
         try:
             verify = subprocess.run(
                 git + ["rev-parse", "--verify", candidate],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                timeout=30, text=True, env=env)
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=30,
+                text=True,
+                env=env,
+            )
         except Exception:
             continue
         if verify.returncode == 0:
@@ -113,14 +126,17 @@ def _fetch_origin(git, env):
     fetch = None
     for attempt in range(WEBHOOK_FETCH_RETRIES + 1):
         fetch = subprocess.run(
-            git + ["fetch", "origin"], stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, timeout=120, text=True, env=env)
+            git + ["fetch", "origin"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=120,
+            text=True,
+            env=env,
+        )
         if fetch.returncode == 0:
             return fetch
-        if attempt < WEBHOOK_FETCH_RETRIES \
-                and _fetch_lock_contended(fetch.stderr):
-            time.sleep(webhook_heal.jittered_delay(
-                WEBHOOK_FETCH_RETRY_DELAY))
+        if attempt < WEBHOOK_FETCH_RETRIES and _fetch_lock_contended(fetch.stderr):
+            time.sleep(webhook_heal.jittered_delay(WEBHOOK_FETCH_RETRY_DELAY))
             continue
         return fetch
     return fetch
@@ -142,25 +158,39 @@ def webhook_observe(path):
     """
     git = _git_base(path)
     env = dict(os.environ)
-    observed = {"ok": False, "detail": "", "origin": None,
-                "head": None, "lag": None, "ahead": None,
-                "target": None}
+    observed = {
+        "ok": False,
+        "detail": "",
+        "origin": None,
+        "head": None,
+        "lag": None,
+        "ahead": None,
+        "target": None,
+    }
     try:
-        observed["head"] = subprocess.run(
-            git + ["rev-parse", "HEAD"], stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, timeout=30, text=True,
-            env=env).stdout.strip() or None
+        observed["head"] = (
+            subprocess.run(
+                git + ["rev-parse", "HEAD"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=30,
+                text=True,
+                env=env,
+            ).stdout.strip()
+            or None
+        )
     except Exception:
         observed["head"] = None
     fetch = _fetch_origin(git, env)
     if fetch.returncode != 0:
         observed["detail"] = (
             (fetch.stderr or "").strip().splitlines()[-1]
-            if (fetch.stderr or "").strip() else "fetch failed")
+            if (fetch.stderr or "").strip()
+            else "fetch failed"
+        )
         # Full-stderr classification (#855): the detail keeps only
         # the last line, but the lock race may sit earlier.
-        observed["lock_contended"] = _fetch_lock_contended(
-            fetch.stderr or "")
+        observed["lock_contended"] = _fetch_lock_contended(fetch.stderr or "")
         return observed
     target = _webhook_target(git, env)
     observed["target"] = target
@@ -169,19 +199,29 @@ def webhook_observe(path):
         observed["detail"] = "no remote default branch"
         return observed
     try:
-        observed["origin"] = subprocess.run(
-            git + ["rev-parse", target],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            timeout=30, text=True, env=env).stdout.strip() or None
+        observed["origin"] = (
+            subprocess.run(
+                git + ["rev-parse", target],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=30,
+                text=True,
+                env=env,
+            ).stdout.strip()
+            or None
+        )
     except Exception:
         observed["origin"] = None
-    for key, rev_range in (("lag", f"HEAD..{target}"),
-                           ("ahead", f"{target}..HEAD")):
+    for key, rev_range in (("lag", f"HEAD..{target}"), ("ahead", f"{target}..HEAD")):
         try:
             out = subprocess.run(
                 git + ["rev-list", "--count", rev_range],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                timeout=30, text=True, env=env).stdout.strip()
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=30,
+                text=True,
+                env=env,
+            ).stdout.strip()
             observed[key] = int(out)
         except Exception:
             observed[key] = None
@@ -219,16 +259,24 @@ def _heal_or_skip_dirty(git, env, target, old_head, observed):
     if res.get("note"):
         observed["heal_note"] = res["note"]
     if res["healed"]:
-        how = "stash round-trip" \
-            if res["outcome"] == webhook_heal.HEAL_ROUND_TRIP \
+        how = (
+            "stash round-trip"
+            if res["outcome"] == webhook_heal.HEAL_ROUND_TRIP
             else "untracked files kept"
-        return True, \
-            f"healed: {res['merge_line']} ({how})"[:200], \
-            res["advanced"], observed
+        )
+        return (
+            True,
+            f"healed: {res['merge_line']} ({how})"[:200],
+            res["advanced"],
+            observed,
+        )
     base = _skip_detail("tree dirty", observed)
-    return True, \
-        f"{base} \u2014 heal {res['outcome']}: {res['note']}"[:200], \
-        False, observed
+    return (
+        True,
+        f"{base} \u2014 heal {res['outcome']}: {res['note']}"[:200],
+        False,
+        observed,
+    )
 
 
 def webhook_pull(path):
@@ -251,40 +299,45 @@ def webhook_pull(path):
     """
     git = _git_base(path)
     env = dict(os.environ)
-    observed = {"ok": False, "detail": "", "origin": None,
-                "head": None, "lag": None, "ahead": None,
-                "target": None}
+    observed = {
+        "ok": False,
+        "detail": "",
+        "origin": None,
+        "head": None,
+        "lag": None,
+        "ahead": None,
+        "target": None,
+    }
     with webhook_pull_lock:
         try:
             observed = webhook_observe(path)
             if not observed.get("ok"):
-                reason = webhook_heal.REASON_LOCK \
-                    if observed.get("lock_contended") \
+                reason = (
+                    webhook_heal.REASON_LOCK
+                    if observed.get("lock_contended")
                     else webhook_heal.REASON_FETCH_FAILED
+                )
                 observed["skip_reason"] = reason
                 webhook_heal.record_skip(reason)
-                raise RuntimeError(
-                    observed.get("detail") or "fetch failed")
+                raise RuntimeError(observed.get("detail") or "fetch failed")
             target = observed.get("target")
             if not target:
                 # No remote default branch (e.g. non-main repo with
                 # no resolvable target): quiet skip, never FAILED.
-                observed["skip_reason"] = \
-                    webhook_heal.REASON_NO_DEFAULT
-                observed["heal"] = \
-                    webhook_heal.HEAL_NOT_APPLICABLE
-                webhook_heal.record_skip(
-                    webhook_heal.REASON_NO_DEFAULT)
-                webhook_heal.record_heal(
-                    webhook_heal.HEAL_NOT_APPLICABLE)
-                return True, "skipped: no remote default branch", \
-                    False, observed
+                observed["skip_reason"] = webhook_heal.REASON_NO_DEFAULT
+                observed["heal"] = webhook_heal.HEAL_NOT_APPLICABLE
+                webhook_heal.record_skip(webhook_heal.REASON_NO_DEFAULT)
+                webhook_heal.record_heal(webhook_heal.HEAL_NOT_APPLICABLE)
+                return True, "skipped: no remote default branch", False, observed
             old_head = observed.get("head")
             ancestor = subprocess.run(
-                git + ["merge-base", "--is-ancestor",
-                       "HEAD", target],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                timeout=30, text=True, env=env)
+                git + ["merge-base", "--is-ancestor", "HEAD", target],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=30,
+                text=True,
+                env=env,
+            )
             if ancestor.returncode in (1, 128):
                 # Mid-work checkout (1) or unresolvable ref (128):
                 # quiet skip, not a failure alert. Remote state was
@@ -292,43 +345,62 @@ def webhook_pull(path):
                 # automatic rung exists — a rebase would rewrite
                 # local commits — so the ladder escalates with the
                 # reason instead of healing.
-                reason = webhook_heal.REASON_DIVERGED \
-                    if ancestor.returncode == 1 \
+                reason = (
+                    webhook_heal.REASON_DIVERGED
+                    if ancestor.returncode == 1
                     else webhook_heal.REASON_UNRESOLVABLE
+                )
                 observed["skip_reason"] = reason
-                observed["heal"] = \
-                    webhook_heal.HEAL_NOT_APPLICABLE
+                observed["heal"] = webhook_heal.HEAL_NOT_APPLICABLE
                 webhook_heal.record_skip(reason)
-                webhook_heal.record_heal(
-                    webhook_heal.HEAL_NOT_APPLICABLE)
-                return True, _skip_detail(
-                    "tree not ff-able", observed)[:200], False, observed
+                webhook_heal.record_heal(webhook_heal.HEAL_NOT_APPLICABLE)
+                return (
+                    True,
+                    _skip_detail("tree not ff-able", observed)[:200],
+                    False,
+                    observed,
+                )
             tree = subprocess.run(
                 git + ["status", "--porcelain"],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                timeout=30, text=True, env=env)
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=30,
+                text=True,
+                env=env,
+            )
             if (tree.stdout or "").strip():
-                return _heal_or_skip_dirty(
-                    git, env, target, old_head, observed)
+                return _heal_or_skip_dirty(git, env, target, old_head, observed)
             merge = subprocess.run(
                 git + ["merge", "--ff-only", target],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                timeout=120, text=True, env=env)
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=120,
+                text=True,
+                env=env,
+            )
             if merge.returncode != 0:
                 raise RuntimeError(
                     (merge.stderr or "").strip().splitlines()[-1]
-                    if merge.stderr.strip() else "merge failed")
+                    if merge.stderr.strip()
+                    else "merge failed"
+                )
             out = (merge.stdout or "").strip().splitlines()
             ok, detail = True, (out[-1] if out else "up to date")[:200]
             try:
-                new_head = subprocess.run(
-                    git + ["rev-parse", "HEAD"], stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE, timeout=30, text=True,
-                    env=env).stdout.strip() or None
+                new_head = (
+                    subprocess.run(
+                        git + ["rev-parse", "HEAD"],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        timeout=30,
+                        text=True,
+                        env=env,
+                    ).stdout.strip()
+                    or None
+                )
             except Exception:
                 new_head = None
-            advanced = bool(old_head and new_head
-                            and old_head != new_head)
+            advanced = bool(old_head and new_head and old_head != new_head)
         except Exception as exc:
             ok, detail, advanced = False, str(exc)[:200], False
     return ok, detail, advanced, observed
@@ -354,17 +426,30 @@ def webhook_worker(repo, path):
         if note:
             extras["heal_note"] = str(note)[:300]
     with webhook_state_lock:
-        webhook_state[repo] = {"at": time.time(), "ok": ok,
-                               "detail": detail, "advanced": advanced,
-                               "observed": observed, **extras}
+        webhook_state[repo] = {
+            "at": time.time(),
+            "ok": ok,
+            "detail": detail,
+            "advanced": advanced,
+            "observed": observed,
+            **extras,
+        }
         webhook_pending.discard(repo)
     # Every outcome hits the ledger: successes resolve the attention
     # incidents that failures raise. Skips carry fresh observed
     # positions + lag so lagging checkouts never go stale. append()
     # never raises.
-    ledger.append({"kind": "webhook", "repo": repo, "ok": ok,
-                   "advanced": advanced, "detail": detail[:200],
-                   "observed": observed, **extras})
+    ledger.append(
+        {
+            "kind": "webhook",
+            "repo": repo,
+            "ok": ok,
+            "advanced": advanced,
+            "detail": detail[:200],
+            "observed": observed,
+            **extras,
+        }
+    )
     if ok:
         # A successful pull may have moved the checkout: cached
         # inbox/prs lists recompute on next read (#888). Failures
@@ -373,9 +458,9 @@ def webhook_worker(repo, path):
         # Worker repo may be full (webhook) or short (retry tap).
         from backend.api.routers import inbox as inbox_mod
         from backend.api.routers import pulls as pulls_mod
+
         short = str(repo or "").split("/")[-1].strip()
         if short:
             pulls_mod.invalidate_prs_cache(short)
             inbox_mod.invalidate_inbox_cache(short)
-    print(f"webhook pull {repo}: {'ok' if ok else 'FAILED'}: {detail}",
-          flush=True)
+    print(f"webhook pull {repo}: {'ok' if ok else 'FAILED'}: {detail}", flush=True)
