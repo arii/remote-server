@@ -330,9 +330,18 @@ def invalidate_prs_cache(repo: str | None = None) -> None:
 
 
 def _fetch_prs(gh: str, name: str, runner=None) -> dict:
-    """Uncached list build: gh fan-out + row shaping. Raises
-    HTTPException(500) on gh failure (background refreshes swallow
-    it and keep the stale entry)."""
+    """Uncached list build: gh fan-out + row shaping."""
+    return {
+        "repo": name,
+        "prs": fetch_pr_rows(gh, runner),
+        "viewer": _gh_viewer(runner),
+    }
+
+
+def fetch_pr_rows(gh: str, runner=None, timeout: int = 60) -> list[dict]:
+    """Shaped open PR rows for one repo. Raises HTTPException(500) on
+    gh failure (background refreshes swallow it and keep the stale
+    entry)."""
     try:
         raw = run_gh_json(
             gh,
@@ -348,7 +357,7 @@ def _fetch_prs(gh: str, name: str, runner=None) -> dict:
                 "--json",
                 PR_LIST_FIELDS,
             ],
-            timeout=60,
+            timeout=timeout,
             runner=_gh(runner),
         )
     except Exception as exc:
@@ -403,7 +412,7 @@ def _fetch_prs(gh: str, name: str, runner=None) -> dict:
                 "riskLevel": risk_level,
             }
         )
-    return {"repo": name, "prs": rows, "viewer": _gh_viewer(runner)}
+    return rows
 
 
 @router.get("/prs", response_model=PrList)

@@ -240,7 +240,15 @@ export function ContainersSection({
 
 // Guided empty state (issue #809): what lands here plus the
 // one-tap first action (opens the Jobs section to run a check).
-export function NowEmptyState({ onRunCheck }: { onRunCheck: () => void }) {
+export function NowEmptyState({ unchecked, onRunCheck }: { unchecked: number; onRunCheck: () => void }) {
+  // Never "nothing" while a repo is missing.
+  if (unchecked > 0) {
+    return (
+      <p data-testid="now-empty-partial">
+        Nothing found in the repos checked so far. {unchecked} {unchecked === 1 ? 'is' : 'are'} missing.
+      </p>
+    );
+  }
   return (
     <div data-testid="now-empty">
       <h3>Nothing queued right now</h3>
@@ -599,6 +607,13 @@ const STALE_ALERT_DAYS = 14;
 
 export function isStaleGroup(group: AttentionGroup, nowSeconds = Date.now() / 1000): boolean {
   return group.lastSeen > 0 && nowSeconds - group.lastSeen > STALE_ALERT_DAYS * 86400;
+}
+
+// Right after a restart most repos can be unread for a moment. All their
+// names would push the work off a phone screen.
+export function nameSome(names: string[], shown = 4): string {
+  if (names.length <= shown + 1) return names.join(', ');
+  return `${names.slice(0, shown).join(', ')} and ${names.length - shown} more`;
 }
 
 // A list that keeps its first rows open and folds the rest, so one
@@ -1402,8 +1417,14 @@ export default function NowView({
         </p>
       )}
       {data && data.unchecked.length > 0 && (
-        <p role="alert" data-testid="now-unchecked">
-          Couldn&apos;t check {data.unchecked.join(', ')}, so some pull requests or issues may be missing.
+        <p role="alert" data-testid="now-unchecked" title={data.unchecked.join(', ')}>
+          Couldn&apos;t check {nameSome(data.unchecked)}, so some failures, pull requests or issues may be missing.
+          This page keeps trying.
+        </p>
+      )}
+      {data && data.older.length > 0 && (
+        <p className="row-meta" data-testid="now-older">
+          Older results: {data.older.map((o) => `${o.repo} (${relativeStamp(o.read_at)})`).join(', ')}
         </p>
       )}
       {data && (
@@ -1416,7 +1437,10 @@ export default function NowView({
               </span>
             </h2>
             {allGroups.length === 0 && prs.length === 0 && (
-              <NowEmptyState onRunCheck={() => onOpenSection?.('jobs')} />
+              <NowEmptyState
+                unchecked={data.unchecked.length}
+                onRunCheck={() => onOpenSection?.('jobs')}
+              />
             )}
             <FoldedList
               testId="now-list"

@@ -784,10 +784,12 @@ export interface InboxFeed {
     recent: Array<{ id: string; action: string; exit: number | null }>;
   };
   // Filled for repo=all only: pull requests in "do next" order, open
-  // issues, and the repos that could not be read.
+  // issues, the repos with something that could not be read, and the
+  // repos shown from an older read.
   prs: NowPr[];
   issues: NowIssue[];
   unchecked: string[];
+  older: Array<{ repo: string; read_at: number }>;
 }
 
 export function fetchInbox(repo: string): Promise<InboxFeed> {

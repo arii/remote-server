@@ -251,14 +251,12 @@ ALL_ISSUES = "all"
 
 def list_issue_repo_names() -> list:
     """Injectable seam: known checkout names in picker order."""
-    from backend.core.git_helpers import list_repos
+    from backend.core.git_helpers import checkout_dirs
 
-    return [
-        r.get("name", "") for r in list_repos() if isinstance(r, dict) and r.get("name")
-    ]
+    return sorted(name for name, _ in checkout_dirs())
 
 
-def list_open_issues(repo: str) -> list:
+def list_open_issues(repo: str, timeout: int = 60) -> list:
     """Open issue rows for one repo: the gh read + body truncation
     the per-repo endpoint has always served. Raises ValueError for
     an unknown repo (repo_gh) and anything else on gh failure."""
@@ -277,7 +275,7 @@ def list_open_issues(repo: str) -> list:
             "--json",
             ISSUE_LIST_FIELDS,
         ],
-        timeout=60,
+        timeout=timeout,
     )
     for row in rows if isinstance(rows, list) else []:
         if (

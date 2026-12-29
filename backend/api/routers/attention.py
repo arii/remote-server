@@ -166,7 +166,7 @@ def _invalidate_inbox(name: str | None) -> None:
     """
     from backend.api.routers import inbox as inbox_mod
 
-    inbox_mod.invalidate_inbox_cache(name)
+    inbox_mod.invalidate_inbox_cache(name, reads=False)
 
 
 def _snooze_filter(items: list, now: float) -> list:
@@ -501,7 +501,46 @@ def _run_created_ts(wf: dict, now: float) -> float:
     return now
 
 
-def _assemble_items(name: str, now: float) -> list[dict]:
+def read_sources() -> dict:
+    """The sources that are not per repo, read once per feed."""
+    try:
+        loops = list_container_restart_loops()
+    except Exception as exc:
+        logger.warning("attention: container restart read failed: %s", exc)
+        loops = []
+    try:
+        local_up = ollama_up()
+    except Exception as exc:
+        logger.warning("attention: ollama probe failed: %s", exc)
+        local_up = True
+    return {
+        "failed_jobs": list_failed_jobs(),
+        "failing_schedules": list_failing_schedules(),
+        "restart_loops": loops,
+        "failed_webhooks": list_failed_webhooks(),
+        "skipped_webhooks": list_skipped_webhooks(),
+        "pending_approvals": list_pending_approvals(),
+        "skill_problems": list_skills_verification_errors(),
+        "failover_budget": None if local_up else failover_budget(),
+    }
+
+
+def rollup_items(health_by_repo: dict, sources: dict) -> list[dict]:
+    """Every repo's items in order, each id once. The workflow health
+    is already read; None means it could not be, which the caller
+    reports. Legacy records without a repo default to each queried
+    repo, so the first repo keeps them."""
+    now = time.time()
+    items: dict = {}
+    for name, health in health_by_repo.items():
+        for item in _assemble_items(name, now, sources, health or {}):
+            items.setdefault(item["id"], item)
+    return _snooze_filter(list(items.values()), now)
+
+
+def _assemble_items(
+    name: str, now: float, sources: dict | None = None, health: dict | None = None
+) -> list[dict]:
     """Derived queue without snooze filtering (injectable-source
     assembly shared by the read path and the snooze 404 check).
 
@@ -512,11 +551,14 @@ def _assemble_items(name: str, now: float) -> list[dict]:
     exactly once.
     """
     items: list[dict] = []
-    try:
-        health = get_workflow_health(name) or {}
-    except Exception as exc:
-        logger.warning("attention: workflow-health read failed: %s", exc)
-        health = {}
+    if sources is None:
+        sources = read_sources()
+    if health is None:
+        try:
+            health = get_workflow_health(name) or {}
+        except Exception as exc:
+            logger.warning("attention: workflow-health read failed: %s", exc)
+            health = {}
     seen_runs: dict[tuple[str, str], dict] = {}
     for wf in health.get("workflows") or []:
         if not isinstance(wf, dict):
@@ -562,7 +604,7 @@ def _assemble_items(name: str, now: float) -> list[dict]:
             entry["item"]["title"] += f" ×{entry['runs']}"
             if entry["branches"]:
                 entry["item"]["branch"] = ", ".join(entry["branches"])
-    for job in list_failed_jobs():
+    for job in sources["failed_jobs"]:
         repo = _event_repo(job.get("repo"), name)
         if repo != name:
             continue
@@ -585,7 +627,7 @@ def _assemble_items(name: str, now: float) -> list[dict]:
                 "created_at": float(job.get("created_at", now) or now),
             }
         )
-    for sched in list_failing_schedules():
+    for sched in sources["failing_schedules"]:
         repo = _event_repo(sched.get("repo"), name)
         if repo != name:
             continue
@@ -610,12 +652,7 @@ def _assemble_items(name: str, now: float) -> list[dict]:
         )
     # Docker restarts a crashing container silently; the fix is on
     # the host, so the only action is reading the container's logs.
-    try:
-        loops = list_container_restart_loops()
-    except Exception as exc:
-        logger.warning("attention: container restart read failed: %s", exc)
-        loops = []
-    for loop in loops:
+    for loop in sources["restart_loops"]:
         items.append(
             {
                 "id": f"container-restarts-{loop['name']}",
@@ -642,7 +679,7 @@ def _assemble_items(name: str, now: float) -> list[dict]:
     # One row per incident: repeat failures with the same repo+detail
     # collapse into a single item with a count (latest first).
     webhook_incidents: dict = {}
-    for e in list_failed_webhooks():
+    for e in sources["failed_webhooks"]:
         repo = _event_repo(e.get("repo"), name)
         if repo != name:
             continue
@@ -682,7 +719,7 @@ def _assemble_items(name: str, now: float) -> list[dict]:
     # the newest unresolved skip per repo, so this is collapsed by
     # construction). Skips never resolve failures — see
     # latest_webhook_success_ts.
-    for e in list_skipped_webhooks():
+    for e in sources["skipped_webhooks"]:
         repo = _event_repo(e.get("repo"), name)
         if repo != name:
             continue
@@ -717,7 +754,7 @@ def _assemble_items(name: str, now: float) -> list[dict]:
                 "created_at": float(e.get("ts", now) or now),
             }
         )
-    for e in list_pending_approvals():
+    for e in sources["pending_approvals"]:
         repo = _event_repo(e.get("repo"), name)
         if repo != name:
             continue
@@ -745,7 +782,7 @@ def _assemble_items(name: str, now: float) -> list[dict]:
     # Tampered skill pins: boot-time verifier
     # outcome, surfaced here because nobody watches the server log.
     # One collapsed item (stable snooze id); clean boot = no item.
-    skill_problems = list_skills_verification_errors()
+    skill_problems = sources["skill_problems"]
     if skill_problems:
         detail = "; ".join(skill_problems)
         items.append(
@@ -760,13 +797,8 @@ def _assemble_items(name: str, now: float) -> list[dict]:
                 "created_at": now,
             }
         )
-    try:
-        local_up = ollama_up()
-    except Exception as exc:
-        logger.warning("attention: ollama probe failed: %s", exc)
-        local_up = True
-    if not local_up:
-        budget = failover_budget()
+    budget = sources["failover_budget"]
+    if budget is not None:
         try:
             spent = float(budget.get("spent_usd", 0.0) or 0.0)
         except (TypeError, ValueError):

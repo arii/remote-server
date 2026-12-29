@@ -8,6 +8,34 @@ test('serves health from the isolated console backend', async ({ request }) => {
   expect(await result.json()).toMatchObject({ ok: true });
 });
 
+test('Now names the repos it could not check instead of looking clear', async ({ page }) => {
+  await page.route(/\/api\/inbox\?repo=all$/, (route) =>
+    route.fulfill({
+      json: {
+        repo: 'all',
+        updated_at: Date.now() / 1000,
+        attention: [],
+        merge_ready: { count: 0, top: [] },
+        runs: { active: null, recent: [] },
+        prs: [],
+        issues: [],
+        unchecked: Array.from({ length: 22 }, (_, i) => `repo${String(i + 1).padStart(2, '0')}`),
+        older: [{ repo: 'repo23', read_at: Date.now() / 1000 - 600 }],
+      },
+    }),
+  );
+  await page.goto('/');
+  await expect(page.getByTestId('now-unchecked')).toContainText("Couldn't check repo01, repo02, repo03, repo04 and 18 more");
+  await expect(page.getByTestId('now-older')).toContainText('repo23 (10m ago)');
+  await expect(page.getByTestId('now-empty-partial')).toContainText('22 are missing');
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(page.getByRole('heading', { name: /Do next/ })).toBeInViewport();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+  }
+  await expect(page.getByText('Nothing queued right now')).toHaveCount(0);
+});
+
 test.describe('home', () => {
   test('opens on Now with every repo and the green unreviewed PR ready to merge', async ({ page }) => {
     await page.goto('/');
