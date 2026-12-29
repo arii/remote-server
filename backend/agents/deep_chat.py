@@ -1382,13 +1382,10 @@ def _stream(agent, first_input, config, model=None, spec=None, failover=None):
                     for m in msgs:
                         if m.__class__.__name__ == "ToolMessage":
                             tool_messages.append(m)
-                        elif (
-                            isinstance(m, AIMessage)
-                            and isinstance(m.content, str)
-                            and m.content
-                            and not getattr(m, "tool_calls", None)
-                        ):
-                            last_ai = m.content
+                        elif isinstance(m, AIMessage) and isinstance(m.content, str):
+                            # The newest message wins even when it is empty,
+                            # so an old reply never stands in for a new one.
+                            last_ai = "" if m.tool_calls else m.content.strip()
     except GraphRecursionError:
         if model is None:
             raise
@@ -1407,11 +1404,15 @@ def _stream(agent, first_input, config, model=None, spec=None, failover=None):
             raise
         print(salvaged, flush=True)
         return salvaged, tool_messages, [AIMessage(content=salvaged)], True
-    print("", flush=True)
-    # Streaming models feed text_parts; non-streaming ones only appear
-    # whole in updates. Prefer the last text-only AI message.
-    reply = (last_ai or "".join(text_parts)).strip()
+    # Streaming models feed text_parts and are printed above; the router's
+    # models answer whole, only in updates, so print that reply here.
+    streamed = "".join(text_parts).strip()
+    reply = last_ai or streamed
+    print("" if streamed.endswith(reply) else reply, flush=True)
     return reply, tool_messages, [AIMessage(content=reply)], False
+
+
+EMPTY_REPLY = "Sorry, the model returned an empty reply. Try again."
 
 
 def _emit_interrupt(thread_id, interrupts):
@@ -1555,6 +1556,8 @@ def _cmd_trivial_turn(repo, thread_id, prompt, started, model, spec):
         recorder.model_request(len(messages))
         answer, failover = _invoke_with_failover(model, spec, messages)
         reply = (answer.content or "").strip()
+        empty = not reply
+        reply = reply or EMPTY_REPLY
     except Exception as exc:
         reply = f"Sorry, the assistant failed: {_short_err(exc)}"
         recorder.run_end(False)
@@ -1582,7 +1585,7 @@ def _cmd_trivial_turn(repo, thread_id, prompt, started, model, spec):
     recorder.model_response(usage)
     if failover:
         recorder.event("model_failover", **failover)
-    recorder.run_end(True)
+    recorder.run_end(not empty)
     recorder.close()
     served = failover["to"] if failover else f"{spec['provider']}:{spec['model']}"
     ledger.record(
@@ -1600,12 +1603,13 @@ def _cmd_trivial_turn(repo, thread_id, prompt, started, model, spec):
             "decisions": decisions.build_decisions(
                 [], [], reply, reason="trivial greeting, fast path"
             ),
+            **({"error": "empty reply"} if empty else {}),
             **({"failover": failover} if failover else {}),
         },
         usage=usage,
         calls=[],
     )
-    return 0
+    return int(empty)
 
 
 def _prompt_budget_gate(prompt):
@@ -1723,7 +1727,13 @@ def _cmd_turn(repo, thread_id, raw_prompt, prefer=None):
         return cli.sorry(reply)
     from langchain_core.messages import AIMessage  # noqa: E402
 
-    recorder.run_end(True)
+    # A turn that stops for approval has no text yet, and that is fine.
+    pending = _pending_interrupts(agent, config)
+    empty = not reply and not pending
+    if empty:
+        reply = EMPTY_REPLY
+        print(reply, flush=True)
+    recorder.run_end(not empty)
     recorder.close()
     print(f"trace: {recorder.path}", file=sys.stderr)
     _usage, _calls = recorder.totals()
@@ -1743,16 +1753,16 @@ def _cmd_turn(repo, thread_id, raw_prompt, prefer=None):
             "decisions": decisions.build_decisions(
                 _calls, tool_results, reply, reason=f"{turn_intent} turn, full path"
             ),
+            **({"error": "empty reply"} if empty else {}),
             **({"salvaged": True} if salvaged else {}),
             **({"failover": dict(failover)} if failover else {}),
         },
         usage=_usage,
         calls=_calls,
     )
-    pending = _pending_interrupts(agent, config)
     if pending:
         return _emit_interrupt(thread_id, pending)
-    return 0
+    return int(empty)
 
 
 def _cmd_resume(repo, thread_id, verdict, raw_message):
@@ -1839,7 +1849,15 @@ def _cmd_resume(repo, thread_id, verdict, raw_message):
             calls=_calls,
         )
         return cli.sorry(reply)
-    recorder.run_end(True)
+    proposals = approved_proposal_blocks(first.get("action_requests", []))
+    pending = _pending_interrupts(agent, config)
+    # An approved proposal prints its own text, so only a turn with neither
+    # is blank.
+    empty = not reply and not pending and not (verdict == "approve" and proposals)
+    if empty:
+        reply = EMPTY_REPLY
+        print(reply, flush=True)
+    recorder.run_end(not empty)
     recorder.close()
     print(f"trace: {recorder.path}", file=sys.stderr)
     _usage, _calls = recorder.totals()
@@ -1860,9 +1878,10 @@ def _cmd_resume(repo, thread_id, verdict, raw_message):
                 reply,
                 verdict=verdict,
                 message=message,
-                proposals=approved_proposal_blocks(first.get("action_requests", [])),
+                proposals=proposals,
                 reason=f"resumed after {verdict}, full path",
             ),
+            **({"error": "empty reply"} if empty else {}),
             **({"salvaged": True} if salvaged else {}),
             **({"failover": dict(failover)} if failover else {}),
         },
@@ -1870,12 +1889,11 @@ def _cmd_resume(repo, thread_id, verdict, raw_message):
         calls=_calls,
     )
     if verdict == "approve":
-        for text in approved_proposal_blocks(first.get("action_requests", [])):
+        for text in proposals:
             print(text, flush=True)
-    pending = _pending_interrupts(agent, config)
     if pending:
         return _emit_interrupt(thread_id, pending)
-    return 0
+    return int(empty)
 
 
 def extract_prefer(argv):

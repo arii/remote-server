@@ -28,6 +28,7 @@ import {
   repoAction,
   restartContainer,
   startJobRun,
+  newBuildReady,
   startAuthedInterval,
   subscribeApiFailures,
   warmRepoMetrics,
@@ -276,6 +277,7 @@ export default function App() {
     return isRollupRepo(initial) ? null : initial;
   });
   const [health, setHealth] = useState<SystemHealthResponse | null>(null);
+  const [newBuild, setNewBuild] = useState(false);
   const [chatSeed, setChatSeed] = useState<string | null>(null);
   const [nowPrompt, setNowPrompt] = useState('');
   const [nowFocusRequest, setNowFocusRequest] = useState(0);
@@ -553,6 +555,7 @@ export default function App() {
       } catch {
         // Keep the last good snapshot; the next tick retries.
       }
+      if ((await newBuildReady()) && !cancelled) setNewBuild(true);
     });
     const stopPoll = startAuthedInterval(refresh, HEALTH_POLL_MS);
     const unsubscribe = subscribeApiFailures(refresh);
@@ -969,6 +972,14 @@ export default function App() {
         <h1 className="sr-only">Buttons operator console</h1>
         <SyncBanner />
         <SessionBanner />
+        {newBuild && (
+          <section data-testid="new-build" role="status" className="sync-banner">
+            <span>A newer version of Buttons is ready. Send or copy anything you&apos;re typing first.</span>{' '}
+            <button type="button" onClick={() => window.location.reload()}>
+              Reload
+            </button>
+          </section>
+        )}
         <CommandPalette
           open={paletteOpen}
           commands={commands}
