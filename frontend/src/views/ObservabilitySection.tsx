@@ -59,10 +59,9 @@ const settledUsd = new Intl.NumberFormat('en-US', {
   style: 'currency',
   currency: 'USD',
   useGrouping: false,
-  // Float sums arrive as 0.014945849999999993. Four decimals keep
-  // sub-cent spend visible.
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 4,
+  // Float sums arrive as 0.014945849999999993. Six significant
+  // digits drop that noise and still show a spend of $0.000000001.
+  maximumSignificantDigits: 6,
 });
 
 export function TwTObservability() {
