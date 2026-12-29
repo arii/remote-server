@@ -27,6 +27,9 @@ test.describe('responsive console layout', () => {
         await expect(page.getByTestId(`nav-${view}`)).toHaveAttribute('aria-current', 'page');
         if (view === 'browser') {
           await expect(page.getByTestId('cobrowse-frame')).toBeVisible();
+          // The notebook is folded by default. Open it so its long lines count.
+          await page.getByTestId('cobrowse-notes').locator('summary').click();
+          await expect(page.getByTestId('cobrowse-notes').locator('pre')).toBeVisible();
           await expect(page.getByTestId('cobrowse-notes').locator('pre')).toHaveText(notes);
           await page.screenshot({ path: testInfo.outputPath(`browser-notebook-${viewport.width}.png`), fullPage: true });
         }
