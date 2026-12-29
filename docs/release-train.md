@@ -21,6 +21,6 @@ failing PR.
 
 ## After the bump
 
-Run `td doctor` on the console and confirm green before merge. The
+Run `python3 -m dev_tools.maintenance doctor` on the console and confirm green before merge. The
 release is consumed when the tag above, the lockfile, and doctor all
 agree.
