@@ -65,8 +65,24 @@ NARRATOR_MAX_OUTPUT_CHARS = 2000
 NARRATOR_MAX_TOKENS = 200
 NARRATOR_SYSTEM = (
     "Write a 2-4 sentence briefing lede: name the top risk, then the "
-    "single most important action. Plain sentences only — no headers, "
-    "no bullets, no fluff."
+    "single most important action. Use only problems the JSON reports "
+    "(failing runs, conflicts, attention items, errors). A pull "
+    "request's title describes work in progress, not a problem. Plain "
+    "sentences only — no headers, no bullets, no fluff."
+)
+# What counts as trouble. With none of these the lede is written in
+# code: asked for "the top risk" of a quiet repo, the model made one
+# up from the title of an open draft ("Risk: Broken all-repos feed").
+NARRATOR_TROUBLE_KEYS = (
+    "attention",
+    "failing_runs",
+    "workflow_lines",
+    "conflicts_lines",
+    "overlaps_lines",
+    "prs_err",
+    "runs_err",
+    "conf_err",
+    "board_err",
 )
 # Issue #802: compact/fast variant for the cold-fetch path. Stock
 # Ollama is decode-bound (~6 tok/s on qwen3:8b), so the win is
@@ -753,6 +769,26 @@ def _narrate_nebius(
     )
 
 
+def has_trouble(data: dict) -> bool:
+    return any(data.get(key) for key in NARRATOR_TROUBLE_KEYS)
+
+
+def quiet_lede(data: dict) -> str:
+    """The lede for a repo with nothing wrong, from the facts alone."""
+    prs = [p for p in data.get("prs") or [] if isinstance(p, dict)]
+    lede = "Nothing is failing or conflicted."
+    if not prs:
+        return f"{lede} No pull requests are open."
+    drafts = sum(1 for p in prs if p.get("draft"))
+    ready = len(prs) - drafts
+    parts = []
+    if ready:
+        parts.append(f"{ready} open pull request{'' if ready == 1 else 's'}")
+    if drafts:
+        parts.append(f"{drafts} draft{'' if drafts == 1 else 's'}")
+    return f"{lede} {' and '.join(parts)}."
+
+
 def narrate_briefing(
     data: dict, timeout: float = NARRATOR_TIMEOUT, compact: bool = False
 ) -> str | None:
@@ -767,6 +803,8 @@ def narrate_briefing(
     spec = narrator_spec()
     if spec is None:
         return None
+    if not has_trouble(data):
+        return quiet_lede(data)
     prompt = narrator_prompt(data, compact=compact)
     if compact:
         system, max_tokens = (NARRATOR_COMPACT_SYSTEM, NARRATOR_COMPACT_MAX_TOKENS)
