@@ -214,7 +214,39 @@ def _usage_total(messages):
             )
     if ids:
         total["twt_trace_ids"] = sorted(ids)
+    served = served_routes(messages)
+    if served:
+        total["served"] = served
     return total
+
+
+def served_routes(messages):
+    """The provider and model that answered, as "provider:model", one
+    per distinct route. The TwT gateway picks the route at send, so a
+    run asked of "twt:default" only learns it from the reply: the
+    X-Provider-Used header and the reply's model name. Replies that
+    do not name a provider this way add nothing."""
+    routes = []
+    for message in messages or []:
+        data = (
+            message if isinstance(message, dict) else getattr(message, "__dict__", {})
+        )
+        metadata = data.get("response_metadata") or {}
+        if not isinstance(metadata, dict):
+            continue
+        headers = metadata.get("headers")
+        provider = next(
+            (
+                str(value).strip()
+                for key, value in (headers.items() if isinstance(headers, dict) else ())
+                if isinstance(key, str) and key.lower() == "x-provider-used"
+            ),
+            "",
+        )
+        model = str(metadata.get("model_name") or metadata.get("model") or "").strip()
+        if provider and model and f"{provider}:{model}" not in routes:
+            routes.append(f"{provider}:{model}"[:160])
+    return routes
 
 
 def error_usage(error):

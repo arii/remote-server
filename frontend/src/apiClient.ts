@@ -1752,6 +1752,9 @@ export interface AgentRun {
   cost_usd: number | null;
   // True when the usage never arrived: cost_usd is then a ceiling.
   cost_is_upper_bound?: boolean;
+  // The provider and model that answered, "provider:model", when the
+  // reply named them. Empty for runs recorded before this existed.
+  served?: string[];
   metered: boolean;
 }
 

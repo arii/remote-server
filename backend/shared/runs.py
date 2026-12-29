@@ -313,6 +313,9 @@ def _entry_summary(index, row):
         # The usage never arrived, so cost_usd is the most the call
         # could have cost and not what it did cost.
         "cost_is_upper_bound": row.get("cost_basis") == "upper_bound",
+        # The route that answered, from the reply itself: a run asked
+        # of "twt:default" was served by a model the gateway picked.
+        "served": [s for s in usage.get("served") or [] if isinstance(s, str)][:4],
         "metered": metered,
     }
 
