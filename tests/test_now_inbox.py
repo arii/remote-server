@@ -319,7 +319,8 @@ class AllReposFeed(unittest.TestCase):
 
 
 class AlertsWithoutARepo(unittest.TestCase):
-    """They are about this server, so they show once, as remote-server."""
+    """Alerts about the server show once, as remote-server. Records
+    with no repo show nowhere."""
 
     SOURCES = {
         "failed_jobs": [{"id": "1", "created_at": 1}],
@@ -343,7 +344,7 @@ class AlertsWithoutARepo(unittest.TestCase):
     def test_they_go_to_remote_server_whatever_repos_are_listed(self):
         names = ["SAD", "hrm", "remote-server"]
         items = self.items(names)
-        self.assertEqual(len(items), 9)
+        self.assertEqual(len(items), 4)
         # Its own failure is not lost to the one with the same words.
         self.assertEqual([i for i, repo in items if repo == "hrm"], ["webhook-own"])
         self.assertNotIn("SAD", [repo for _, repo in items])
@@ -356,7 +357,7 @@ class AlertsWithoutARepo(unittest.TestCase):
     def test_one_repo_on_its_own_still_shows_them(self):
         with mock.patch.object(attention, "read_sources", lambda: self.SOURCES):
             found = attention._assemble_items("SAD", 1.0, health={})
-        self.assertEqual(len(found), 8)
+        self.assertEqual(len(found), 3)
 
 
 class WorkflowHealth(unittest.TestCase):

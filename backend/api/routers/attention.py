@@ -453,24 +453,23 @@ def orphan_repo_names(known) -> list:
         text = str(r or "").strip()
         if not text:
             continue
-        short = _event_repo(text, "")
+        short = _event_repo(text)
         if short and short not in known and short not in seen:
             seen.append(short)
     return seen
 
 
-def _event_repo(raw, name: str) -> str:
+def _event_repo(raw) -> str:
     """Short repo name for a global source's repo field.
 
     Ledger/jobs records carry `name` or `arii/name`; both normalize
-    to the short checkout name for comparison. Missing/blank (legacy
-    records with no repo) defaults to the queried repo so old items
-    stay visible; unparseable values pass through verbatim and so
-    filter out of every single-repo view.
+    to the short checkout name for comparison. A record with no repo
+    belongs to none and shows nowhere; unparseable values pass through
+    verbatim and so filter out of every single-repo view.
     """
     text = str(raw or "").strip()
     if not text:
-        return name
+        return ""
     try:
         return validate_repo_name(text)
     except ValueError:
@@ -631,7 +630,7 @@ def _assemble_items(
             if entry["branches"]:
                 entry["item"]["branch"] = ", ".join(entry["branches"])
     for job in sources["failed_jobs"]:
-        repo = _event_repo(job.get("repo"), home)
+        repo = _event_repo(job.get("repo"))
         if repo != name:
             continue
         jid = job.get("id", "?")
@@ -654,7 +653,7 @@ def _assemble_items(
             }
         )
     for sched in sources["failing_schedules"]:
-        repo = _event_repo(sched.get("repo"), home)
+        repo = _event_repo(sched.get("repo"))
         if repo != name:
             continue
         res = sched.get("last_result") or {}
@@ -706,7 +705,7 @@ def _assemble_items(
     # collapse into a single item with a count (latest first).
     webhook_incidents: dict = {}
     for e in sources["failed_webhooks"]:
-        repo = _event_repo(e.get("repo"), home)
+        repo = _event_repo(e.get("repo"))
         if repo != name:
             continue
         detail = str(
@@ -746,7 +745,7 @@ def _assemble_items(
     # construction). Skips never resolve failures — see
     # latest_webhook_success_ts.
     for e in sources["skipped_webhooks"]:
-        repo = _event_repo(e.get("repo"), home)
+        repo = _event_repo(e.get("repo"))
         if repo != name:
             continue
         detail = str(
@@ -781,7 +780,7 @@ def _assemble_items(
             }
         )
     for e in sources["pending_approvals"]:
-        repo = _event_repo(e.get("repo"), home)
+        repo = _event_repo(e.get("repo"))
         if repo != name:
             continue
         eid = e.get("id", e.get("ts", "?"))
