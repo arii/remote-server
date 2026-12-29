@@ -451,18 +451,25 @@ def orphan_repo_names(known) -> list:
     return seen
 
 
+# Repo that keeps alerts recorded with no repo: the console's own.
+HOME_REPO = "remote-server"
+
+
 def _event_repo(raw, name: str) -> str:
     """Short repo name for a global source's repo field.
 
     Ledger/jobs records carry `name` or `arii/name`; both normalize
     to the short checkout name for comparison. Missing/blank (legacy
-    records with no repo) defaults to the queried repo so old items
-    stay visible; unparseable values pass through verbatim and so
-    filter out of every single-repo view.
+    records with no repo) belongs to this server's own repo: those
+    records predate the repo field, when this console ran jobs only for
+    itself. They used to default to the queried repo, which showed one
+    old alert under every repo and, on the all-repos page, filed it
+    under whichever name sorted first. Unparseable values pass through
+    verbatim and so filter out of every single-repo view.
     """
     text = str(raw or "").strip()
     if not text:
-        return name
+        return HOME_REPO if name else name
     try:
         return validate_repo_name(text)
     except ValueError:
@@ -528,8 +535,7 @@ def read_sources() -> dict:
 def rollup_items(health_by_repo: dict, sources: dict) -> list[dict]:
     """Every repo's items in order, each id once. The workflow health
     is already read; None means it could not be, which the caller
-    reports. Legacy records without a repo default to each queried
-    repo, so the first repo keeps them."""
+    reports."""
     now = time.time()
     items: dict = {}
     for name, health in health_by_repo.items():
