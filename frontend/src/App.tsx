@@ -1123,6 +1123,7 @@ export default function App() {
               setTab('history');
             }}
             reportRequest={reportRequest}
+            onReportHandled={() => setReportRequest(0)}
             onOpenSection={(s, forRepo) => {
               pickRepo(forRepo);
               setTriageOpen(true);

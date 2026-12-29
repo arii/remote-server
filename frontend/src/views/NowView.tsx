@@ -1102,6 +1102,7 @@ export default function NowView({
   onOpenTab,
   onOpenHistoryQuery,
   reportRequest = 0,
+  onReportHandled,
   onOpenSection,
   onOpenStats,
   onViewDiff,
@@ -1130,6 +1131,7 @@ export default function NowView({
   // seeded.
   onOpenHistoryQuery: (query: string) => void;
   reportRequest?: number;
+  onReportHandled?: () => void;
   // Triage destinations (D5): Review/Jobs live in the App's triage
   // drawer, so rows open the drawer instead of mounting sections here.
   onOpenSection?: (section: 'review' | 'jobs', repo?: string) => void;
@@ -1173,6 +1175,9 @@ export default function NowView({
       if (reportRequest > 0) {
         setDialogOpen(true);
         void ensureReportLabels();
+        // Used up. Left standing, the request reopened the dialog
+        // every time Now was shown again after another view.
+        onReportHandled?.();
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

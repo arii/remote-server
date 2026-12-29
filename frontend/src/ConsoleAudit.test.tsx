@@ -286,6 +286,18 @@ describe('console audit routing (#1317)', () => {
     expect(host.querySelector('[data-testid="report-dialog"]')).toBeNull();
   });
 
+  it('does not reopen the bug report when Now is shown again', async () => {
+    await act(async () => root.render(<App />));
+    await click('report-bug-header');
+    expect(host.querySelector('[data-testid="report-dialog"]')).not.toBeNull();
+    await click('nav-review');
+    await click('triage-close');
+    expect(host.querySelector('[data-testid="now-view"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="report-dialog"]')).toBeNull();
+    await click('report-bug-header');
+    expect(host.querySelector('[data-testid="report-dialog"]')).not.toBeNull();
+  });
+
   it('keeps the composer usable when the inbox request fails', async () => {
     vi.mocked(api.fetchInbox).mockRejectedValue(new Error('Inbox unavailable'));
     await act(async () => root.render(<App />));
