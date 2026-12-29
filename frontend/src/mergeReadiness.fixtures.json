@@ -57,6 +57,11 @@
       "expected": "CI is pending"
     },
     {
+      "name": "ci-no-checks",
+      "row": {"isDraft": false, "reviewDecision": "APPROVED", "ciStatus": "no checks", "mergeable": "MERGEABLE"},
+      "expected": null
+    },
+    {
       "name": "ci-empty",
       "row": {"isDraft": false, "reviewDecision": "APPROVED", "ciStatus": "", "mergeable": "MERGEABLE"},
       "expected": "CI is unknown"

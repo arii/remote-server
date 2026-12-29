@@ -416,8 +416,16 @@ export function PrDetails({
 }) {
   const risk = detailsRiskSummary(details);
   const [riskLine1 = '', riskLine2 = ''] = risk.summary.split('\n');
+  // The pane can sit below a long list of pull requests and issues.
+  // Bring it into view when a row's Details opens it, or the click
+  // looks like it did nothing.
+  const pane = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    pane.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+    pane.current?.focus?.({ preventScroll: true });
+  }, [details.number]);
   return (
-    <div className="detail" data-testid="review-details">
+    <div className="detail" data-testid="review-details" ref={pane} tabIndex={-1}>
       <h3>#{details.number} {details.title}</h3>
       <p className="row-meta">
         {details.branch} into {details.base} · CI {details.ci} · merge {details.merge} ·{' '}
