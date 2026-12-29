@@ -166,7 +166,7 @@ def _invalidate_inbox(name: str | None) -> None:
     """
     from backend.api.routers import inbox as inbox_mod
 
-    inbox_mod.invalidate_inbox_cache(name, reads=False)
+    inbox_mod.invalidate_inbox_cache(name)
 
 
 def _snooze_filter(items: list, now: float) -> list:

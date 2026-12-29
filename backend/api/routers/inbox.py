@@ -80,10 +80,11 @@ _reads_lock = threading.Lock()
 _read_slots = threading.BoundedSemaphore(READ_SLOTS)
 
 
-def invalidate_inbox_cache(repo: str | None = None, reads: bool = True) -> None:
+def invalidate_inbox_cache(repo: str | None = None, reads: bool = False) -> None:
     """Drop what is cached for one repo (short or full name), or for
-    every repo when repo is None. reads=False keeps what GitHub said, for
-    changes made only on this server. Never raises."""
+    every repo when repo is None. reads=True also drops what GitHub said,
+    for changes made there; a snooze or a deferred row keeps it. Never
+    raises."""
     short = None if repo is None else str(repo).split("/")[-1].strip()
     if short is None:
         _INBOX_CACHE.clear()

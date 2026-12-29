@@ -760,5 +760,5 @@ def pr_action(body: PrActionRequest) -> dict:
     invalidate_prs_cache(name)
     from backend.api.routers import inbox as inbox_mod
 
-    inbox_mod.invalidate_inbox_cache(name)
+    inbox_mod.invalidate_inbox_cache(name, reads=True)
     return out

@@ -486,5 +486,5 @@ def webhook_worker(repo, path):
         short = str(repo or "").split("/")[-1].strip()
         if short:
             pulls_mod.invalidate_prs_cache(short)
-            inbox_mod.invalidate_inbox_cache(short)
+            inbox_mod.invalidate_inbox_cache(short, reads=True)
     print(f"webhook pull {repo}: {'ok' if ok else 'FAILED'}: {detail}", flush=True)

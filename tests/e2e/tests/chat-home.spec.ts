@@ -9,8 +9,11 @@ test('serves health from the isolated console backend', async ({ request }) => {
 });
 
 test('Now names the repos it could not check instead of looking clear', async ({ page }) => {
-  await page.route(/\/api\/inbox\?repo=all$/, (route) =>
-    route.fulfill({
+  await page.clock.install();
+  let reads = 0;
+  await page.route(/\/api\/inbox\?repo=all$/, (route) => {
+    reads += 1;
+    return route.fulfill({
       json: {
         repo: 'all',
         updated_at: Date.now() / 1000,
@@ -22,8 +25,8 @@ test('Now names the repos it could not check instead of looking clear', async ({
         unchecked: Array.from({ length: 22 }, (_, i) => `repo${String(i + 1).padStart(2, '0')}`),
         older: [{ repo: 'repo23', read_at: Date.now() / 1000 - 600 }],
       },
-    }),
-  );
+    });
+  });
   await page.goto('/');
   await expect(page.getByTestId('now-unchecked')).toContainText("Couldn't check repo01, repo02, repo03, repo04 and 18 more");
   await expect(page.getByTestId('now-older')).toContainText('repo23 (10m ago)');
@@ -34,6 +37,10 @@ test('Now names the repos it could not check instead of looking clear', async ({
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
   }
   await expect(page.getByText('Nothing queued right now')).toHaveCount(0);
+  // It asks again soon, though nothing needs the operator.
+  const before = reads;
+  await page.clock.runFor(16_000);
+  await expect.poll(() => reads).toBeGreaterThan(before);
 });
 
 test.describe('home', () => {

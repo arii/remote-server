@@ -15,7 +15,7 @@ import unittest
 from unittest import mock
 
 from backend.api.cache import SWRCache
-from backend.api.routers import attention, inbox, pulls
+from backend.api.routers import attention, deferred, inbox, pulls
 
 REPOS = [f"repo{i:02d}" for i in range(22)]
 SCALE = 0.1
@@ -44,8 +44,8 @@ class FirstLoad(unittest.TestCase):
 
     def setUp(self):
         self.hung = None
-        inbox.invalidate_inbox_cache()
-        self.addCleanup(inbox.invalidate_inbox_cache)
+        inbox.invalidate_inbox_cache(reads=True)
+        self.addCleanup(inbox.invalidate_inbox_cache, reads=True)
         root = self.enterContext(tempfile.TemporaryDirectory())
         for name in REPOS:
             os.makedirs(os.path.join(root, "repos", name, ".git"))
@@ -103,9 +103,9 @@ class FirstLoad(unittest.TestCase):
 
 class AllReposFeed(unittest.TestCase):
     def setUp(self):
-        inbox.invalidate_inbox_cache()
+        inbox.invalidate_inbox_cache(reads=True)
         self.release = threading.Event()
-        self.addCleanup(inbox.invalidate_inbox_cache)
+        self.addCleanup(inbox.invalidate_inbox_cache, reads=True)
         self.addCleanup(self.release.set)
         for target, name, value in (
             (inbox, "list_repo_names", lambda: list(REPOS)),
@@ -208,10 +208,23 @@ class AllReposFeed(unittest.TestCase):
         self.assertEqual(feed["unchecked"], [])
         self.assertEqual(len(feed["prs"]), 22)
 
+    def test_deferring_a_row_keeps_what_github_said(self):
+        self.feed(within=2)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = {"BUTTONS_DEFERRED_PATH": f"{tmp}/deferred.json"}
+            with mock.patch.dict(os.environ, path):
+                self.patch(inbox, "read_prs", lambda name: 1 / 0)
+                body = {"repo": "repo07", "kind": "issue", "number": 2}
+                deferred.defer_row(deferred.DeferredRequest(**body))
+                feed = self.feed(within=2)
+        self.assertEqual(feed["unchecked"], [])
+        self.assertEqual(len(feed["prs"]), 22)
+        self.assertEqual(len(feed["issues"]), 21)
+
     def test_a_merge_does_not_come_back_from_a_read_started_before_it(self):
         self.patch(inbox, "read_prs", self.hang("repo07", [PR]))
         self.feed(within=2)
-        inbox.invalidate_inbox_cache("arii/repo07")
+        inbox.invalidate_inbox_cache("arii/repo07", reads=True)
         self.patch(inbox, "read_prs", slow(0, []))
         self.release.set()
         feed = self.feed(within=2)

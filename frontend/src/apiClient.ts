@@ -629,6 +629,8 @@ export function restartContainer(service: string): Promise<{ ok: boolean; servic
 // mutations invalidate.
 const VIEW_CACHE_TTL_MS = 60_000;
 const VIEW_CACHE_SHORT_TTL_MS = 30_000;
+// Under the Now page's 15 second refresh, or every other one reads this.
+const INBOX_CACHE_TTL_MS = 10_000;
 
 interface ViewCacheEntry {
   value: unknown;
@@ -794,7 +796,7 @@ export interface InboxFeed {
 
 export function fetchInbox(repo: string): Promise<InboxFeed> {
   const path = `api/inbox?repo=${encodeURIComponent(repo)}`;
-  return cachedViewFetch<InboxFeed>(path, VIEW_CACHE_SHORT_TTL_MS, () =>
+  return cachedViewFetch<InboxFeed>(path, INBOX_CACHE_TTL_MS, () =>
     getJson<InboxFeed>(path),
   );
 }

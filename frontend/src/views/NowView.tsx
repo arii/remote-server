@@ -79,10 +79,10 @@ function formatStamp(epochSeconds: number): string {
   return new Date(epochSeconds * 1000).toLocaleString();
 }
 
-// Live queue cadence: re-fetch fast while items need the operator,
-// back off to a slow heartbeat when the queue is clear.
-export function nowPollMs(itemCount: number): number {
-  return itemCount > 0 ? 15000 : 60000;
+// Live queue cadence: re-fetch fast while items need the operator or
+// repos are still being read, back off to a slow heartbeat when clear.
+export function nowPollMs(itemCount: number, uncheckedCount = 0): number {
+  return itemCount > 0 || uncheckedCount > 0 ? 15000 : 60000;
 }
 
 // Busy-guard feedback (issue #1010): a tap landing while a snooze is
@@ -1303,7 +1303,7 @@ export default function NowView({
       () => {
         if (!document.hidden) void refresh();
       },
-      nowPollMs(data.attention.length),
+      nowPollMs(data.attention.length, data.unchecked.length),
     );
     return stopPoll;
     // eslint-disable-next-line react-hooks/exhaustive-deps
