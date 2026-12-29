@@ -44,6 +44,19 @@ class ListRunsSkipsReceipts(unittest.TestCase):
         self.assertEqual([r["script"] for r in listed], ["deep_chat.py"] * 2)
         self.assertAlmostEqual(spend["spent"], 0.004)
 
+    def test_rows_with_no_script_are_left_out_and_still_count_as_spend(self):
+        direct = row(None, 2, llm_call=True, audit="direct-codex.jsonl")
+        del direct["script"]
+        rows = [row("deep_chat.py", 1), direct, row("deep_chat.py", 3)]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "ledger.jsonl")
+            with open(path, "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(r) + "\n" for r in rows)
+            listed = runs.list_runs(limit=50, ledger_path=path)
+            spend = runs.total_metered_spend(ledger_path=path)
+        self.assertEqual([r["script"] for r in listed], ["deep_chat.py"] * 2)
+        self.assertAlmostEqual(spend["spent"], 0.003)
+
 
 if __name__ == "__main__":
     unittest.main()
