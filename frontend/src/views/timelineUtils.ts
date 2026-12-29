@@ -101,7 +101,7 @@ function turnItem(t: AgentRun): TimelineItem {
  * Failures (nonzero exit, error messages, fail status) are never routine:
  * they remain visible with their failure tone.
  */
-function isRoutinePassingJob(j: JobRecord): boolean {
+export function isRoutinePassingJob(j: JobRecord): boolean {
   const title = (j.title ?? j.name ?? '').toLowerCase();
   if (!title.startsWith('check-notifications')) return false;
   if (typeof j.exit_code === 'number' && j.exit_code !== 0) return false;

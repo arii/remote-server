@@ -45,6 +45,7 @@ import {
   uxAuditPagesFromInput,
 } from './jobsUtils';
 import { rowTime } from './historyUtils';
+import { isRoutinePassingJob } from './timelineUtils';
 import type { DiffLineTone } from './jobsUtils';
 import DangerZone, { dangerEntryFor } from './DangerZone';
 import JobSchedulesSection from './JobSchedulesSection';
@@ -799,6 +800,9 @@ export function JobsListPanel({
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [grouped, setGrouped] = useState(true);
+  // Passing notification checks run for every repo every few minutes.
+  // They hide by default so a real run is not buried under them.
+  const [showRoutine, setShowRoutine] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   useEffect(() => {
     setShowAll(false);
@@ -821,7 +825,9 @@ export function JobsListPanel({
     );
   }
   const q = query.trim().toLowerCase();
+  const routine = list.filter((j) => j.done && isRoutinePassingJob(j)).length;
   const filtered = list.filter((j) => {
+    if (!showRoutine && j.done && isRoutinePassingJob(j)) return false;
     if (statusFilter !== 'all' && jobStatusBucket(j) !== statusFilter) return false;
     if (!q) return true;
     return [labelOf(j), j.id, j.repo || '', jobStatusBucket(j), jobTimestamp(j)]
@@ -850,13 +856,22 @@ export function JobsListPanel({
           <label>
             <input type="checkbox" checked={grouped}
               onChange={(e) => setGrouped(e.target.checked)} /> Group identical runs
-          </label>
+          </label>{' '}
+          {routine > 0 && (
+            <label>
+              <input type="checkbox" data-testid="jobs-show-routine" checked={showRoutine}
+                onChange={(e) => setShowRoutine(e.target.checked)} /> Show {routine} passing notification check{routine === 1 ? '' : 's'}
+            </label>
+          )}
           <p className="muted">{filtered.length} of {list.length} runs{grouped ? ` in ${groups.length} groups` : ''}</p>
         </li>
         
       {filtered.length === 0 && (
-          <li className="detail">No runs match this filter.{' '}
-            <button type="button" onClick={() => { setQuery(''); setStatusFilter('all'); }}>Clear filter</button>
+          <li className="detail" data-testid="jobs-none-match">
+            {!q && statusFilter === 'all' ? 'Only passing notification checks have run.' : 'No runs match this filter.'}{' '}
+            <button type="button" onClick={() => { setQuery(''); setStatusFilter('all'); setShowRoutine(true); }}>
+              {!q && statusFilter === 'all' ? 'Show them' : 'Clear filter'}
+            </button>
           </li>
         )}
         {visible.map((group) => {
