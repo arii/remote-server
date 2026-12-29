@@ -148,21 +148,16 @@ Pi flags can also override tool visibility on demand:
 Pi also loads the BoomTick MCP server (built from boomtick main in
 `terminal/Dockerfile` via `BOOMTICK_CLI_REF=main` and run from
 the baked `/usr/local/bin/boomtick-mcp` binary declared in
-`terminal/mcp-servers.json`), configured with `"exposure": "direct"` and
-`"toolExposure": {"*.*": "hidden"}` so the 11 underscore-named tools are
-declared directly to the model without duplicate dot-alias collisions or
-QuickJS `codemode` indirection. It adds structured tools Pi's built-ins
-don't have:
+`terminal/mcp-servers.json`). The config sets `"exposure": "direct"` and
+lists each tool as `"direct"` under `toolExposure`, so the model sees the
+11 underscore-named tools without dot-alias duplicates or QuickJS
+`codemode` indirection. It adds structured tools Pi's built-ins don't
+have:
 
-- **GitHub ops:** PR view/search with `include` sections (diffs, reviews,
-  commits, conflicts, CI logs, workflow runs), issue read/write/comment,
-  issue creation.
-- **Repo ops:** repository/ecosystem context (`repo_context`, includes
-  server health), run tests (`repo_test`), submit agent PRs.
-- **RAG & validation:** RAG init/query (`td_init` / `td_rag`),
-  deterministic gates (spec validation, scope verification, worktree audit).
-- **Resources & prompts:** MCP resources (`mcp://workspace/agent-contract`, `repo://diff/{pr}`, `repo://ci/{pr}` … accessed via server `boomtick`)
-  and prompts (`prompt://repair-agent`, `prompt://pr-writer` …).
+- **Read:** `read_pr`, `read_issue`, `read_repo_context`, `search_context`.
+- **Issue workflow:** `start_issue`, `check_issue`, `issue_status`,
+  `review_issue`, `submit_issue`.
+- **Checks:** `validate_spec`, `diff_ux`.
 
 ### Single-repo scoping — read this before use
 

@@ -265,7 +265,6 @@ When working in this ecosystem, agents and developers must adhere to the three-t
 2. **Tier 2 (CLI Entrypoint — `td`):**
    - `td` is the unified binary entrypoint:
      - `python3 -m dev_tools.maintenance doctor`: Full-stack runtime and diagnostic checks.
-     - `td pr detect-conflicts`: Pull request conflict inspection.
      - `python3 -m dev_tools.maintenance audit-code`: Code quality audit.
 
 3. **Tier 3 (Raw Shell / Git Operations — Fallback Only):**
