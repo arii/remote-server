@@ -1410,9 +1410,8 @@ label.bulk-select-all { display: inline-flex; align-items: center; gap: 0.4rem; 
   .topbar .repo-picker label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .topbar-group { flex-wrap: wrap; max-width: 100%; }
   .topbar-group.topbar-tools { flex-wrap: wrap; overflow-x: visible; }
-  /* Tabs stay on one line and scroll sideways, so eight views cost one
-     row of a phone screen and not three. */
-  .topbar .topnav { flex: 1 1 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .topbar .topnav { flex: 1 1 100%; flex-wrap: wrap; overflow-x: visible; }
+  .topnav { flex-wrap: nowrap; overflow-x: auto; }
   .topbar .topnav button { padding-inline: 0.55rem; }
   .topbar-group.topbar-tools { margin-left: 0; }
 }
