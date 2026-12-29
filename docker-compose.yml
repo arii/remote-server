@@ -283,7 +283,7 @@ services:
     # running in prod at pin time (was :latest) — byte-identical, no upgrade.
     # Upgrade: run the candidate, smoke `ollama list` + one chat completion,
     # then bump tag+digest together and note old/new versions in the PR.
-    image: ollama/ollama:0.40.12@sha256:20d1bbfbabe1c97ba4b16301f08a20d8484bcf77047742a3cb71c613d8e12d0b
+    image: ollama/ollama:0.40.26@sha256:668c3d617fb5909328accbb74eb435e2fde5573a6b8227636c6d90fa0abf52b5
     environment:
       OLLAMA_HOST: 0.0.0.0:11434
       OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-24h}
@@ -353,6 +353,10 @@ services:
       # Who may call this API from inside the Compose network (#2017):
       # the terminal directly, and Caddy when it forwards for the OAuth
       # proxy. Other services get 403. See backend/core/service_boundary.py.
+      # Model pins and prices live on the data volume, so an edit with
+      # `python3 -m backend.shared.model_registry` survives a rebuild
+      # (#2008). Until the file exists, readers use the built-in seed.
+      MODEL_REGISTRY_DB: /var/lib/buttons/model_registry.sqlite3
       BUTTONS_BOUNDARY_PROXY: caddy
       BUTTONS_BOUNDARY_PROXY_CLIENTS: oauth2-proxy
       BUTTONS_BOUNDARY_DIRECT: terminal

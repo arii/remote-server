@@ -27,8 +27,10 @@ A key set in `twt.env` replaces the default. Both caps must be dollar amounts ab
 against the configured UTC-day cap before dispatch, and refuses one whose cost
 it cannot bound. That cap is the only spending limit on chats through the TwT
 socket: `NEBIUS_SPEND_CAP_USD` covers direct Nebius and OpenRouter calls, and
-any TwT gateway reached without the socket. The session cap needs an
-`X-Session-Id` header, which Buttons chats do not send today. Factory routing
+any TwT gateway reached without the socket. The session cap applies per
+`X-Session-Id`: a Buttons chat sends its thread id, so one thread can spend
+up to the session cap, and the Briefing intro sends one id a day plus a
+$0.02 ceiling on each call (`X-Max-Cost-Usd`). Factory routing
 prefers eligible free catalog rows, then paid Google, then paid Nebius.
 Recreate only `twt` when changing its environment,
 with the queue idle. The service does not accept a static strong-model
