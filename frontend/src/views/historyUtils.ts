@@ -326,6 +326,12 @@ function ledgerToEntry(e: LedgerEntry): FlatEntry {
   if (e.error && e.error.trim()) lines.push(`error: ${e.error.trim()}`.slice(0, 1500));
   if (e.detail) lines.push(`detail: ${e.detail}`.slice(0, 1500));
   if (pullUrl) lines.push(`pull request: ${pullUrl}`);
+  const files = e.observed?.files ?? [];
+  if (files.length > 0) {
+    const total = e.observed?.files_total ?? files.length;
+    lines.push(`files changed (${total}):`, ...files.map((name) => `  ${name}`));
+    if (total > files.length) lines.push(`  … and ${total - files.length} more`);
+  }
   // Webhook heal/skip decision (#855): machine cause first so the
   // expansion reads as cause, then outcome, then note.
   if (e.skip_reason) lines.push(`skip: ${e.skip_reason}`);

@@ -509,6 +509,15 @@ describe('webhook skip recovery (issue #855)', () => {
     expect(plain.submitUrl).toBeUndefined();
   });
 
+  it('lists the files a pull changed', () => {
+    const [row] = toHistoryRows([], [{
+      kind: 'webhook', ok: true, advanced: true, repo: 'arii/remote-server', ts: 5,
+      detail: 'fix(chat): one conversation per repo (#2119)',
+      observed: { files: ['frontend/src/App.tsx', 'frontend/src/views/ChatView.tsx'], files_total: 5 },
+    }]);
+    expect(row.detail).toContain('files changed (5):\n  frontend/src/App.tsx\n  frontend/src/views/ChatView.tsx\n  … and 3 more');
+  });
+
   it('hints rebase on a diverged skip', () => {
     const rows = toHistoryRows(
       [],

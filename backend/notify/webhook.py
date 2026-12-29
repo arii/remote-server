@@ -262,6 +262,31 @@ def _pulled(git, env, old_head, fallback):
     return subjects[0].strip()[:160] + tail
 
 
+# Files named on a pull's History row. The total is kept beside them.
+PULLED_FILES_MAX = 40
+
+
+def _note_files(git, env, old_head, observed):
+    """Record which files a pull changed, so its History row can list
+    them. Best effort: a failed read leaves the row without a list."""
+    try:
+        out = subprocess.run(
+            git + ["diff", "--name-only", f"{old_head}..HEAD"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=30,
+            text=True,
+            env=env,
+        )
+    except Exception:
+        return
+    names = [line.strip() for line in out.stdout.splitlines() if line.strip()]
+    if out.returncode != 0 or not names:
+        return
+    observed["files"] = names[:PULLED_FILES_MAX]
+    observed["files_total"] = len(names)
+
+
 def _heal_or_skip_dirty(git, env, target, old_head, observed):
     """Dirty-tree rung (#855): stash-and-pull, unstash-or-hold.
 
@@ -291,6 +316,8 @@ def _heal_or_skip_dirty(git, env, target, old_head, observed):
             if res["advanced"]
             else res["merge_line"]
         )
+        if res["advanced"]:
+            _note_files(git, env, old_head, observed)
         return True, f"healed: {pulled} ({how})"[:200], res["advanced"], observed
     base = _skip_detail("tree dirty", observed)
     return (
@@ -425,6 +452,7 @@ def webhook_pull(path):
             advanced = bool(old_head and new_head and old_head != new_head)
             if advanced:
                 detail = _pulled(git, env, old_head, detail)
+                _note_files(git, env, old_head, observed)
         except Exception as exc:
             ok, detail, advanced = False, str(exc)[:200], False
     return ok, detail, advanced, observed
