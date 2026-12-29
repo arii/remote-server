@@ -67,6 +67,7 @@ import type { RepoDiffData } from './views/RepoDiffModal';
 import ContainerDrawer, { mergeStatsRows, restartActionFor, serviceRestartable, statsRowsFromHealth } from './views/ContainerDrawer';
 import ContainerLogsDrawer from './views/ContainerLogsDrawer';
 import TriageDrawer from './views/TriageDrawer';
+import { RollupGate } from './components/RollupGate';
 import BrowserView from './views/BrowserView';
 import { dangerEntryFor } from './views/DangerZone';
 import { clickChatSend, useAppShortcuts } from './shortcuts';
@@ -245,20 +246,6 @@ function navHash(repo: string, tab: Tab, triageOpen: boolean, section: TriageSec
   return `#/${encodeURIComponent(repo)}/${triageOpen ? (section ?? 'review') : tab}`;
 }
 
-// Rollup guard (issue #610): Chat/History are per-repo
-// views with no `repo=all` API; prompt for a repo instead of
-// firing per-repo fetches at a pseudo-repo. (Briefing moved into
-// the triage drawer in D5, which hides its section on rollup.)
-export function RollupGate({ view }: { view: string }) {
-  return (
-    <section data-testid="rollup-gate" role="status">
-      <p className="row-meta">
-        {view} needs one repo. Pick one above to leave the All repos rollup.
-      </p>
-    </section>
-  );
-}
-
 export default function App() {
   const topbarRef = useRef<HTMLElement>(null);
   const mainRef = useRef<HTMLElement>(null);
@@ -282,6 +269,8 @@ export default function App() {
   const [nowPrompt, setNowPrompt] = useState('');
   const [nowFocusRequest, setNowFocusRequest] = useState(0);
   const [sendChatSeed, setSendChatSeed] = useState(false);
+  // Repo for the Now prompt box while the picker shows All repos.
+  const [composerRepo, setComposerRepo] = useState('');
   // Bug 3 write-back: every repo/tab change lands in the nav memory
   // so a reload restores them. Runs after mount too — seeding from
   // memory then writing it back is a no-op by value.
@@ -405,6 +394,8 @@ export default function App() {
     onPalette: () => setPaletteOpen((o) => !o),
   });
 
+  const repoNames = repos.map((r) => r.name);
+
   function focusNow() {
     setTriageOpen(false);
     setDiffRepo(null);
@@ -418,8 +409,20 @@ export default function App() {
     if (repos.some((r) => r.name === name)) setRepo(name!);
   }
 
-  function askAgent(seed: string, forRepo?: string) {
+  // send: the caller already showed the exact prompt and the person
+  // chose it, so it goes to Chat now. Filling the box at the foot of
+  // Now and waiting for a second Send read as a dead button.
+  function askAgent(seed: string, forRepo?: string, send = false) {
     pickRepo(forRepo);
+    const target = repos.some((r) => r.name === forRepo) ? forRepo : repo;
+    if (send && target && !isRollupRepo(target)) {
+      setTriageOpen(false);
+      setDiffRepo(null);
+      setChatSeed(seed);
+      setSendChatSeed(true);
+      setTab('chat');
+      return;
+    }
     setNowPrompt(seed);
     focusNow();
   }
@@ -1029,6 +1032,8 @@ export default function App() {
               setTab((t) => (t === 'chat' ? 'chat' : 'now'));
             }}
             repo={repo}
+            repoNames={repoNames}
+            onPickRepo={setRepo}
             defaultBranch={repos.find((r) => r.name === repo)?.branch}
             onAskAgent={(seed) => askAgent(seed)}
             onOpenChat={() => {
@@ -1087,8 +1092,14 @@ export default function App() {
                 prompt={nowPrompt}
                 onChange={setNowPrompt}
                 focusRequest={nowFocusRequest}
-                blockedReason={isRollupRepo(repo) ? 'Choose a repository before sending.' : null}
+                blockedReason={
+                  isRollupRepo(repo) && !composerRepo ? 'Choose a repository before sending.' : null
+                }
+                repoChoices={isRollupRepo(repo) ? repoNames : null}
+                chosenRepo={composerRepo}
+                onChooseRepo={setComposerRepo}
                 onSend={() => {
+                  if (isRollupRepo(repo)) pickRepo(composerRepo);
                   setChatSeed(nowPrompt.trim());
                   setSendChatSeed(true);
                   setNowPrompt('');
@@ -1157,9 +1168,11 @@ export default function App() {
             />
           </>
         ) : (
-          <RollupGate view="Chat" />
+          <RollupGate view="Chat" repos={repoNames} onPick={setRepo} />
           ))}
-        {!triageOpen && tab === 'history' && isRollupRepo(repo) && <RollupGate view="History" />}
+        {!triageOpen && tab === 'history' && isRollupRepo(repo) && (
+          <RollupGate view="History" repos={repoNames} onPick={setRepo} />
+        )}
         {seenTabs.has('history') && !isRollupRepo(repo) && (
           <div hidden={triageOpen || tab !== 'history'} data-testid="keepalive-history">
             <HistoryView

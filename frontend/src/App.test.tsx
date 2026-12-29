@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import App, { HEALTH_POLL_MS, NAV_ENTRIES, navPressed, RollupGate, singleFlight } from './App';
+import App, { HEALTH_POLL_MS, NAV_ENTRIES, navPressed, singleFlight } from './App';
+import { RollupGate } from './components/RollupGate';
 import AgentDrawer, { pumpTurn } from './views/AgentDrawer';
 import type { AgentRun, SystemHealthResponse } from './apiClient';
 import TriageHint from './components/TriageHint';
@@ -1428,6 +1429,13 @@ describe('repo picker labels', () => {
     const html = renderToStaticMarkup(<RollupGate view="Chat" />);
     expect(html).toContain('data-testid="rollup-gate"');
     expect(html).toContain('Chat needs one repo');
+  });
+  it('RollupGate offers each repo as a button, so All repos is not a dead end', () => {
+    const html = renderToStaticMarkup(
+      <RollupGate view="Jobs" repos={['boomtick', 'skills']} onPick={() => {}} />,
+    );
+    expect(html).toContain('data-testid="rollup-gate-pick-boomtick"');
+    expect(html).toContain('data-testid="rollup-gate-pick-skills"');
   });
 });
 

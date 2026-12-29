@@ -6,12 +6,19 @@ export default function NowComposer({
   onSend,
   focusRequest,
   blockedReason,
+  repoChoices = null,
+  chosenRepo = '',
+  onChooseRepo,
 }: {
   prompt: string;
   onChange: (text: string) => void;
   onSend: () => void;
   focusRequest: number;
   blockedReason: string | null;
+  // On All repos the box asks which repo the prompt is for.
+  repoChoices?: string[] | null;
+  chosenRepo?: string;
+  onChooseRepo?: (name: string) => void;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -38,6 +45,21 @@ export default function NowComposer({
         onChange={(e) => onChange(e.target.value)}
       />
       <span className="control-with-hint">
+        {repoChoices && (
+          <select
+            aria-label="Repository for this prompt"
+            data-testid="now-composer-repo"
+            value={chosenRepo}
+            onChange={(e) => onChooseRepo?.(e.target.value)}
+          >
+            <option value="">Choose a repo…</option>
+            {repoChoices.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        )}
         <button
           type="submit"
           disabled={reason !== null}
