@@ -68,6 +68,13 @@ class BrowserSiteApprovalTest(unittest.TestCase):
         self.page_url = GITHUB + "/arii/remote-server/issues/new"
         # What the page's own script claims document.URL is, when it lies.
         self.script_url = None
+        # Frames inside the page: id -> address. A click lands in
+        # click_frame and the keyboard focus sits in focus_frame. An id
+        # with no address here is a frame Chrome runs in another process.
+        self.frames = {}
+        self.click_frame = None
+        self.focus_frame = None
+        self.last_refusal = ""
         del STEPS[:]
         self.thread = "t-" + uuid.uuid4().hex
 
@@ -106,9 +113,35 @@ class BrowserSiteApprovalTest(unittest.TestCase):
                 test.events.append(("wheel", dx, dy))
 
             async def call(self, method, params=None):
+                params = params or {}
                 if method == "Page.getFrameTree":
-                    return {"frameTree": {"frame": {"id": "F", "url": test.page_url}}}
-                if "activeElement" in (params or {}).get("expression", "")[:200]:
+                    children = [
+                        {"frame": {"id": fid, "url": url}}
+                        for fid, url in test.frames.items()
+                    ]
+                    top = {"id": "F", "url": test.page_url}
+                    return {"frameTree": {"frame": top, "childFrames": children}}
+                if method == "DOM.getNodeForLocation":
+                    inside = test.click_frame in test.frames
+                    return {
+                        "backendNodeId": 1,
+                        "frameId": test.click_frame if inside else "F",
+                    }
+                if method == "Page.createIsolatedWorld":
+                    return {"executionContextId": params["frameId"]}
+                if method == "DOM.describeNode":
+                    if "backendNodeId" in params:
+                        # A frame in another process shows as the frame
+                        # element, naming a frame the tree does not list.
+                        if test.click_frame and test.click_frame not in test.frames:
+                            return {"node": {"frameId": test.click_frame}}
+                        return {"node": {}}
+                    if params["objectId"] == "F" and test.focus_frame:
+                        return {"node": {"frameId": test.focus_frame}}
+                    return {"node": {}}
+                if "contextId" in params:
+                    return {"result": {"objectId": params["contextId"]}}
+                if "activeElement" in params.get("expression", "")[:200]:
                     return {"result": {"value": False}}
                 page = {"url": test.script_url or test.page_url, "title": "page"}
                 page["els"] = []
@@ -126,7 +159,11 @@ class BrowserSiteApprovalTest(unittest.TestCase):
                 content=req.data,
                 headers={"Content-Type": "application/json"},
             )
+            if res.status_code == 403:
+                test.last_refusal = res.json()["detail"]
             return io.BytesIO(res.content)
+
+        self.server = server
 
         model = ScriptedModel()
         spec = {"provider": "openai", "model": "scripted"}
@@ -205,9 +242,11 @@ class BrowserSiteApprovalTest(unittest.TestCase):
         self.assertEqual(self.events, [])
 
     def test_refusal_names_the_site_and_how_to_ask(self):
-        refusal = deep_chat.browser_input_refusal(self.thread, "grid")
-        self.assertIn(GITHUB, refusal)
-        self.assertIn(f"propose_action(kind='browser', origin='{GITHUB}')", refusal)
+        self.act(self.thread, {"op": "type", "text": "hello"})
+        self.assertIn(GITHUB, self.last_refusal)
+        self.assertIn(
+            f"propose_action(kind='browser', origin='{GITHUB}')", self.last_refusal
+        )
 
     def test_navigate_and_wheel_are_never_gated(self):
         url = "https://example.org/docs"
@@ -272,18 +311,95 @@ class BrowserSiteApprovalTest(unittest.TestCase):
             self.act(self.thread, {"op": "type", "text": "hello"})
             self.assertEqual(self.events, [], url)
 
-    def test_unreadable_browser_fails_closed(self):
-        browser_origins.approve(self.thread, GITHUB)
-        with (
-            patch.object(browser_view, "_grid_live_session", lambda: None),
-            patch.object(browser_view, "_viewer_claim", lambda: None),
-        ):
-            refusal = deep_chat.browser_input_refusal(self.thread, "grid")
-        self.assertTrue(refusal.startswith("REJECTED: cannot tell"), refusal)
+    def test_the_server_refuses_a_thread_even_when_the_agent_does_not_check(self):
+        body = {"op": "type", "text": "hello", "thread_id": self.thread}
+        res = self.server.post("/api/browser/drive", json=body)
+        self.assertEqual(res.status_code, 403)
+        self.assertIn(GITHUB, res.json()["detail"])
+        self.assertEqual(self.events, [])
 
     def test_tools_built_without_a_thread_refuse_input(self):
-        refusal = deep_chat.browser_input_refusal(None, "grid")
-        self.assertTrue(refusal.startswith("REJECTED:"), refusal)
+        built = deep_chat.build_tools(STATE, include_browser=True, thread_id=None)
+        tools = {t.name: t for t in built}
+        out = tools["browser_act"].invoke({"op": "type", "text": "hello"})
+        self.assertIn("REJECTED:", out)
+        self.assertEqual(self.events, [])
+
+    def test_a_click_into_a_frame_from_another_site_is_refused(self):
+        browser_origins.approve(self.thread, GITHUB)
+        self.click_frame = "pay-widget"
+        self.act(self.thread, {"op": "click", "x": 10, "y": 10})
+        self.assertEqual(self.events, [])
+        self.assertIn("another site", self.last_refusal)
+
+    def test_typing_while_another_sites_frame_has_focus_is_refused(self):
+        browser_origins.approve(self.thread, GITHUB)
+        self.focus_frame = "login-widget"
+        self.act(
+            self.thread,
+            {"op": "type", "text": "secret"},
+            {"op": "key", "key": "Enter"},
+        )
+        self.assertEqual(self.events, [])
+
+    def test_a_frame_on_another_origin_needs_its_own_approval(self):
+        browser_origins.approve(self.thread, GITHUB)
+        gist = "https://gist.github.com"
+        self.frames = {"G": gist + "/embed", "blank": "about:blank"}
+        self.click_frame = "G"
+        self.act(self.thread, {"op": "click", "x": 10, "y": 10})
+        self.assertEqual(self.events, [])
+        self.assertIn(gist, self.last_refusal)
+
+        browser_origins.approve(self.thread, gist)
+        self.focus_frame = "G"
+        self.act(
+            self.thread,
+            {"op": "click", "x": 10, "y": 10},
+            {"op": "type", "text": "hello"},
+        )
+        self.assertEqual(self.events, [("click", 10, 10), ("type", "hello")])
+
+    def test_an_approval_ends_after_its_time(self):
+        browser_origins.approve(self.thread, GITHUB)
+        late = browser_origins.time.time() + browser_origins.APPROVAL_MAX_AGE_S + 1
+        with patch.object(browser_origins.time, "time", lambda: late):
+            self.assertFalse(browser_origins.is_approved(self.thread, GITHUB))
+            self.assertEqual(browser_origins.approved(self.thread), [])
+            self.act(self.thread, {"op": "type", "text": "hello"})
+        self.assertEqual(self.events, [])
+
+    def test_the_operator_can_take_an_approval_back(self):
+        browser_origins.approve(self.thread, GITHUB)
+        listed = self.server.get(
+            "/api/browser/approvals", params={"session_id": self.thread}
+        ).json()["approvals"]
+        self.assertEqual([a["origin"] for a in listed], [GITHUB])
+        self.assertEqual(
+            listed[0]["expires_at"] - listed[0]["approved_at"],
+            browser_origins.APPROVAL_MAX_AGE_S,
+        )
+
+        body = {"session_id": self.thread, "origin": "HTTPS://GitHub.com:443"}
+        res = self.server.post("/api/browser/approvals/revoke", json=body).json()
+        self.assertEqual((res["revoked"], res["origin"]), (True, GITHUB))
+        self.act(self.thread, {"op": "type", "text": "hello"})
+        self.assertEqual(self.events, [])
+        again = self.server.post("/api/browser/approvals/revoke", json=body).json()
+        self.assertFalse(again["revoked"])
+
+    def test_the_card_names_the_site_as_it_is_stored(self):
+        from backend.api.routers import chat
+
+        request = {"args": {"kind": "browser", "origin": "HTTPS://GitHub.com:443"}}
+        record = {
+            "value": {"action_requests": [request]},
+            "approval_id": "a",
+            "proposals": [],
+        }
+        shown = chat._approval_payload("s", record)["action_requests"][0]["args"]
+        self.assertEqual(shown["origin"], GITHUB)
+        self.assertEqual(request["args"]["origin"], "HTTPS://GitHub.com:443")
 
 
 if __name__ == "__main__":

@@ -1662,6 +1662,22 @@ export interface ChatSessionStatus {
   error?: string;
 }
 
+// Sites the operator approved for the chat agent's typing and
+// clicking (#2094). Times are Unix seconds.
+export interface SiteApproval {
+  origin: string;
+  approved_at: number;
+  expires_at: number;
+}
+
+export function fetchSiteApprovals(sessionId: string): Promise<{ approvals: SiteApproval[] }> {
+  return getJson(`api/browser/approvals?session_id=${encodeURIComponent(sessionId)}`);
+}
+
+export function revokeSiteApproval(sessionId: string, origin: string): Promise<{ revoked: boolean }> {
+  return postJson('api/browser/approvals/revoke', { session_id: sessionId, origin });
+}
+
 export function fetchChatSessionStatus(sessionId: string): Promise<ChatSessionStatus> {
   return getJson<ChatSessionStatus>(`api/chat/session/${encodeURIComponent(sessionId)}`);
 }
