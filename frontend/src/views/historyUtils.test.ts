@@ -500,6 +500,15 @@ describe('webhook skip recovery (issue #855)', () => {
     expect(rows[0].recovery).toBe('rebase local commits onto the remote default, then retry');
   });
 
+  it('links the pull request a webhook pull brought in', () => {
+    const pulled = { kind: 'webhook', ok: true, advanced: true, repo: 'arii/remote-server', ts: 5 };
+    const [row] = toHistoryRows([], [{ ...pulled, detail: 'fix(chat): one conversation per repo (#2119)' }]);
+    expect(row.submitUrl).toBe('https://github.com/arii/remote-server/pull/2119');
+    expect(row.detail).toContain('pull request: https://github.com/arii/remote-server/pull/2119');
+    const [plain] = toHistoryRows([], [{ ...pulled, detail: 'up to date' }]);
+    expect(plain.submitUrl).toBeUndefined();
+  });
+
   it('hints rebase on a diverged skip', () => {
     const rows = toHistoryRows(
       [],
