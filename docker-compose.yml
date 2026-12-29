@@ -246,6 +246,11 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+      # Provisioning (skills, MCP, Hermes) runs before ttyd listens, so a cold
+      # boot takes minutes (7m39s seen on S5). Without this, Compose marks the
+      # terminal unhealthy at about 90s and aborts caddy and oauth2-proxy.
+      # A warm boot still reports healthy on its first good probe.
+      start_period: 600s
     deploy:
       resources:
         limits:
