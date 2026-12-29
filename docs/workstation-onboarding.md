@@ -24,6 +24,11 @@ pnpm --filter frontend test
 npm run test:extension
 ```
 
+`tests/e2e/run.sh` needs the TwT gateway package in that venv. A terminal
+image built after 2026-12-29 has it. In an older container, install it
+first, which lasts until the container is recreated:
+`/opt/venvs/td/bin/pip install "git+https://github.com/arii/boomtick.git#subdirectory=tokens-with-taste"`.
+
 Use a candidate ref instead of `origin/main` when verifying a change. The E2E
 runner builds the frontend and starts a scratch backend, checks its
 `/health`, and runs console flows. It does not restart any container.
