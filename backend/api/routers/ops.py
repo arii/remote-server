@@ -117,6 +117,14 @@ def _fetch_annotations(gh: str, check_id) -> list:
         )
         ann_list = json.loads(ann_out)
         if isinstance(ann_list, list):
+            # Failures first: a run often carries deprecation warnings
+            # ahead of the error, and only five are kept.
+            ann_list = sorted(
+                ann_list,
+                key=lambda a: (
+                    isinstance(a, dict) and a.get("annotation_level") != "failure"
+                ),
+            )
             for a in ann_list[:5]:
                 out.append(
                     {
@@ -130,6 +138,33 @@ def _fetch_annotations(gh: str, check_id) -> list:
     except Exception:
         pass
     return out
+
+
+def _annotation_text(a: dict) -> str:
+    """One annotation as text. GitHub files run-level notes under the
+    path ".github", which says nothing, so that prefix is left out."""
+    message = str(a.get("message") or "").strip()
+    path = a.get("path")
+    if not path or path == ".github":
+        return message
+    return f"[{path}:{a.get('start_line', '?')}] {message}"
+
+
+def _diagnose(failed_jobs: list, annotations: list) -> str:
+    """Why a run failed: the failed job and steps, then the first error
+    annotation. A warning is quoted only when nothing else is known,
+    since a deprecation notice is not why the run failed."""
+    parts = []
+    if failed_jobs:
+        first = failed_jobs[0]
+        steps = ": " + ", ".join(first["failed_steps"]) if first["failed_steps"] else ""
+        parts.append(f"Job '{first['name']}' failed{steps}.")
+    errors = [a for a in annotations if a.get("annotation_level") == "failure"]
+    if errors:
+        parts.append(_annotation_text(errors[0]))
+    elif not parts and annotations:
+        parts.append(_annotation_text(annotations[0]))
+    return " ".join(p for p in parts if p)
 
 
 def fetch_workflow_health(repo: str, gh: str) -> dict:
@@ -204,19 +239,7 @@ def fetch_workflow_health(repo: str, gh: str) -> dict:
                         annotations.extend(ann_payloads.get((idx, pos), []))
                 except Exception:
                     break
-        if annotations:
-            first = annotations[0]
-            diagnosed = (
-                f"[{first.get('path', 'unknown')}:"
-                f"{first.get('start_line', '?')}] "
-                f"{first.get('message', '')}"
-            )
-        elif failed_jobs:
-            first = failed_jobs[0]
-            steps = (
-                ": " + ", ".join(first["failed_steps"]) if first["failed_steps"] else ""
-            )
-            diagnosed = f"Job '{first['name']}' failed{steps}."
+        diagnosed = _diagnose(failed_jobs, annotations) or diagnosed
         workflows.append(
             {
                 "id": run_ids[idx],
