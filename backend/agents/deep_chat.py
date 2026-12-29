@@ -1055,11 +1055,12 @@ def build_chat_tools(checkout, thread_id=None):
     return tools
 
 
-def build_model(prefer=None):
+def build_model(prefer=None, session_id=None):
     """Chat model via model_router. Returns (model, spec). Venv-only.
 
     prefer is the per-turn provider override; None keeps
-    today's ladder (env contract applies)."""
+    today's ladder (env contract applies). session_id is the chat
+    thread, which TwT holds to its session spend cap."""
     spec = model_router.resolve_llm(prefer=prefer)
     # No-think is the production setting: on this CPU-only box a qwen3
     # thinking trace takes 15+ min per prompt. CHAT_THINK=1 re-enables.
@@ -1073,7 +1074,9 @@ def build_model(prefer=None):
         from backend.exec import context_budget  # noqa: E402
 
         num_ctx = context_budget.num_ctx()
-    return model_router.build_chat_model(spec=spec, think=think, num_ctx=num_ctx)
+    return model_router.build_chat_model(
+        spec=spec, think=think, num_ctx=num_ctx, session_id=session_id
+    )
 
 
 def _invoke_with_failover(model, spec, messages):
@@ -1704,7 +1707,7 @@ def _cmd_turn(repo, thread_id, raw_prompt, prefer=None):
         return gate
     started = time.time()
     try:
-        model, spec = build_model(prefer=prefer)
+        model, spec = build_model(prefer=prefer, session_id=thread_id)
     except (RuntimeError, ValueError) as exc:
         return cli.sorry(f"Sorry, no model is available right now: {_short_err(exc)}")
     except ImportError as exc:
@@ -1845,7 +1848,7 @@ def _cmd_resume(repo, thread_id, verdict, raw_message):
             return cli.usage_error(str(exc))
     started = time.time()
     try:
-        model, spec = build_model()
+        model, spec = build_model(session_id=thread_id)
     except (RuntimeError, ValueError) as exc:
         return cli.sorry(f"Sorry, no model is available right now: {_short_err(exc)}")
     except ImportError as exc:
