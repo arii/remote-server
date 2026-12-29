@@ -39,6 +39,7 @@ import {
   splitRunUrls,
   truncateRunName,
   visibleBoardItems,
+  visibleBoardLines,
 } from './BriefingView';
 
 function status(over: Partial<NotificationsStatus> = {}): NotificationsStatus {
@@ -716,6 +717,14 @@ describe('actionable briefing (issue #839)', () => {
     expect(boardStatusForBranch('feat/b', board)).toBe('Review');
     expect(boardStatusForBranch('feat/zzz', board)).toBe('');
     expect(boardStatusForBranch('', board)).toBe('');
+  });
+
+  it('drops board text lines that repeat a PR row or the error', () => {
+    const lines = ['- now-inbox-fast — Draft', '- spike/idea — In progress'];
+    expect(visibleBoardLines(lines, ['now-inbox-fast'])).toEqual(['- spike/idea — In progress']);
+    expect(
+      visibleBoardLines(['Work board unavailable: needs a local checkout'], [], 'needs a local checkout'),
+    ).toEqual([]);
   });
 
   it('leads with the top action inline plus a failures shortcut', () => {
