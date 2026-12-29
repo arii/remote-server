@@ -39,6 +39,9 @@ docker compose exec -T twt /app/venv/bin/twt sync
 docker compose exec -T twt /app/venv/bin/twt report
 ```
 
+The `twt-sync` service runs `twt sync` at start and every 12 hours, because
+TwT stops serving catalog rows 24 hours after their last sync.
+
 ## Routing
 
 `TWT_BASE_URL` defaults to `http://127.0.0.1:8000/v1`. Hosted requests use

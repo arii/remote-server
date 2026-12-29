@@ -614,6 +614,33 @@ services:
       - twt-run:/run/twt
     restart: unless-stopped
 
+  # TwT treats catalog rows older than 24 hours as unusable and has no
+  # refresher of its own, so /v1/models goes empty a day after the last
+  # sync. This syncs at start and every 12 hours. A failed sync exits 1
+  # after 10 minutes, so the restart count shows it.
+  twt-sync:
+    image: remote-twt:local
+    user: "1000:1000"
+    env_file:
+      - twt.defaults.env
+      - path: twt.env
+        required: false
+    environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    volumes:
+      - twt-data:/data
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        while true; do
+          /app/venv/bin/twt sync || { echo "twt-sync: sync failed" >&2; sleep 600; exit 1; }
+          sleep 43200
+        done
+    depends_on:
+      - twt
+    restart: unless-stopped
+
 volumes:
   ollama-data:
   hermes-data:
