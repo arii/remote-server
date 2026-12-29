@@ -463,6 +463,17 @@ describe('jobs actionable rows (issue #907)', () => {
     expect(html).toContain('3 of 3 runs in 2 groups');
     expect(html).toContain('started ');
   });
+  it('names the repo on each group, since one job runs in many repos', () => {
+    const list = ['boomtick', 'boomtick', 'glossy', 'glossy'].map((repo, i) =>
+      mkJob({ id: `r${i}`, name: 'check-notifications', repo, done: true, exit_code: 0, created_at: 1766000000 + i }),
+    );
+    const html = renderToStaticMarkup(
+      <JobsListPanel list={list} repo="all" cursor={null} onSelect={noop} onRerun={noop} onCancel={noop} onSchedule={noop} />,
+    );
+    expect(html).toContain('</strong> · boomtick × 2 identical runs');
+    expect(html).toContain('</strong> · glossy × 2 identical runs');
+    expect(html).toContain('4 of 4 runs in 2 groups');
+  });
 
   it('renders a capped-exactly list with no show-more control', () => {
     const list = Array.from({ length: 20 }, (_, i) =>

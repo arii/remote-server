@@ -314,6 +314,9 @@ def _entry_summary(index, row):
     }
 
 
+RECEIPT_SCRIPT = "twt_receipts.py"
+
+
 def list_runs(limit=50, ledger_path=None):
     """Newest-first run summaries (at most `limit`). Never raises."""
     try:
@@ -327,9 +330,13 @@ def list_runs(limit=50, ledger_path=None):
         except (json.JSONDecodeError, ValueError):
             continue
         # Webhook and restart rows can share the file; they are not runs.
+        # Neither are the rows twt_receipts.py writes for LLM calls whose
+        # reply never arrived: they record spend, and listing them filled
+        # History with thousands of "FAILED" runs nobody started.
         if (
             isinstance(row, dict)
             and row.get("kind", "deep-agent-run") == "deep-agent-run"
+            and row.get("script") != RECEIPT_SCRIPT
             and not _is_deleted(row)
         ):
             rows.append(_entry_summary(index, row))
