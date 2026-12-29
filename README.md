@@ -3,8 +3,11 @@
 Open a terminal on the TRIGKEY S5 home server from a phone or desktop browser.
 Use the Buttons console to review pull requests, follow jobs, and approve actions behind GitHub OAuth.
 
+**New here? Follow the [quickstart and launch checklist](docs/quickstart.md):**
+setup, health checks, a first run, and the failures to expect.
+
 This README describes the checked-in implementation, not the currently
-running host. Source checked November 21, 2026. Building an image, merging
+running host. Source checked December 29, 2026. Building an image, merging
 a PR and deploying that image are separate steps.
 
 ## Current operator workflow
@@ -18,11 +21,11 @@ writes use validated backend actions and approval gates.
   a turn over SSE. Approval requests resume through `/api/chat/resume`.
   The frontend uses `/buttons/api/*`; Caddy strips `/buttons` before
   forwarding to FastAPI.
-- **Model routing:** `backend/shared/model_router.py` selects local Ollama
-  through Tokens with Taste when available, then the TwT provider
-  waterfall. Explicit preferences and local-only controls affect that
-  choice. See the module and `.env.example` for the actual environment
-  contract; do not infer the deployed route from this README.
+- **Model routing:** `backend/shared/model_router.py` sends a turn to the
+  Tokens with Taste (TwT) gateway when `TWT_BASE_URL` is set. The gateway
+  picks the provider and model. Local Ollama answers only when no gateway
+  is configured, or when `S5_LOCAL_ONLY=1` or an explicit preference asks
+  for it. See the module and `.env.example` for the environment contract.
 - **Provider CLI turns:** the separate `/api/agent/turn` path in
   `backend/exec/agent_turn.py` allows Muse and agy. It does not run Pi.
 
@@ -91,9 +94,12 @@ Use the [cross-repo runbook](docs/xrepo-lane-runbook.md) to run approved issue c
 
 Per-component working/experimental/broken status: [STATUS.md](STATUS.md).
 
-[CI](.github/workflows/ci.yml) runs on main pushes and PRs: shell syntax and
-shellcheck, Compose validation, skills integrity/shadow checks, secret scan,
-code audit, frontend/extension/backend tests, eval fixtures and formatting.
+[CI](.github/workflows/ci.yml) runs on main pushes and PRs: shell lint,
+Compose validation, skills lock and shadow checks, secret scan, code audit,
+frontend typecheck, unit tests and build, Buttons Pair tests and lint,
+backend compile, lint and config checks, and a format check.
+[console-e2e](.github/workflows/e2e.yml) runs the Playwright suite against a
+real backend on every PR and is the one check a merge requires.
 Terminal image builds are classified separately: frontend and `docs/*.md`
 only PRs can skip them; root README changes do not qualify for that skip.
 Image publication uses the workflow's `GITHUB_TOKEN` on main.
