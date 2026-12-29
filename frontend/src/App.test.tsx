@@ -1056,16 +1056,16 @@ describe('app', () => {
     expect(html).toContain('aria-keyshortcuts="4"');
   });
 
-  it('App renders one unified top bar: context, views, tools in order', () => {
+  it('App renders one top bar: context and tools, then the view tabs', () => {
     const html = renderToStaticMarkup(<App />);
     const bar = html.indexOf('data-testid="topbar"');
     const views = html.indexOf('aria-label="Views"');
     const tools = html.indexOf('data-testid="palette-open"');
     expect(bar).toBeGreaterThanOrEqual(0);
-    // Repo context first, view tabs center, tool links last — a
-    // single header row instead of scattered bars.
-    expect(views).toBeGreaterThan(bar);
-    expect(tools).toBeGreaterThan(views);
+    // Row one holds the repo and the tool links. The tabs follow on
+    // their own row, so focus order matches what the eye sees.
+    expect(tools).toBeGreaterThan(bar);
+    expect(views).toBeGreaterThan(tools);
     expect(html).toContain('data-testid="tool-terminal"');
     expect(html).toContain('data-testid="tool-code"');
     // No tool-browser: Browser is a Views tab now, not a tool link.

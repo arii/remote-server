@@ -25,6 +25,7 @@ import NowView, {
   retryBlock,
   retryBlocked,
   sortAttentionGroups,
+  isStaleGroup,
   SourceDestination,
   resolveAttentionTarget,
   SnoozedStub,
@@ -433,6 +434,17 @@ describe('Now work list', () => {
     });
     expect(sortAttentionGroups([group('info', 'info', 1), group('new', 'crit', 9), group('old', 'crit', 2)])
       .map((g) => g.key)).toEqual(['old', 'new', 'info']);
+  });
+
+  it('calls an alert stale once it has gone 14 days with no new failure', () => {
+    const now = 100 * 86400;
+    const group = (lastSeen: number) => ({
+      key: 'k', kind: 'failing-run', title: 'k', severity: 'crit', items: [], firstSeen: 1, lastSeen,
+    });
+    expect(isStaleGroup(group(now - 13 * 86400), now)).toBe(false);
+    expect(isStaleGroup(group(now - 15 * 86400), now)).toBe(true);
+    // No timestamp at all is not proof of age.
+    expect(isStaleGroup(group(0), now)).toBe(false);
   });
 });
 

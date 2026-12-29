@@ -593,6 +593,14 @@ export function sortAttentionGroups(groups: AttentionGroup[]): AttentionGroup[] 
 
 const DO_NEXT_SHOWN = 3;
 
+// An alert with no new failure in two weeks is old news. It folds below
+// the pull requests so it cannot push today's work off the screen.
+const STALE_ALERT_DAYS = 14;
+
+export function isStaleGroup(group: AttentionGroup, nowSeconds = Date.now() / 1000): boolean {
+  return group.lastSeen > 0 && nowSeconds - group.lastSeen > STALE_ALERT_DAYS * 86400;
+}
+
 // A list that keeps its first rows open and folds the rest, so one
 // noisy source cannot push the next section off a phone screen.
 function FoldedList({
@@ -600,11 +608,13 @@ function FoldedList({
   shown,
   noun,
   testId,
+  suffix = '',
 }: {
   rows: ReactNode[];
   shown: number;
   noun: string;
   testId: string;
+  suffix?: string;
 }) {
   const rest = rows.length - shown;
   return (
@@ -615,7 +625,7 @@ function FoldedList({
       {rest > 0 && (
         <details data-testid={`${testId}-more`}>
           <summary>
-            {rest} {shown > 0 ? 'more ' : ''}{noun}{rest === 1 ? '' : 's'}
+            {rest} {shown > 0 ? 'more ' : ''}{noun}{rest === 1 ? '' : 's'}{suffix}
           </summary>
           <ul className="session-list">{rows.slice(shown)}</ul>
         </details>
@@ -1348,8 +1358,18 @@ export default function NowView({
     );
   }
 
-  const groups = sortAttentionGroups(groupAttentionItems(visibleAttention));
+  const allGroups = sortAttentionGroups(groupAttentionItems(visibleAttention));
+  const groups = allGroups.filter((g) => !isStaleGroup(g));
+  const staleGroups = allGroups.filter((g) => isStaleGroup(g));
   const failures = groups.filter((g) => g.severity.toLowerCase() !== 'info').length;
+  const renderGroup = (group: AttentionGroup, gi: number) =>
+    group.items.length === 1 ? (
+      renderMember(group.items[0])
+    ) : (
+      <AttentionGroupRow key={group.key} group={group} index={gi}>
+        {group.items.map((item) => renderMember(item))}
+      </AttentionGroupRow>
+    );
   const prs = data?.prs ?? [];
 
   return (
@@ -1395,22 +1415,14 @@ export default function NowView({
                 Updated {relativeStamp(data.updated_at)}
               </span>
             </h2>
-            {groups.length === 0 && prs.length === 0 && (
+            {allGroups.length === 0 && prs.length === 0 && (
               <NowEmptyState onRunCheck={() => onOpenSection?.('jobs')} />
             )}
             <FoldedList
               testId="now-list"
               shown={Math.min(failures, DO_NEXT_SHOWN)}
               noun="alert"
-              rows={groups.map((group, gi) =>
-                group.items.length === 1 ? (
-                  renderMember(group.items[0])
-                ) : (
-                  <AttentionGroupRow key={group.key} group={group} index={gi}>
-                    {group.items.map((item) => renderMember(item))}
-                  </AttentionGroupRow>
-                ),
-              )}
+              rows={groups.map(renderGroup)}
             />
             <FoldedList
               testId="now-prs"
@@ -1423,6 +1435,13 @@ export default function NowView({
                   onReview={(name) => onOpenSection?.('review', name)}
                 />
               ))}
+            />
+            <FoldedList
+              testId="now-stale"
+              shown={0}
+              noun="alert"
+              suffix={` with no new failure in ${STALE_ALERT_DAYS} days`}
+              rows={staleGroups.map((group, gi) => renderGroup(group, groups.length + gi))}
             />
             {(stubRows.length > 0 || snoozedLive.length > 0) && (
               <ul className="session-list" data-testid="now-snoozed">
