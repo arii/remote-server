@@ -39,6 +39,7 @@ test('budget figures agree and name the unverifiable block', async ({ page }, te
     }),
   );
   await page.goto('/');
+  await page.getByTestId('nav-chat').click();
   await page.getByTestId('chat-past-runs').locator('summary').click();
   const total = page.getByTestId('chat-runs-metered-total');
   await expect(total).toContainText('Metered spend $29.88 (all runs)');

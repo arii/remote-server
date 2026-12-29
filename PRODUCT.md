@@ -20,12 +20,12 @@ A human-gated operate console: only decisions requiring a human are surfaced; al
 
 ## Capabilities
 
-- Now: attention queue (failing runs, failed jobs/webhooks, approvals), calm all-clear state, single Report-bug.
+- Now (home): one page for every repo. What to do next (failures, then pull requests ready to merge, then drafts to try), issues to fix (the ones labeled `ready` for a coding agent first, then the rest by repo, without the ones labeled `hold`), and what is running.
 - Review: PR pick/review/merge/update + issues list/assign/create/draft.
 - Jobs: approved-job dispatch + live progress + repair worker + stack actions (deploy/recreate), all gated.
 - Chat: agent chat stream + abort + ask/suggest.
 - History: unified jobs + ledger + system observability (health, auto-run traces).
-- Global repo picker driving every view; destructive actions require hold-to-confirm + server-side `{intent, confirmed: true}`.
+- Global repo picker driving every view except Now, which always covers every repo; destructive actions require hold-to-confirm + server-side `{intent, confirmed: true}`.
 
 ## Constraints
 
@@ -37,7 +37,7 @@ A human-gated operate console: only decisions requiring a human are surfaced; al
 
 ## Terminology
 
-Now (attention queue), Review, Jobs, Chat, History; holding-confirm = press-hold to arm, tap to fire; incident = collapsed repeat failures; routine = chat lifecycle chatter.
+Now (what to do next, across every repo), Review, Jobs, Chat, History; holding-confirm = press-hold to arm, tap to fire; incident = collapsed repeat failures; routine = chat lifecycle chatter.
 
 ## Evidence
 

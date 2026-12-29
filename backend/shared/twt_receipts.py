@@ -35,14 +35,9 @@ def capture(request):
                 decision, separators=(",", ":")
             )
     scope = current.get()
-    if scope is None or not request.url.path.endswith(
-        ("/chat/completions", "/api/chat")
-    ):
+    if scope is None or not request.url.path.endswith("/chat/completions"):
         return
-    trace_id = scope.request(
-        local_only=request.url.path.endswith("/local/api/chat"),
-        cost_ceiling=request.headers.get("X-Max-Cost-Usd"),
-    )
+    trace_id = scope.request(cost_ceiling=request.headers.get("X-Max-Cost-Usd"))
     request.headers["X-Trace-Id"] = trace_id
     request.headers["X-Session-Id"] = scope.run_id
     latest.set(trace_id)
@@ -434,7 +429,7 @@ class ReceiptRun:
             Path(ledger.state_dir()) / "receipts" / (str(uuid.uuid4()) + ".jsonl")
         )
 
-    def request(self, *, local_only=False, cost_ceiling=None):
+    def request(self, *, cost_ceiling=None):
         with self.lock:
             if self.stopped:
                 raise RuntimeError("Pipeline stopped; refusing a new TwT request")
@@ -455,7 +450,6 @@ class ReceiptRun:
                                 if ledger.queue_owner()
                                 else {}
                             ),
-                            "local_only": local_only,
                             "uds": self.uds,
                             "cost_ceiling": cost_ceiling,
                         }
@@ -465,8 +459,6 @@ class ReceiptRun:
                 handle.flush()
                 os.fsync(handle.fileno())
             self.ids.add(trace_id)
-            if local_only:
-                self.local_ids.add(trace_id)
             return trace_id
 
     def reconcile(

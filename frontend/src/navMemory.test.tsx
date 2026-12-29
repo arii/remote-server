@@ -75,14 +75,14 @@ describe('nav memory store', () => {
     expect(loadNavMemory()).toBeNull();
   });
 
-  it('defaults to Chat for empty, corrupt, or retired session tabs without losing the repo', () => {
+  it('defaults to Now for empty, corrupt, or retired session tabs without losing the repo', () => {
     seedStore({ repo: 'boomtick', tab: 'now' });
     for (const tab of ['', '{not json', 'settings', 'briefing']) {
       sessionStorage.setItem(TAB_KEY, tab);
-      expect(loadNavMemory()).toEqual({ repo: 'boomtick', tab: 'chat' });
+      expect(loadNavMemory()).toEqual({ repo: 'boomtick', tab: 'now' });
     }
     sessionStorage.removeItem(TAB_KEY);
-    expect(loadNavMemory()).toEqual({ repo: 'boomtick', tab: 'chat' });
+    expect(loadNavMemory()).toEqual({ repo: 'boomtick', tab: 'now' });
   });
 
   it('treats a thrown localStorage read as none (private mode)', () => {
@@ -105,25 +105,25 @@ describe('App boot restore (bug 3)', () => {
     const html = renderToStaticMarkup(<App />);
     // The picker keeps the stored repo visible even though the
     // boot repos list does not know it (fallback option), and the
-    // History nav entry lights instead of Chat.
+    // History nav entry lights instead of Now.
     expect(html).toContain('value="boomtick"');
     expect(html).toContain('selected=""');
     expect(html).toContain('aria-pressed="true"'); // one pressed tab…
     expect(html).toMatch(/data-testid="nav-history"[^>]*aria-pressed="true"|aria-pressed="true"[^>]*data-testid="nav-history"/);
-    expect(html).not.toMatch(/data-testid="nav-chat"[^>]*aria-pressed="true"/);
+    expect(html).not.toMatch(/data-testid="nav-now"[^>]*aria-pressed="true"/);
   });
 
   it('ignores a retired persistent tab without losing the saved repository', () => {
     seedStore({ repo: 'boomtick', tab: 'briefing' });
     const html = renderToStaticMarkup(<App />);
     expect(html).toContain('value="boomtick"');
-    expect(html).toMatch(/data-testid="nav-chat"[^>]*aria-pressed="true"/);
+    expect(html).toMatch(/data-testid="nav-now"[^>]*aria-pressed="true"/);
   });
 
-  it('defaults to remote-server on Chat with empty memory (D5 chat-first)', () => {
+  it('defaults to remote-server on Now with empty memory', () => {
     const html = renderToStaticMarkup(<App />);
     expect(html).toContain('value="remote-server"');
-    expect(html).toMatch(/data-testid="nav-chat"[^>]*aria-pressed="true"/);
+    expect(html).toMatch(/data-testid="nav-now"[^>]*aria-pressed="true"/);
   });
 });
 

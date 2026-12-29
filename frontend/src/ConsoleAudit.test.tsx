@@ -15,7 +15,6 @@ vi.mock('./apiClient', async (original) => ({
   fetchPrs: vi.fn().mockResolvedValue({ prs: [] }),
   fetchJobs: vi.fn().mockResolvedValue({ jobs: [] }),
   fetchLedger: vi.fn().mockResolvedValue({ entries: [] }),
-  fetchDispatchQueue: vi.fn().mockResolvedValue({ items: [] }),
   fetchDeferred: vi.fn().mockResolvedValue({ deferred: [] }),
   fetchSnoozed: vi.fn().mockResolvedValue({ snoozed: [] }),
   fetchRepoDiff: vi.fn(),
@@ -81,26 +80,42 @@ describe('console audit routing (#1317)', () => {
     expect(host.querySelector('[data-testid="nav-chat"]')!.getAttribute('aria-current')).toBe('page');
   });
 
-  it('defaults to Chat despite a persistent tab and restores the session tab on reload', async () => {
-    localStorage.setItem('console.nav-memory', JSON.stringify({ repo: 'remote-server', tab: 'now' }));
+  it('defaults to Now despite a persistent tab and restores the session tab on reload', async () => {
+    localStorage.setItem('console.nav-memory', JSON.stringify({ repo: 'remote-server', tab: 'chat' }));
     await act(async () => root.render(<App />));
-    expect(host.querySelector('[data-testid="chat-handoff"]')).not.toBeNull();
-    await click('nav-now');
-    expect(sessionStorage.getItem('console.nav-tab')).toBe('now');
+    expect(host.querySelector('[data-testid="now-view"]')).not.toBeNull();
+    await click('nav-chat');
+    expect(sessionStorage.getItem('console.nav-tab')).toBe('chat');
     expect(JSON.parse(localStorage.getItem('console.nav-memory')!)).toEqual({ repo: 'remote-server' });
     await act(async () => root.unmount());
     root = createRoot(host);
     await act(async () => root.render(<App />));
-    expect(host.querySelector('[data-testid="now-view"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="chat-handoff"]')).not.toBeNull();
     await act(async () => root.unmount());
     sessionStorage.clear();
     window.history.replaceState(null, '', '/');
     root = createRoot(host);
     await act(async () => root.render(<App />));
-    expect(host.querySelector('[data-testid="chat-handoff"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="now-view"]')).not.toBeNull();
   });
 
-  it.each(['review', 'jobs', 'queue', 'briefing'])('shows only %s until Close returns to Now', async (section) => {
+  it('reads every repo whichever one is picked, and opens Review on the row repo', async () => {
+    await act(async () => root.render(<App />));
+    expect(vi.mocked(api.fetchInbox).mock.calls.every(([repo]) => repo === 'all')).toBe(true);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="now-pr-tech-dancer-43"] button')!.click());
+    expect(host.querySelector('[data-testid="review-view"]')).not.toBeNull();
+    expect(host.querySelector<HTMLSelectElement>('[data-testid="repo-picker"]')!.value).toBe('tech-dancer');
+  });
+
+  it('hands a ready issue to the agent on its own repo, without sending it', async () => {
+    await act(async () => root.render(<App />));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="now-ready-issues"] [data-testid="now-issue-tech-dancer-31"] button')!.click());
+    expect(host.querySelector<HTMLTextAreaElement>('#now-prompt')!.value).toContain('In tech-dancer, fix issue #31');
+    expect(host.querySelector<HTMLSelectElement>('[data-testid="repo-picker"]')!.value).toBe('tech-dancer');
+    expect(host.querySelector('[data-testid="chat-handoff"]')).toBeNull();
+  });
+
+  it.each(['review', 'jobs', 'briefing'])('shows only %s until Close returns to Now', async (section) => {
     await act(async () => root.render(<App />));
     await click('nav-now');
     await click(`nav-${section}`);
@@ -127,6 +142,7 @@ describe('console audit routing (#1317)', () => {
 
   it('keeps Chat rendered when switching to All repos (issue #2045)', async () => {
     await act(async () => root.render(<App />));
+    await click('nav-chat');
     expect(host.querySelector('[data-testid="chat-handoff"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="chat-rollup-banner"]')).toBeNull();
     const picker = host.querySelector<HTMLSelectElement>('select');
@@ -147,12 +163,12 @@ describe('console audit routing (#1317)', () => {
     await act(async () => root.render(<App />));
     expect(host.querySelector('[data-testid="review-view"]')).not.toBeNull();
     await click('triage-close');
-    expect(window.location.hash).toBe('#/remote-server/chat');
+    expect(window.location.hash).toBe('#/remote-server/now');
     await act(async () => {
-      window.history.replaceState(null, '', '/#/remote-server/queue');
+      window.history.replaceState(null, '', '/#/remote-server/jobs');
       window.dispatchEvent(new PopStateEvent('popstate'));
     });
-    expect(host.querySelector('[data-testid="queue-view"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="jobs-view"]')).not.toBeNull();
     await act(async () => {
       window.history.replaceState(null, '', '/#/all/chat');
       window.dispatchEvent(new PopStateEvent('popstate'));
@@ -179,15 +195,12 @@ describe('console audit routing (#1317)', () => {
     expect(host.querySelector('[data-testid="report-dialog"]')).not.toBeNull();
   });
 
-  it('orders Attention, Review, composer, then a collapsed system disclosure without selection UI', async () => {
+  it('orders Do next, To fix, Running, composer, then a collapsed system disclosure without selection UI', async () => {
     await act(async () => root.render(<App />));
-    await click('nav-now');
-    const order = ['now-attention', 'now-composer', 'now-system'].map((id) => host.innerHTML.indexOf(`data-testid="${id}"`));
+    const order = ['now-attention', 'now-prs', 'now-to-fix', 'now-running', 'now-composer', 'now-system']
+      .map((id) => host.innerHTML.indexOf(`data-testid="${id}"`));
     expect(order[0]).toBeGreaterThan(0);
-    expect(order[1]).toBeGreaterThan(order[0]);
-    expect(order[2]).toBeGreaterThan(order[1]);
-    expect(host.innerHTML.indexOf('aria-label="Review summary"')).toBeGreaterThan(order[0]);
-    expect(host.innerHTML.indexOf('aria-label="Review summary"')).toBeLessThan(order[1]);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(host.querySelector<HTMLDetailsElement>('[data-testid="now-system"]')!.open).toBe(false);
     expect(host.querySelector('[data-testid="now-view"] input[type="checkbox"]')).toBeNull();
     expect(host.querySelector('[data-testid="bottombar"]')).toBeNull();

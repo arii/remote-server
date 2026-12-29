@@ -1,4 +1,4 @@
-# Audited local and hosted agents on S5
+# Audited hosted agents and local agents on S5
 
 The Compose `twt` service builds the pinned BoomTick revision in
 `docker-compose.yml`. It stores the catalog and receipts in the `twt-data`
@@ -6,7 +6,7 @@ volume and serves a private Unix socket. Terminal and buttons mount only
 the socket directory, read-only at `/run/twt`.
 Their `TWT_BASE_URL=http://twt/v1` and
 `TWT_UDS=/run/twt/gateway.sock` select HTTPX Unix-socket transports for
-sync/async OpenAI and native Ollama clients, plus receipt lookup/recovery.
+sync/async OpenAI clients, plus receipt lookup/recovery.
 Explicit diagnostic provider clients do not use the TwT socket.
 There is no TCP fallback when
 a configured socket is missing or unavailable.
@@ -41,27 +41,15 @@ docker compose exec -T twt /app/venv/bin/twt report
 
 ## Routing
 
-`TWT_BASE_URL` defaults to `http://127.0.0.1:8000/v1`. Preferred/reachable
-Ollama requests use its sibling `/local/api/chat` endpoint; hosted
-requests use TwT's OpenAI-compatible `/v1/chat/completions` default route.
-Automatic hosted selection never connects directly to OpenRouter/Nebius.
-Explicit diagnostic provider preferences remain available.
+`TWT_BASE_URL` defaults to `http://127.0.0.1:8000/v1`. Hosted requests use
+TwT's OpenAI-compatible `/v1/chat/completions` default route. Automatic hosted
+selection never connects directly to OpenRouter/Nebius. Explicit diagnostic
+provider preferences remain available.
 
-The local adapter uses **the pinned TwT Gateway and trace store**, not a
-separate audit format. Its provider is named `ollama-local`. Native
-Ollama options, JSON format, thinking, images, and tool calls are retained.
-`S5_LOCAL_ONLY=1` forces this local-only endpoint, which has no hosted
-provider in its configuration. `NEBIUS_ONLY=1` is a legacy force-remote
-flag and now selects TwT, not direct Nebius.
-
-The adapter defaults to `S5_TWT_OLLAMA_MODEL=qwen3:8b` and
-`S5_TWT_OLLAMA_URL=http://127.0.0.1:11434`. It permits only a loopback
-upstream and that exact model; `cloud` names are rejected. Immediately
-before each inference, `/api/show` must identify a completion-capable
-model with neither `remote_model` nor `remote_host`. This restricts the
-route to installed local models without disabling cloud globally or
-restarting the shared Ollama daemon. Keep agent `ASK_MODEL` aligned with
-the service's configured model.
+Local requests go straight to Ollama at `OLLAMA_URL`. TwT does not log them;
+they appear in the run ledger only. Model names containing `cloud` are
+rejected. `S5_LOCAL_ONLY=1` allows local requests only. `NEBIUS_ONLY=1` is a
+legacy force-remote flag and now selects TwT, not direct Nebius.
 
 Hosted provider catalog includes Google, Groq, NVIDIA, OpenRouter,
 SambaNova, Cloudflare (with 10,000 daily free Neurons), Mistral, and Nebius.
@@ -79,9 +67,6 @@ synced catalog using model eligibility, task effectiveness, and the remaining
 issue budget, not a fixed provider order or a local-first policy. The pipeline
 sends no provider pins and does not preflight model availability. The former
 `CODER_STRONG_MODEL` override has been removed.
-
-Local and hosted traces share the same private database
-and appear together in `twt inspect` and `twt report`.
 
 The shared model router caps every pipeline stage at 8192 output tokens
 and 64000 serialized history characters. Oversized tool results and old

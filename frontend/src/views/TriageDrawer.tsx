@@ -1,19 +1,17 @@
-// TriageDrawer (D5, chat-first shell): the Review/Jobs/Queue (and,
-// after the Briefing fold-down, Briefing) surfaces live behind the
-// StatusStrip tap instead of owning parallel tabs. One section
+// TriageDrawer (D5): the Review, Jobs and Briefing surfaces live
+// behind the nav and the StatusStrip tap instead of owning parallel tabs. One section
 // mounted at a time — Review and Jobs each bind window triage keys,
 // so mounting both would double-bind j/k/Enter.
 import { useState, type ReactNode } from 'react';
 import ReviewView from './ReviewView';
 import JobsView from './JobsView';
-import QueueView from './QueueView';
 import BriefingView from './BriefingView';
 import LedgerTriageView from './LedgerTriageView';
 import { isRollupRepo } from '../components/RepoPicker';
 import { RollupGate } from '../components/RollupGate';
 import Dialog from '../components/Dialog';
 
-export type TriageSection = 'review' | 'jobs' | 'queue' | 'briefing' | 'ledger';
+export type TriageSection = 'review' | 'jobs' | 'briefing' | 'ledger';
 
 interface TriageDrawerProps {
   open: boolean;
@@ -23,7 +21,6 @@ interface TriageDrawerProps {
   repo: string;
   defaultBranch?: string;
   historyErrors?: number | null;
-  queueCount?: number | null;
   onAskAgent: (seed: string) => void;
   onOpenChat: () => void;
   // New-issue form request (threaded through to ReviewView).
@@ -48,7 +45,6 @@ export default function TriageDrawer({
   repo,
   defaultBranch,
   historyErrors,
-  queueCount = null,
   onAskAgent,
   onOpenChat,
   createRequest = 0,
@@ -109,7 +105,6 @@ export default function TriageDrawer({
           />
         )
       )}
-      {section === 'queue' && <QueueView />}
       {section === 'ledger' && <LedgerTriageView />}
       {section === 'briefing' && (
         isRollupRepo(repo) ? (
@@ -123,7 +118,6 @@ export default function TriageDrawer({
             // URL hop to this drawer's Review section.
             onOpenReview={() => onSectionChange('review')}
             reloadRequest={reloadRequest}
-            queueCount={queueCount}
             active={open}
           />
         )

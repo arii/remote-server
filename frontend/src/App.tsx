@@ -13,7 +13,6 @@ import CommandPalette from './components/CommandPalette';
 import { buildCommands, type PaletteCommand } from './components/commandRegistry';
 import {
   fetchContainerStats,
-  fetchDispatchQueue,
   fetchInbox,
   fetchAgentBrowserState,
   fetchJobs,
@@ -43,7 +42,6 @@ import type {
 import type { RepoInfo } from './reviewTypes';
 import {
   loadContainerStats,
-  loadDispatchQueue,
   loadHistory,
   loadJobs,
   loadPrs,
@@ -60,7 +58,6 @@ import {
   jobsActiveCount,
   navBadge,
   nowBadgeCount,
-  queueActiveCount,
   reviewBadgeCount,
 } from './tabBadges';
 import type { NavBadge, NavBadgeCounts } from './tabBadges';
@@ -135,7 +132,7 @@ export function loadNavMemory(): NavMemory | null {
     const { repo } = parsed as { repo?: unknown };
     if (typeof repo !== 'string' || repo === '') return null;
     const tab = sessionStorage.getItem(NAV_TAB_KEY);
-    return { repo, tab: NAV_MEMORY_TABS.includes(tab as Tab) ? tab as Tab : 'chat' };
+    return { repo, tab: NAV_MEMORY_TABS.includes(tab as Tab) ? tab as Tab : 'now' };
   } catch {
     // Corrupt or unreadable memory behaves like none: defaults win.
     return null;
@@ -154,7 +151,7 @@ export function saveNavMemory(memory: NavMemory): void {
 
 export type NavEntry =
   | { kind: 'tab'; id: Tab; label: string; key: string }
-  | { kind: 'section'; id: 'review' | 'jobs' | 'queue' | 'briefing' | 'ledger'; label: string };
+  | { kind: 'section'; id: 'review' | 'jobs' | 'briefing' | 'ledger'; label: string };
 
 export const NAV_ENTRIES: NavEntry[] = [
   { kind: 'tab', id: 'chat', label: 'Chat', key: '1' },
@@ -163,7 +160,6 @@ export const NAV_ENTRIES: NavEntry[] = [
   { kind: 'tab', id: 'browser', label: 'Browser', key: '4' },
   { kind: 'section', id: 'review', label: 'Review' },
   { kind: 'section', id: 'jobs', label: 'Jobs' },
-  { kind: 'section', id: 'queue', label: 'Queue' },
   { kind: 'section', id: 'briefing', label: 'Briefing' },
   { kind: 'section', id: 'ledger', label: 'Ledger triage' },
 ];
@@ -217,9 +213,9 @@ const FALLBACK_REPOS: RepoInfo[] = [
 
 // Deep links (issue #2053): #/<repo>/<view>, where view is a tab
 // (chat/now/history/browser) or a triage section
-// (review/jobs/queue/briefing). #/<view> alone is also accepted.
+// (review/jobs/briefing). #/<view> alone is also accepted.
 const TAB_VIEWS: Tab[] = ['chat', 'now', 'history', 'browser'];
-const TRIAGE_VIEWS: TriageSection[] = ['review', 'jobs', 'queue', 'briefing'];
+const TRIAGE_VIEWS: TriageSection[] = ['review', 'jobs', 'briefing'];
 interface NavHash {
   repo?: string;
   tab?: Tab;
@@ -265,12 +261,12 @@ export function RollupGate({ view }: { view: string }) {
 export default function App() {
   const topbarRef = useRef<HTMLElement>(null);
   const mainRef = useRef<HTMLElement>(null);
-  // New sessions start on Chat; reloads restore the session's tab.
+  // New sessions start on Now; reloads restore the session's tab.
   const [bootMemory] = useState(() => loadNavMemory());
   const [bootHash] = useState(() =>
     typeof window === 'undefined' ? null : parseNavHash(window.location.hash),
   );
-  const [tab, setTab] = useState<Tab>(bootHash?.tab ?? bootMemory?.tab ?? 'chat');
+  const [tab, setTab] = useState<Tab>(bootHash?.tab ?? bootMemory?.tab ?? 'now');
   const [repos, setRepos] = useState<RepoInfo[]>(FALLBACK_REPOS);
   const [repo, setRepo] = useState(bootHash?.repo ?? bootMemory?.repo ?? 'remote-server');
   // Issue #2045: Chat stays mounted in the All repos rollup, bound to
@@ -321,7 +317,7 @@ export default function App() {
   // cross-view request, so a command lands even when its view is
   // already mounted (or mounts fresh on the tab switch).
   const [paletteOpen, setPaletteOpen] = useState(false);
-  // Triage drawer (D5): where Review/Jobs/Queue live now — one
+  // Triage drawer (D5): where Review/Jobs live now — one
   // open flag plus the mounted section. The drawer mounts fresh
   // per open, so section switches need no nonce plumbing.
   const [triageOpen, setTriageOpen] = useState(Boolean(bootHash?.section));
@@ -414,7 +410,14 @@ export default function App() {
     setTab('now');
   }
 
-  function askAgent(seed: string) {
+  // Now lists every repo, so its rows name the one they act on. A
+  // repo without a checkout here keeps the picked one.
+  function pickRepo(name?: string) {
+    if (repos.some((r) => r.name === name)) setRepo(name!);
+  }
+
+  function askAgent(seed: string, forRepo?: string) {
+    pickRepo(forRepo);
     setNowPrompt(seed);
     focusNow();
   }
@@ -483,15 +486,11 @@ export default function App() {
     setPaletteOpen(false);
     // Section/report/chat/briefing commands navigate first: the nonce
     // effects in the target view fire on the tab switch. Review/
-    // Jobs/Queue land in the triage drawer (D5); report-bug still
+    // Jobs land in the triage drawer (D5); report-bug still
     // needs the Now tab (its dialog lives there).
-    if (
-      cmd.id === 'open-review' ||
-      cmd.id === 'open-jobs' ||
-      cmd.id === 'open-queue'
-    ) {
+    if (cmd.id === 'open-review' || cmd.id === 'open-jobs') {
       setTriageOpen(true);
-      setTriageSection(cmd.id === 'open-review' ? 'review' : cmd.id === 'open-jobs' ? 'jobs' : 'queue');
+      setTriageSection(cmd.id === 'open-review' ? 'review' : 'jobs');
     } else if (cmd.id === 'new-issue') {
       setTriageOpen(true);
       setTriageSection('review');
@@ -823,19 +822,17 @@ export default function App() {
         review: reviewBadgeCount(loadPrs()),
         history: historyErrorCount(history.jobs, history.entries, repo),
         jobs: jobsActiveCount(jobs),
-        queue: queueActiveCount(loadDispatchQueue().items),
       });
       return;
     }
     let cancelled = false;
     const refresh = singleFlight(async () => {
       const rollup = isRollupRepo(repo);
-        const [inboxRes, prsRes, jobsRes, ledgerRes, queueRes] = await Promise.allSettled([
-        fetchInbox(repo),
+      const [inboxRes, prsRes, jobsRes, ledgerRes] = await Promise.allSettled([
+        fetchInbox(ALL_REPOS),
         rollup ? Promise.resolve(null) : fetchPrs(repo),
         fetchJobs(),
         fetchLedger('all', 100),
-        fetchDispatchQueue(),
       ]);
       if (cancelled) return;
       setBadgeCounts((prev) => ({
@@ -849,14 +846,14 @@ export default function App() {
           ? historyErrorCount(jobsRes.value.jobs, ledgerRes.value.entries, repo)
           : prev.history,
         jobs: jobsRes.status === 'fulfilled' ? jobsActiveCount(jobsRes.value.jobs) : prev.jobs,
-        queue: queueRes.status === 'fulfilled'
-          ? queueActiveCount(queueRes.value.items)
-          : prev.queue,
       }));
     });
     void prefetchTabPayloads(repo);
     refresh();
-    const stopPoll = startAuthedInterval(refresh, HEALTH_POLL_MS);
+    // Hidden tabs skip the poll: Now's feed reads every repo from GitHub.
+    const stopPoll = startAuthedInterval(() => {
+      if (!document.hidden) refresh();
+    }, HEALTH_POLL_MS);
     const onVisible = () => {
       if (document.visibilityState === 'visible') refresh();
     };
@@ -1012,7 +1009,6 @@ export default function App() {
           <TriageDrawer
             open
             historyErrors={badgeCounts.history}
-          queueCount={badgeCounts.queue}
             section={triageSection}
             onSectionChange={setTriageSection}
             onClose={() => {
@@ -1104,7 +1100,8 @@ export default function App() {
               setTab('history');
             }}
             reportRequest={reportRequest}
-            onOpenSection={(s) => {
+            onOpenSection={(s, forRepo) => {
+              pickRepo(forRepo);
               setTriageOpen(true);
               setTriageSection(s);
             }}

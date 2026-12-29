@@ -1,7 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import NowView, {
   ActionControl,
   AskAgentControl,
@@ -13,36 +11,32 @@ import NowView, {
   attentionTargetName,
   cardDisplayTitle,
   DEPLOY_ACTION,
-  fireHeroSegment,
   groupAttentionItems,
   groupSeenText,
-  heroCountsText,
-  heroLabel,
-  heroSegments,
-  heroStatus,
+  issuesByRepo,
   lastDeployAt,
   mergeServerSnoozed,
   NowEmptyState,
-  NowHero,
+  NowPrRow,
   partitionAttention,
   reconcileSnoozed,
   repoContextText,
   RepoTag,
   retryBlock,
   retryBlocked,
+  sortAttentionGroups,
   SourceDestination,
   resolveAttentionTarget,
-  showRepoTag,
   SnoozedStub,
   SNOOZE_BUSY_NOTICE,
   snoozeBusyNotice,
   snoozedRows,
   snoozePresetLabel,
   ReportDialog,
-  topUrgent,
+  ToFixSection,
 } from './NowView';
 import { ALL_REPOS, isRollupRepo } from '../components/RepoPicker';
-import type { InboxFeed, SystemHealthResponse } from '../apiClient';
+import type { NowIssue, NowPr } from '../apiClient';
 import type { JobRecord } from '../apiTypes';
 import type { AttentionItem } from '../attentionTypes';
 
@@ -211,14 +205,7 @@ describe('rollup repo (issue #610)', () => {
   });
 });
 
-describe('single-repo scoping (issue #723)', () => {
-  it('tags rollup rows and foreign single-mode rows only', () => {
-    expect(showRepoTag(true, 'boomtick', 'all')).toBe(true);
-    expect(showRepoTag(true, 'remote-server', 'all')).toBe(true);
-    expect(showRepoTag(false, 'boomtick', 'boomtick')).toBe(false);
-    expect(showRepoTag(false, 'remote-server', 'boomtick')).toBe(true);
-  });
-
+describe('row scoping (issue #723)', () => {
   it('seeds Ask agent from the row repo, never the view repo', () => {
     const item: AttentionItem = {
       id: 'webhook-skip-1',
@@ -339,85 +326,10 @@ describe('attention action navigation (issue #464)', () => {
   });
 });
 
-describe('Now status hero (issue #811)', () => {
-  function item(overrides: Partial<AttentionItem> = {}): AttentionItem {
-    return {
-      id: 'a1',
-      kind: 'failed-job',
-      title: 'Failed job',
-      detail: 'd',
-      repo: 'remote-server',
-      severity: 'info',
-      action: { label: 'View jobs', method: 'GET', href: 'api/jobs', destructive: false, intent: '' },
-      created_at: 1,
-      ...overrides,
-    };
-  }
-
-  function health(overrides: Partial<SystemHealthResponse> = {}): SystemHealthResponse {
-    return {
-      disk: {},
-      memory: {},
-      containers: [{ name: 'c', service: 'c', state: 'running', status: 'up', health: 'healthy' }],
-      containers_error: null,
-      ...overrides,
-    };
-  }
-
-  function feed(overrides: Partial<InboxFeed> = {}): InboxFeed {
-    return {
-      repo: 'remote-server',
-      updated_at: 1,
-      attention: [],
-      merge_ready: { count: 0, top: [] },
-      runs: { active: null, recent: [] },
-      ...overrides,
-    };
-  }
-
+describe('last deploy age (issue #811)', () => {
   function job(overrides: Partial<JobRecord> = {}): JobRecord {
     return { id: 'j1', ...overrides };
   }
-
-  it('heroStatus loads, clears, and escalates worst-first', () => {
-    expect(heroStatus(null, [])).toBe('loading');
-    expect(heroStatus(health(), [])).toBe('ok');
-    // All clear needs a truly empty queue (issue #930): even an
-    // info-only item keeps the banner amber.
-    expect(heroStatus(health(), [item({ severity: 'info' })])).toBe('warn');
-    expect(heroStatus(health(), [item({ severity: 'warn' })])).toBe('warn');
-    expect(heroStatus(health(), [item({ severity: 'crit' })])).toBe('crit');
-    expect(heroStatus(health(), [item({ severity: 'warn' }), item({ id: 'a2', severity: 'crit' })])).toBe('crit');
-  });
-
-  it('heroStatus treats long severity spellings the same', () => {
-    expect(heroStatus(health(), [item({ severity: 'critical' as AttentionItem['severity'] })])).toBe('crit');
-    expect(heroStatus(health(), [item({ severity: 'warning' as AttentionItem['severity'] })])).toBe('warn');
-  });
-
-  it('heroStatus reads the stack: sick is crit, silent is warn', () => {
-    expect(heroStatus(health({ containers_error: 'boom' }), [])).toBe('crit');
-    expect(heroStatus(health({ containers: [{ state: 'exited' }] }), [])).toBe('crit');
-    expect(heroStatus(health({ containers: [{ state: 'running', health: 'unhealthy' }] }), [])).toBe('crit');
-    expect(heroStatus(health({ containers: [] }), [])).toBe('warn');
-    // Stack trouble outranks a clear queue.
-    expect(heroStatus(health({ containers_error: 'boom' }), [item()])).toBe('crit');
-  });
-
-  it('topUrgent returns null on an empty queue', () => {
-    expect(topUrgent([])).toBeNull();
-  });
-
-  it('topUrgent picks worst severity, first on ties', () => {
-    const info = item({ id: 'info', severity: 'info' });
-    const warnA = item({ id: 'warn-a', severity: 'warn' });
-    const warnB = item({ id: 'warn-b', severity: 'warn' });
-    const crit = item({ id: 'crit', severity: 'crit' });
-    expect(topUrgent([info, warnA, crit])).toBe(crit);
-    expect(topUrgent([warnA, crit, info])).toBe(crit);
-    expect(topUrgent([warnA, warnB])).toBe(warnA);
-    expect(topUrgent([info])).toBe(info);
-  });
 
   it('lastDeployAt reads the newest deploy-buttons run start', () => {
     expect(DEPLOY_ACTION).toBe('deploy-buttons');
@@ -438,214 +350,9 @@ describe('Now status hero (issue #811)', () => {
       job({ id: 'b', kind: DEPLOY_ACTION, at: 50 }),
     ])).toBe(50);
   });
-
-  it('heroCountsText joins live counts with singulars and deploy age', () => {
-    const twoHoursAgo = Math.floor(Date.now() / 1000) - 2 * 3600;
-    expect(heroCountsText({ attentionOpen: 2, runsActive: true, prCount: 3, deployAt: twoHoursAgo }))
-      .toBe('2 needing attention · 1 active run · 3 PRs open · deploy 2h ago');
-    expect(heroCountsText({ attentionOpen: 0, runsActive: false, prCount: 1, deployAt: null }))
-      .toBe('0 needing attention · no active runs · 1 PR open · no recent deploys');
-  });
-
-  it('heroCountsText omits the PR segment when the count is unknown', () => {
-    expect(heroCountsText({ attentionOpen: 1, runsActive: false, prCount: null, deployAt: null }))
-      .toBe('1 needing attention · no active runs · no recent deploys');
-  });
-
-  it('NowHero renders one strip with status, counts, and the top action', () => {
-    const top = item({ id: 'urgent', severity: 'warn', title: 'Failing workflow' });
-    const html = renderToStaticMarkup(
-      <NowHero
-        health={health()}
-        feed={feed({ attention: [top], runs: { active: { id: 'r1', action: 'briefing', started: 1 }, recent: [] } })}
-        prCount={2}
-        deployAt={null}
-        onDone={() => {}}
-        onError={() => {}}
-        onSection={() => {}}
-        onTab={() => {}}
-        onAttention={() => {}}
-        onHistoryDeploys={() => {}}
-      />,
-    );
-    expect(html).toContain('data-testid="now-hero"');
-    expect(html).toContain('Status summary');
-    expect(html).toContain('data-testid="now-hero-dot"');
-    expect(html).toContain('dot-warn');
-    expect(html).toContain('1 needing attention');
-    expect(html).toContain('data-testid="now-hero-urgent"');
-    expect(html).toContain('Top: Failing workflow');
-    expect(html).toContain('View jobs');
-  });
-
-  it('NowHero renders every count as a deep-link button (issue #930)', () => {
-    const top = item({ id: 'urgent', severity: 'warn', title: 'Failing workflow' });
-    const html = renderToStaticMarkup(
-      <NowHero
-        health={health()}
-        feed={feed({ attention: [top], runs: { active: { id: 'r1', action: 'briefing', started: 1 }, recent: [] } })}
-        prCount={2}
-        deployAt={null}
-        onDone={() => {}}
-        onError={() => {}}
-        onSection={() => {}}
-        onTab={() => {}}
-        onAttention={() => {}}
-        onHistoryDeploys={() => {}}
-      />,
-    );
-    expect(html).toContain('data-testid="now-hero-seg-attention"');
-    expect(html).toContain('>1 needing attention</button>');
-    expect(html).toContain('data-testid="now-hero-seg-runs"');
-    expect(html).toContain('>1 active run</button>');
-    expect(html).toContain('data-testid="now-hero-seg-prs"');
-    expect(html).toContain('>2 PRs open</button>');
-    expect(html).toContain('data-testid="now-hero-seg-deploys"');
-    expect(html).toContain('>no recent deploys</button>');
-  });
-
-  it('NowHero renders the needing-attention count once, from the segment (issues #1068, #2048)', () => {
-    const top = item({ id: 'urgent', severity: 'warn', title: 'Failing workflow' });
-    const html = renderToStaticMarkup(
-      <NowHero
-        health={health()}
-        feed={feed({ attention: [top], runs: { active: null, recent: [] } })}
-        prCount={null}
-        deployAt={null}
-        onDone={() => {}}
-        onError={() => {}}
-        onSection={() => {}}
-        onTab={() => {}}
-        onAttention={() => {}}
-        onHistoryDeploys={() => {}}
-      />,
-    );
-    // The status names the severity; the segment button is the one
-    // place the count text appears, for sighted and SR users alike.
-    expect(html).toContain('>Needs attention</strong>');
-    expect(html.split('1 needing attention')).toHaveLength(2);
-    expect(html).not.toContain('now-hero-status" aria-hidden');
-  });
-
-  it('NowHero keeps non-count labels exposed to screen readers (issue #1068)', () => {
-    const html = renderToStaticMarkup(
-      <NowHero
-        health={health()}
-        feed={feed()}
-        prCount={0}
-        deployAt={null}
-        onDone={() => {}}
-        onError={() => {}}
-        onSection={() => {}}
-        onTab={() => {}}
-        onAttention={() => {}}
-        onHistoryDeploys={() => {}}
-      />,
-    );
-    expect(html).toContain('Stack clear');
-    expect(html).not.toContain('now-hero-status" aria-hidden');
-  });
-
-  it('NowHero reads all clear with an empty queue and healthy stack', () => {
-    const html = renderToStaticMarkup(
-      <NowHero
-        health={health()}
-        feed={feed()}
-        prCount={0}
-        deployAt={null}
-        onDone={() => {}}
-        onError={() => {}}
-        onSection={() => {}}
-        onTab={() => {}}
-        onAttention={() => {}}
-        onHistoryDeploys={() => {}}
-      />,
-    );
-    expect(html).toContain('dot-ok');
-    expect(html).toContain('Stack clear');
-    expect(html).not.toContain('Nothing urgent.');
-  });
-
-  it('NowHero escalates a sick stack and a missing snapshot', () => {
-    const sick = renderToStaticMarkup(
-      <NowHero
-        health={health({ containers_error: 'boom' })}
-        feed={feed()}
-        prCount={null}
-        deployAt={null}
-        onDone={() => {}}
-        onError={() => {}}
-        onSection={() => {}}
-        onTab={() => {}}
-        onAttention={() => {}}
-        onHistoryDeploys={() => {}}
-      />,
-    );
-    expect(sick).toContain('dot-bad');
-    expect(sick).toContain('Action needed');
-    expect(sick).not.toContain('now-hero-seg-prs');
-    const loading = renderToStaticMarkup(
-      <NowHero
-        health={null}
-        feed={feed()}
-        prCount={null}
-        deployAt={null}
-        onDone={() => {}}
-        onError={() => {}}
-        onSection={() => {}}
-        onTab={() => {}}
-        onAttention={() => {}}
-        onHistoryDeploys={() => {}}
-      />,
-    );
-    expect(loading).toContain('dot-idle');
-    expect(loading).toContain('Loading status…');
-  });
 });
 
-describe('triage banner dynamics (issue #930)', () => {
-  it('heroLabel names the queue depth while items are queued', () => {
-    expect(heroLabel('loading', 0)).toBe('Loading status…');
-    expect(heroLabel('ok', 0)).toBe('Stack clear');
-    expect(heroLabel('warn', 1)).toBe('1 needing attention');
-    expect(heroLabel('warn', 3)).toBe('3 needing attention');
-    expect(heroLabel('crit', 2)).toBe('2 needing attention');
-  });
-
-  it('heroLabel names the stack state on an empty queue', () => {
-    expect(heroLabel('warn', 0)).toBe('Needs attention');
-    expect(heroLabel('crit', 0)).toBe('Action needed');
-  });
-
-  it('heroSegments maps every count to its deep-link target', () => {
-    const segments = heroSegments({ attentionOpen: 1, runsActive: true, prCount: 2, deployAt: null });
-    expect(segments.map((s) => [s.key, s.text, s.target])).toEqual([
-      ['attention', '1 needing attention', 'attention'],
-      ['runs', '1 active run', 'jobs'],
-      ['prs', '2 PRs open', 'review'],
-      ['deploys', 'no recent deploys', 'history'],
-    ]);
-  });
-
-  it('heroSegments omits the PR segment when the count is unknown', () => {
-    const segments = heroSegments({ attentionOpen: 0, runsActive: false, prCount: null, deployAt: null });
-    expect(segments.map((s) => s.key)).toEqual(['attention', 'runs', 'deploys']);
-    expect(segments[0].text).toBe('0 needing attention');
-  });
-
-  it('fireHeroSegment dispatches each target to its callback', () => {
-    const cbs = { onAttention: vi.fn(), onSection: vi.fn(), onHistoryDeploys: vi.fn() };
-    fireHeroSegment('attention', cbs);
-    expect(cbs.onAttention).toHaveBeenCalledTimes(1);
-    fireHeroSegment('review', cbs);
-    expect(cbs.onSection).toHaveBeenCalledWith('review');
-    fireHeroSegment('jobs', cbs);
-    expect(cbs.onSection).toHaveBeenCalledWith('jobs');
-    fireHeroSegment('history', cbs);
-    expect(cbs.onHistoryDeploys).toHaveBeenCalledTimes(1);
-    expect(cbs.onAttention).toHaveBeenCalledTimes(1);
-  });
-
+describe('repo context (issue #930)', () => {
   it('repoContextText names the branch and flags dirty worktrees', () => {
     expect(repoContextText('remote-server', null)).toBe('repo: remote-server');
     expect(repoContextText('remote-server', undefined)).toBe('repo: remote-server');
@@ -686,9 +393,46 @@ describe('guided empty state (issue #809)', () => {
     const html = renderToStaticMarkup(<NowEmptyState onRunCheck={() => {}} />);
     expect(html).toContain('data-testid="now-empty"');
     expect(html).toContain('Nothing queued right now');
-    expect(html).toContain('Repo failures, approvals, and incidents will land here.');
+    expect(html).toContain('Failures, approvals and open pull requests will land here.');
     expect(html).toContain('data-testid="now-empty-jobs"');
     expect(html).toContain('>Run a check<');
+  });
+});
+
+describe('Now work list', () => {
+  const pr = (over: Partial<NowPr>): NowPr => ({
+    repo: 'hrm', number: 9, title: 'Release', url: 'https://example.invalid/9', isDraft: false, blocked: null, ...over,
+  });
+  const issue = (repo: string, number: number, over: Partial<NowIssue> = {}): NowIssue => ({
+    repo, number, title: `Issue ${number}`, url: `https://example.invalid/${number}`, hold: false, ready: false, ...over,
+  });
+
+  it.each([
+    [pr({}), 'Ready to merge'],
+    [pr({ isDraft: true, blocked: 'is a draft' }), 'Draft to try'],
+    [pr({ blocked: 'CI is failing' }), 'Blocked: CI is failing'],
+  ])('says what each pull request needs', (row, state) => {
+    const html = renderToStaticMarkup(<NowPrRow pr={row} onReview={() => {}} />);
+    expect(html).toContain(state);
+    expect(html).toContain('href="https://example.invalid/9"');
+    expect(html).toContain('data-testid="now-repo-hrm"');
+  });
+
+  it('counts held issues without listing them, most open first', () => {
+    const issues = [issue('a', 1), issue('b', 2), issue('b', 3), issue('b', 4, { hold: true, ready: true })];
+    expect(issuesByRepo(issues).map(([repo, rows]) => [repo, rows.length])).toEqual([['b', 2], ['a', 1]]);
+    const html = renderToStaticMarkup(<ToFixSection issues={issues} onFix={() => {}} />);
+    expect(html).toContain('To fix: 3 issues, 1 on hold');
+    expect(html).toContain('None are labeled ready for a coding agent yet.');
+    expect(html).not.toContain('Issue 4');
+  });
+
+  it('puts the worst failure first, then the oldest', () => {
+    const group = (key: string, severity: string, firstSeen: number) => ({
+      key, kind: 'failing-run', title: key, severity, items: [], firstSeen, lastSeen: firstSeen,
+    });
+    expect(sortAttentionGroups([group('info', 'info', 1), group('new', 'crit', 9), group('old', 'crit', 2)])
+      .map((g) => g.key)).toEqual(['old', 'new', 'info']);
   });
 });
 
@@ -714,7 +458,7 @@ describe('attention grouping (issue #839)', () => {
   it.each([false, true])('renders snooze presets on the live row with busy=%s (#1317)', (busy) => {
     const noop = () => {};
     const html = renderToStaticMarkup(
-      <AttentionRow item={item({ id: 'job-j1' })} viewRepo="remote-server" rollup={false} busy={busy}
+      <AttentionRow item={item({ id: 'job-j1' })} busy={busy}
         onDone={noop} onError={noop} onSection={noop} onTab={noop} onAskAgent={noop} onSnooze={noop} />,
     );
     expect(html).toContain('Snooze 1h');
@@ -774,8 +518,6 @@ describe('attention grouping (issue #839)', () => {
     const html = renderToStaticMarkup(
       <AttentionRow
         item={item({ id: 'job-j1' })}
-        viewRepo="remote-server"
-        rollup={false}
 
         busy={false}
 
@@ -813,8 +555,6 @@ describe('attention grouping (issue #839)', () => {
   it('AttentionRow applies the 3-tier action hierarchy, h3 titles, and detail folding (issue #1245)', () => {
     const noop = () => {};
     const props = {
-      viewRepo: 'remote-server',
-      rollup: false,
 
       busy: false,
 
@@ -848,8 +588,6 @@ describe('attention grouping (issue #839)', () => {
           id: 'fetch-f1',
           action: { label: 'Retry pull', method: 'POST', href: 'api/unknown', destructive: false, intent: 'retry' },
         })}
-        viewRepo="remote-server"
-        rollup={false}
         repoInfo={{ name: 'remote-server', full: 'arii/remote-server', branch: 'main', clean: false }}
 
         busy={false}
@@ -893,6 +631,7 @@ describe('now loading skeleton (issue #897)', () => {
         reportContext="c"
         onAskAgent={() => {}}
         onOpenTab={() => {}}
+        onOpenHistoryQuery={() => {}}
         onOpenStats={() => {}}
         onViewDiff={() => {}}
         onOpenChat={() => {}}
@@ -901,7 +640,7 @@ describe('now loading skeleton (issue #897)', () => {
     );
     expect(html).toContain('data-testid="now-loading"');
     expect(html).toContain('>Now<');
-    expect(html).toContain('Loading attention, pull requests, and jobs…');
+    expect(html).toContain('Loading failures, pull requests and issues…');
   });
 });
 
@@ -941,8 +680,6 @@ describe('triage card CTAs (issue #935)', () => {
     return renderToStaticMarkup(
       <AttentionRow
         item={itemToRender}
-        viewRepo="remote-server"
-        rollup={false}
 
         busy={false}
         {...rowHandlers}
@@ -1040,76 +777,6 @@ describe('triage card CTAs (issue #935)', () => {
     expect(html).toContain('data-testid="ask-agent-fix-webhook-skip-1"');
     expect(html).toContain('>Auto-Fix in Worktree</button>');
   });
-
-  function heroHealth(): SystemHealthResponse {
-    return {
-      disk: {},
-      memory: {},
-      containers: [{ name: 'c', service: 'c', state: 'running', status: 'up', health: 'healthy' }],
-      containers_error: null,
-    };
-  }
-
-  function heroFeed(attention: AttentionItem[]): InboxFeed {
-    return {
-      repo: 'remote-server',
-      updated_at: 1,
-      attention,
-      merge_ready: { count: 0, top: [] },
-      runs: { active: null, recent: [] },
-    };
-  }
-
-  it('hides the hero Retry pull when the same card renders first below', () => {
-    const html = renderToStaticMarkup(
-      <NowHero
-        health={heroHealth()}
-        feed={heroFeed([skip()])}
-        prCount={0}
-        deployAt={null}
-        onDone={noop}
-        onError={noop}
-        onSection={noop}
-        onTab={noop}
-        onAttention={noop}
-        onHistoryDeploys={noop}
-      />,
-    );
-    expect(html).toContain('Top: Webhook pull skipped — checkout lagging');
-    expect(html).not.toContain('>Retry pull<');
-    expect(html).not.toContain('now-hero-retry');
-  });
-
-  it('demotes the hero Retry pull for a blocked card that is not first', () => {
-    const first: AttentionItem = {
-      id: 'other-1',
-      kind: 'failed-job',
-      title: 'Failed job: nightly',
-      detail: 'd',
-      repo: 'remote-server',
-      severity: 'info',
-      action: { label: 'View jobs', method: 'GET', href: 'api/jobs', destructive: false, intent: '' },
-      created_at: 1,
-    };
-    const blocked = skip({ severity: 'crit' as AttentionItem['severity'] });
-    const html = renderToStaticMarkup(
-      <NowHero
-        health={heroHealth()}
-        feed={heroFeed([first, blocked])}
-        prCount={0}
-        deployAt={null}
-        onDone={noop}
-        onError={noop}
-        onSection={noop}
-        onTab={noop}
-        onAttention={noop}
-        onHistoryDeploys={noop}
-      />,
-    );
-    expect(html).toContain('data-testid="now-hero-retry"');
-    expect(html).toContain('disabled');
-    expect(html).not.toContain('class="btn-primary">Retry pull');
-  });
 });
 
 describe('report-a-bug dialog compactness (issue #1027)', () => {
@@ -1142,75 +809,5 @@ describe('report-a-bug dialog compactness (issue #1027)', () => {
     expect(html).toContain('data-testid="report-label-bug"');
     expect(html).toContain('data-testid="report-label-enhancement"');
     expect(html).toContain('label-chip');
-  });
-});
-
-describe('hero deep-link tap targets (issue #1177)', () => {
-  const noop = () => {};
-  const indexCss = readFileSync(fileURLToPath(new URL('../index.css', import.meta.url)), 'utf8');
-
-  function heroHtml(): string {
-    const item: AttentionItem = {
-      id: 'a1',
-      kind: 'failed-job',
-      title: 'Failed job',
-      detail: 'd',
-      repo: 'remote-server',
-      severity: 'warn',
-      action: { label: 'View jobs', method: 'GET', href: 'api/jobs', destructive: false, intent: '' },
-      created_at: 1,
-    };
-    return renderToStaticMarkup(
-      <NowHero
-        health={{
-          disk: {},
-          memory: {},
-          containers: [{ name: 'c', service: 'c', state: 'running', status: 'up', health: 'healthy' }],
-          containers_error: null,
-        } as SystemHealthResponse}
-        feed={{
-          repo: 'remote-server',
-          updated_at: 1,
-          attention: [item],
-          merge_ready: { count: 0, top: [] },
-          runs: { active: { id: 'r1', action: 'briefing', started: 1 }, recent: [] },
-        } as InboxFeed}
-        prCount={2}
-        deployAt={null}
-        onDone={noop}
-        onError={noop}
-        onSection={noop}
-        onTab={noop}
-        onAttention={noop}
-        onHistoryDeploys={noop}
-      />,
-    );
-  }
-
-  it('count segments render as real buttons inside the hero strip', () => {
-    const html = heroHtml();
-    const hero = html.indexOf('data-testid="now-hero"');
-    expect(hero).toBeGreaterThanOrEqual(0);
-    const seg = html.match(/<button[^>]*data-testid="now-hero-seg-attention"[^>]*>/);
-    expect(seg).not.toBeNull();
-    expect(seg!.index).toBeGreaterThan(hero);
-    expect(seg![0]).toContain('btn-link');
-  });
-
-  it('stylesheet keeps hero link-buttons at the tap minimum', () => {
-    // Generic btn-link stays zero-chrome elsewhere; only the hero
-    // segments get the 44px minimum.
-    const rule = indexCss.match(/^\.now-hero button\.btn-link \{[^}]*\}/m);
-    expect(rule).not.toBeNull();
-    expect(rule![0]).toContain('min-height: 44px');
-  });
-
-  it('keeps top-item text wrappable at every viewport (#1317)', () => {
-    const hero = indexCss.match(/\.now-hero > \* \{([^}]+)\}/)![1];
-    expect(hero).toContain('min-width: 0');
-    expect(hero).toContain('white-space: normal');
-    expect(hero).toContain('overflow-wrap: anywhere');
-    expect(indexCss.match(/\.status-pill \{([^}]+)\}/)![1]).not.toContain('nowrap');
-    expect(indexCss).not.toContain('.bottombar');
   });
 });

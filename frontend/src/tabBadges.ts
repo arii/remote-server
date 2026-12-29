@@ -1,6 +1,5 @@
 import type { InboxFeed } from './apiClient';
-import { isActionableAttention } from './attentionFilters';
-import type { DispatchItem, JobRecord, LedgerEntry } from './apiTypes';
+import type { JobRecord, LedgerEntry } from './apiTypes';
 import type { PrRow } from './reviewTypes';
 import { facetCounts, inRepoScope, toHistoryRows } from './views/historyUtils';
 
@@ -16,7 +15,6 @@ export interface NavBadgeCounts {
   review: number | null;
   history: number | null;
   jobs: number | null;
-  queue: number | null;
 }
 
 // Shared list/badge poll cadence (60s + tab-visible refresh). Lives
@@ -29,7 +27,6 @@ export const EMPTY_BADGE_COUNTS: NavBadgeCounts = {
   review: null,
   history: null,
   jobs: null,
-  queue: null,
 };
 
 export interface NavBadge {
@@ -39,15 +36,13 @@ export interface NavBadge {
 }
 
 /**
- * Now badge: inbox items needing the operator. Counts the
- * actionable queue, not the raw feed: non-required workflow
- * failures never page (issue #1109.1), so the badge and the list
- * the poll feeds stay reconciled (issue #1129). Snoozed items
- * still count — they render in the snoozed section, only deferred.
+ * Now badge: inbox items needing the operator, the same rows the
+ * Now list shows (issue #1129). Snoozed items still count — they
+ * render in the snoozed section, only deferred.
  */
 export function nowBadgeCount(feed: InboxFeed | null | undefined): number | null {
   if (!feed) return null;
-  return feed.attention.filter(isActionableAttention).length;
+  return feed.attention.length;
 }
 
 /** Review badge: open pull requests for the viewed repo. */
@@ -78,15 +73,6 @@ export function jobsActiveCount(jobs: readonly JobRecord[] | null | undefined): 
   return jobs ? jobs.filter((j) => !j.done).length : null;
 }
 
-/** Queue badge: dispatch items waiting or in flight. */
-export function queueActiveCount(
-  items: readonly DispatchItem[] | null | undefined,
-): number | null {
-  return items
-    ? items.filter((i) => i.state === 'queued' || i.state === 'running').length
-    : null;
-}
-
 function plural(count: number, one: string, many: string): string {
   return count === 1 ? one : many;
 }
@@ -96,14 +82,13 @@ const BADGE_LABELS: Record<keyof NavBadgeCounts, (count: number) => string> = {
   review: (n) => `${n} open ${plural(n, 'pull request', 'pull requests')}`,
   history: (n) => `${n} ${plural(n, 'error', 'errors')}`,
   jobs: (n) => `${n} active ${plural(n, 'run', 'runs')}`,
-  queue: (n) => `${n} queued or running`,
 };
 
 /**
  * Badge for one nav entry, or null when it stays hidden: unknown
  * counts and zero counts render nothing, so the bar only speaks up
  * when a tab actually needs the operator. Chat and Briefing carry no
- * queue count — their payloads are precached (instant switches), but
+ * count — their payloads are precached (instant switches), but
  * nothing countable waits there.
  */
 export function navBadge(entryId: string, counts: NavBadgeCounts): NavBadge | null {
@@ -111,8 +96,7 @@ export function navBadge(entryId: string, counts: NavBadgeCounts): NavBadge | nu
     entryId !== 'now' &&
     entryId !== 'review' &&
     entryId !== 'history' &&
-    entryId !== 'jobs' &&
-    entryId !== 'queue'
+    entryId !== 'jobs'
   ) {
     return null;
   }

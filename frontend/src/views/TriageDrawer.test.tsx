@@ -21,7 +21,7 @@ describe('TriageDrawer (D5)', () => {
 
   it('leaves section navigation to the top header (#1317)', () => {
     const html = renderToStaticMarkup(<TriageDrawer {...base} />);
-    for (const s of ['review', 'jobs', 'queue', 'briefing']) {
+    for (const s of ['review', 'jobs', 'briefing']) {
       expect(html).not.toContain(`data-testid="triage-section-${s}"`);
     }
   });

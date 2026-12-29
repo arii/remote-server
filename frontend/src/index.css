@@ -528,13 +528,17 @@ label.label-chip:has(input:focus-visible) { outline: 2px solid var(--accent); ou
 .dot-warn { background: var(--warn); }
 .dot-idle { background: var(--muted); }
 
-/* Now status hero (issue #811): the health-row look as one
-   glanceable strip; wraps on narrow screens. Dots stay flat. */
-.now-hero { flex-wrap: wrap; row-gap: 0.35rem; }
-.now-hero > * { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-#now-prompt { display: block; width: 100%; box-sizing: border-box; margin: 0.5rem 0; }
-.now-hero .spacer { flex: 1 1 auto; }
-.now-hero strong { font-size: 0.9rem; }
+li.now-issue { border-top: 1px solid var(--border); padding-top: 0.5rem; overflow-wrap: anywhere; }
+li.now-issue .actions button { min-height: 44px; }
+/* Now: one column on a phone, "Do next" beside the rest on a laptop. */
+.now-columns section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; margin-bottom: 1.25rem; }
+.now-columns section > details > summary, .now-columns li.detail > details > summary { padding-block: 0.65rem; cursor: pointer; }
+@media (min-width: 900px) {
+  .now-columns { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1.25rem; align-items: start; }
+}
+#now-prompt { display: block; width: 100%; box-sizing: border-box; margin: 0.5rem 0; field-sizing: content; max-height: 60vh; }
+[data-testid="now-system"] { margin-top: 1rem; }
+[data-testid="now-system"] > summary { padding-block: 0.65rem; cursor: pointer; }
 
 .detail {
   background: var(--surface);
@@ -950,7 +954,8 @@ a.link-chip:hover { border-color: var(--accent); }
 /* Per-row overflow: secondary actions behind one disclosure. */
 .row-overflow { display: inline; }
 .row-overflow > summary {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
   cursor: pointer;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -1315,9 +1320,6 @@ button.btn-link {
   text-align: left;
 }
 button.btn-link:hover:not(:disabled) { text-decoration: underline; }
-/* Now-hero segments keep the 44px minimum; inline btn-link
-   stays zero-chrome everywhere else. */
-.now-hero button.btn-link { min-height: 44px; padding: 0.45rem 0.2rem; }
 button.btn-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 
 select, input[type="text"], input:not([type]), textarea {
@@ -1359,6 +1361,10 @@ label.bulk-select-all { display: inline-flex; align-items: center; gap: 0.4rem; 
 @media (max-width: 700px) {
   .layout { padding: 0.75rem; }
   .topbar { position: static; margin-bottom: 0.5rem; }
+  /* Repo and status share one line; the label stays for screen readers. */
+  .topbar .repo-picker { flex: 1 1 8rem; }
+  .topbar .repo-picker select { padding-inline: 0.25rem; }
+  .topbar .repo-picker label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .topbar-group { flex-wrap: wrap; max-width: 100%; }
   .topbar-group.topbar-tools { flex-wrap: wrap; overflow-x: visible; }
   .topbar .topnav { flex: 1 1 100%; flex-wrap: wrap; overflow-x: visible; }

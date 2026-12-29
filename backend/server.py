@@ -21,7 +21,6 @@ from backend.api.routers import (
     browser_view,
     chat,
     deferred,
-    dispatch,
     inbox,
     issues,
     jobs,
@@ -109,7 +108,6 @@ app.include_router(issues.router)
 app.include_router(attention.router)
 app.include_router(inbox.router)
 app.include_router(deferred.router)
-app.include_router(dispatch.router)
 
 # CDP-direct viewer (raw ASGI: the baked FastAPI/Starlette combo 403s
 # websocket routes, so this mounts as plain ASGI, not a router).

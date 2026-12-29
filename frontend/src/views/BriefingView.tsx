@@ -3,7 +3,7 @@ import { fetchBriefing, fetchDigestSchedule, fetchIssues, fetchLedger, fetchNoti
 import type { DigestChannelResult, DigestResults, DigestSchedule, NotificationPreferences, NotificationsStatus, PlanListRow } from '../apiClient';
 import type { BoardItem, BriefingResponse, LedgerEntry } from '../apiTypes';
 import { toHistoryRows } from './historyUtils';
-import { dedupAttentionLines, isActionableLine } from '../attentionFilters';
+import { dedupAttentionLines } from '../attentionFilters';
 import { loadBriefing, loadHistory, loadIssues, useMock } from './mockViews';
 import RepoLabel from '../components/RepoLabel';
 
@@ -198,19 +198,10 @@ export function truncateChip(text: string, max: number = 32): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-// Visible failure lines (issues #1109.1, #1109.5): non-required
-// workflow failures (console-e2e smoke) never page the operator,
-// and run-level "Failing run:" attention lines defer to the Failing
-// runs section that owns them with its Investigate action.
+// Run-level "Failing run:" attention lines defer to the Failing runs
+// section (issue #1109.5), which has the Investigate action.
 export function actionableAttention(data: BriefingResponse): string[] {
-  return dedupAttentionLines(
-    data.attention.filter(isActionableLine),
-    data.workflow_lines.filter(isActionableLine),
-  );
-}
-
-export function actionableWorkflowLines(data: BriefingResponse): string[] {
-  return data.workflow_lines.filter(isActionableLine);
+  return dedupAttentionLines(data.attention, data.workflow_lines);
 }
 
 // The counts only cover PRs, conflicts and runs. Any non-empty narrative
@@ -230,7 +221,7 @@ export function briefingSummary(data: BriefingResponse): string {
       : `${briefingClearHeading(data)}.`;
   }
   const attention = actionableAttention(data);
-  const runs = actionableWorkflowLines(data);
+  const runs = data.workflow_lines;
   const parts: string[] = [];
   if (data.prs.length > 0) {
     parts.push(`${data.prs.length} open PR${data.prs.length === 1 ? '' : 's'}`);
@@ -613,7 +604,7 @@ function PrefsControls() {
 // tapping a seed never auto-sends (#507).
 export function briefingActions(data: BriefingResponse): BriefingAction[] {
   const actions: BriefingAction[] = [];
-  if (actionableWorkflowLines(data).length > 0) {
+  if (data.workflow_lines.length > 0) {
     actions.push({
       label: 'Explain the failures',
       seed: 'What failed recently and how do I fix it?',
@@ -699,7 +690,7 @@ export function briefingAllClear(data: BriefingResponse): boolean {
     data.board_lines.length === 0 &&
     data.conflicts_lines.length === 0 &&
     data.overlaps_lines.length === 0 &&
-    actionableWorkflowLines(data).length === 0
+    data.workflow_lines.length === 0
   );
 }
 
@@ -1247,7 +1238,6 @@ export default function BriefingView({
   onOpenHistory,
   onOpenReview,
   reloadRequest = 0,
-  queueCount = null,
   active = true,
 }: {
   repo: string;
@@ -1260,7 +1250,6 @@ export default function BriefingView({
   // briefing while mounted. Mount already loads, so the opening
   // nonce is adopted, not acted on — only later bumps reload.
   reloadRequest?: number;
-  queueCount?: number | null;
   // Keep-alive visibility (issue #897): refresh loops pause while
   // the tab is hidden; returning revalidates once.
   active?: boolean;
@@ -1273,11 +1262,9 @@ export default function BriefingView({
   // Generate flow (#929): genBase is the payload stamp at tap
   // time (null when idle); the loop ends on any newer stamp.
   const [genBase, setGenBase] = useState<number | null>(null);
-  // Issue #2054: Briefing counts come from the same sources as the
-  // Review and Queue sections, so the summary cannot claim nothing
-  // is open while those sections list work. Queue count is App's
-  // queueActiveCount (one count source); issues use fetchIssues,
-  // the Review section's own endpoint.
+  // Issue #2054: the issue count comes from fetchIssues, the Review
+  // section's own endpoint, so the summary cannot claim nothing is
+  // open while Review lists work.
   const [openIssueCount, setOpenIssueCount] = useState<number | null>(null);
   useEffect(() => {
     if (!active) return;
@@ -1506,7 +1493,6 @@ export default function BriefingView({
           generating={genBase !== null}
           genError={genError}
         openIssueCount={openIssueCount}
-        queueCount={queueCount}
         />
       )}
     </section>
@@ -1525,7 +1511,6 @@ export function BriefingBody({
   generating = false,
   genError = null,
   openIssueCount = null,
-  queueCount = null,
 }: {
   data: BriefingResponse;
   ledger: LedgerEntry[] | null;
@@ -1538,16 +1523,12 @@ export function BriefingBody({
   generating?: boolean;
   genError?: string | null;
   openIssueCount?: number | null;
-  queueCount?: number | null;
 }) {
   const actions = briefingActions(data);
   const [askedLabel, setAskedLabel] = useState<string | null>(null);
   const countParts: string[] = [];
   if (openIssueCount !== null)
     countParts.push(`Review: ${openIssueCount} open issue${openIssueCount === 1 ? '' : 's'}`);
-  if (queueCount !== null)
-    countParts.push(`Queue: ${queueCount} item${queueCount === 1 ? '' : 's'}`);
-  const openWork = (openIssueCount ?? 0) + (queueCount ?? 0);
   const nowSec = Date.now() / 1000;
   const inWindow = inActivityWindow(ledger ?? [], window, nowSec);
   const highlights = toHistoryRows([], inWindow).slice(0, 3);
@@ -1574,7 +1555,7 @@ export function BriefingBody({
         </p>
       )}
       <p className="row-meta" data-testid="briefing-summary">
-        {briefingAllClear(data) && openWork > 0 ? countParts.join(' · ') : briefingSummary(data)}
+        {briefingAllClear(data) && (openIssueCount ?? 0) > 0 ? countParts.join(' · ') : briefingSummary(data)}
       </p>
       {freshness && (
         <p className="row-meta" data-testid="briefing-freshness">
@@ -1593,7 +1574,7 @@ export function BriefingBody({
           <button type="button" className="btn-primary" onClick={() => { setAskedLabel(actions[0].label); onAskAgent(actions[0].seed); }}>
             {actions[0].label}
           </button>
-          {actionableWorkflowLines(data).length > 0 && (
+          {data.workflow_lines.length > 0 && (
             <button type="button" className="btn-secondary" onClick={onOpenHistory}>
               View failures in History
             </button>
@@ -1605,7 +1586,7 @@ export function BriefingBody({
           {data.prs_err}
         </p>
       )}
-      {briefingAllClear(data) && openWork === 0 ? (
+      {briefingAllClear(data) && !openIssueCount ? (
         <div data-testid="briefing-clear">
           <h3>{briefingClearHeading(data)}</h3>
           <p className="row-meta">No open PRs, no conflicts, no failing runs.</p>
@@ -1663,7 +1644,7 @@ export function BriefingBody({
           <Section title="Conflicts" lines={data.conflicts_lines} err={data.conf_err} />
           <Section title="Overlaps" lines={data.overlaps_lines} />
           <RepairPicker repo={data.repo} prs={data.prs} onAskAgent={onAskAgent} />
-          {(actionableWorkflowLines(data).length > 0 || data.runs_err) && (
+          {(data.workflow_lines.length > 0 || data.runs_err) && (
             <section>
               <h3>Workflow failures</h3>
               {data.runs_err && (
@@ -1672,7 +1653,7 @@ export function BriefingBody({
                 </p>
               )}
               <GroupedLines
-                lines={actionableWorkflowLines(data)}
+                lines={data.workflow_lines}
                 max={RUN_NAME_MAX}
                 onInvestigate={(g) =>
                   onAskAgent(

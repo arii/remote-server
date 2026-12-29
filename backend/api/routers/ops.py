@@ -28,6 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from backend.briefing_summary import current_failures
 from backend.core.containers import get_system_health
 from backend.core.env_config import (
     briefing_fixture_candidate,
@@ -156,35 +157,7 @@ def fetch_workflow_health(repo: str, gh: str) -> dict:
     )
     runs_data = json.loads(runs_out)
     runs_list = runs_data.get("workflow_runs") or runs_data.get("workflowRuns") or []
-    # Repo-level signal only (issue #1150): pull_request-event runs are
-    # branch CI for unmerged PRs, not the repo's health. Surfacing them
-    # pins PR-branch failures (e.g. a release-train PR) as crit cards
-    # on the repo feed while main stays green. Push, schedule, and
-    # dispatch events still page.
-    failing = [
-        r
-        for r in runs_list
-        if (
-            r.get("conclusion") == "failure"
-            or (r.get("conclusion") is None and r.get("status") == "failure")
-        )
-        and r.get("event") != "pull_request"
-    ][:5]
-    # Supersede (#1224): a newer success of the same workflow means the
-    # failure is stale — drop it rather than page a fixed run.
-    latest_success: dict[str, str] = {}
-    for r in runs_list:
-        if r.get("conclusion") == "success" and r.get("name"):
-            stamp = r.get("created_at") or r.get("createdAt") or ""
-            cur = latest_success.get(r["name"])
-            if cur is None or stamp > cur:
-                latest_success[r["name"]] = stamp
-    failing = [
-        fr
-        for fr in failing
-        if (latest_success.get(fr.get("name")) or "")
-        <= (fr.get("created_at") or fr.get("createdAt") or "")
-    ]
+    failing = current_failures(runs_list)[:5]
     run_ids = [fr.get("id") for fr in failing]
     with ThreadPoolExecutor(max_workers=10) as pool:
         jobs_futs = [

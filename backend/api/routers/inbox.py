@@ -2,13 +2,15 @@
 
 GET /api/inbox?repo= returns one ranked feed for a triage inbox:
 {repo, updated_at, attention:[...], merge_ready:{count, top:[...]},
- runs:{active, recent:[...]}}.
+ runs:{active, recent:[...]}}. repo=all covers every checkout and adds
+{prs:[...], issues:[...], unchecked:[...]}, the Now page's work list.
 
 Reuses existing seams only (no rewrite, no new deps):
 - attention items: attention.attention (its own injectable seams)
 - merge-ready PRs: pulls.prs rows filtered by merge_block_reason,
   a port of the frontend mergeBlockReason predicate
   (frontend/src/reviewTypes.ts)
+- issues (repo=all): issues.rollup_issues
 - runs: the jobs registry (same records as GET /api/jobs)
 
 All source readers are module-level functions so tests can
@@ -17,13 +19,14 @@ monkeypatch them (injectable seams).
 
 from __future__ import annotations
 
+import concurrent.futures
 import time
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from backend.api.cache import SWRCache
-from backend.api.routers import attention, pulls
+from backend.api.routers import attention, deferred, issues, pulls
 from backend.api.routers.attention import AttentionItem
 from backend.api.routers.jobs import registry
 from backend.core.git_helpers import list_repos
@@ -34,17 +37,15 @@ router = APIRouter(prefix="/api", tags=["inbox"])
 RECENT_RUNS_LIMIT = 5
 MERGE_READY_TOP = 3
 
-# Rollup pseudo-repo: GET /api/inbox?repo=all aggregates the
-# attention queue across every known checkout (issue #610).
-# Every other endpoint still treats its repo param as one checkout.
+# Rollup pseudo-repo: GET /api/inbox?repo=all is the Now page's feed
+# across every known checkout (issue #610).
 ALL_REPOS = "all"
 
 # Short-TTL SWR cache (#888): the attention + PR fan-out behind the
 # feed (~1.2-2.1s) runs on every Now tab switch without it. Keys are
-# validated short repo names plus ALL_REPOS for the rollup, which
-# composes cached per-repo entries. Mutations that change the lists
-# (pr_action, deferred rows, webhook pulls) invalidate via
-# invalidate_inbox_cache. Tests reset _INBOX_CACHE directly.
+# validated short repo names plus ALL_REPOS for the rollup. Mutations
+# that change the lists (pr_action, deferred rows, webhook pulls)
+# invalidate via invalidate_inbox_cache. Tests reset _INBOX_CACHE directly.
 INBOX_CACHE_TTL = 45.0
 INBOX_CACHE_MAX_STALE = 300.0
 _INBOX_CACHE = SWRCache(ttl=INBOX_CACHE_TTL, max_stale=INBOX_CACHE_MAX_STALE)
@@ -52,8 +53,7 @@ _INBOX_CACHE = SWRCache(ttl=INBOX_CACHE_TTL, max_stale=INBOX_CACHE_MAX_STALE)
 
 def invalidate_inbox_cache(repo: str | None = None) -> None:
     """Drop cached feeds: one repo (short or full name) plus the
-    all-repos rollup that composes per-repo entries — or everything
-    when repo is None. Never raises."""
+    all-repos rollup — or everything when repo is None. Never raises."""
     if repo is None:
         _INBOX_CACHE.clear()
         return
@@ -97,7 +97,11 @@ def merge_block_reason(row: dict) -> str | None:
         return "is a draft"
     review = row.get("reviewDecision") or ""
     if review != "APPROVED":
-        return f"review is {review or 'unapproved'}"
+        # A missing reviewRequired stays strict, as in the TS original.
+        if row.get("reviewRequired", True):
+            return f"review is {review or 'unapproved'}"
+        if review in ("CHANGES_REQUESTED", "REVIEW_REQUIRED"):
+            return f"review is {review}"
     ci = row.get("ciStatus") or ""
     if ci != "passing":
         return f"CI is {ci or 'unknown'}"
@@ -135,6 +139,11 @@ class InboxFeed(BaseModel):
     attention: list[AttentionItem] = Field(default_factory=list)
     merge_ready: MergeReadySummary = Field(default_factory=MergeReadySummary)
     runs: RunsSummary = Field(default_factory=RunsSummary)
+    # repo=all only: open PRs in "do next" order, open issues, and the
+    # repos whose PRs or issues could not be read.
+    prs: list = Field(default_factory=list)
+    issues: list = Field(default_factory=list)
+    unchecked: list[str] = Field(default_factory=list)
     # Freshness markers (#888, same shape as briefing): True on
     # cache hits so the view can show a refresh indicator. Additive
     # only — older clients ignore the new keys.
@@ -196,29 +205,54 @@ def get_inbox(name: str) -> dict:
     return _INBOX_CACHE.read(name, lambda: _build_inbox(name))
 
 
-def _cached_or_live_attention(name: str) -> list:
-    """Per-repo attention from the inbox cache when present, else a
-    direct read. The rollup composes cached per-repo entries without
-    ever triggering full per-repo builds (which would pay the PR
-    fan-out the rollup skips by design)."""
-    feed = _INBOX_CACHE.peek(name)
-    if feed is not None:
-        return feed.get("attention", [])
-    return list_attention_items(name)
+def _read_repo(name: str) -> tuple:
+    """(attention items, open PR rows or None when the read failed)."""
+    items = list_attention_items(name)
+    try:
+        return items, list_open_prs(name)
+    except HTTPException:
+        return items, None
+
+
+def _pr_order(row: dict) -> tuple:
+    """Ready to merge, then drafts to try, then blocked; within each
+    group the one untouched longest comes first."""
+    if row["blocked"] is None:
+        rank = 0
+    elif row["isDraft"]:
+        rank = 1
+    else:
+        rank = 2
+    return rank, row["updatedAt"]
+
+
+def _has_label(row: dict, name: str) -> bool:
+    return any(
+        isinstance(label, dict) and str(label.get("name", "")).lower() == name
+        for label in row.get("labels") or []
+    )
 
 
 def _build_rollup() -> dict:
-    """Uncached all-repos attention rollup (issue #610): fan out per
-    repo, dedup by item id (legacy records without a repo default
-    to each queried repo, so they repeat across lists), keep repo
-    order. Each repo's list carries only its own items (issue
-    #723). Merge-ready stays a per-repo concept: empty here by
-    design (rollup is Now attention only)."""
+    """Uncached all-repos feed (issue #610): read every repo in
+    parallel, dedup attention by item id (legacy records without a
+    repo default to each queried repo, so they repeat across lists)
+    and keep repo order. Each repo's list carries only its own items
+    (issue #723). Rows deferred in Review stay out."""
+    known = list_repo_names()
+    orphans = attention.orphan_repo_names(known)
     seen: set = set()
     items = []
-    known = list_repo_names()
-    for name in list(known) + attention.orphan_repo_names(known):
-        for item in _cached_or_live_attention(name):
+    prs = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+        issue_read = ex.submit(issues.rollup_issues)
+        reads = list(zip(known, ex.map(_read_repo, known)))
+        issue_feed = issue_read.result()
+    # Orphans have no checkout, so there is only attention to read.
+    reads += [(name, (list_attention_items(name), [])) for name in orphans]
+    unchecked = set(issue_feed["unchecked"])
+    for name, (repo_items, rows) in reads:
+        for item in repo_items:
             if not isinstance(item, dict):
                 continue
             iid = item.get("id", "")
@@ -226,12 +260,51 @@ def _build_rollup() -> dict:
                 continue
             seen.add(iid)
             items.append(item)
+        if rows is None:
+            unchecked.add(name)
+            continue
+        for row in rows:
+            prs.append(
+                {
+                    "repo": name,
+                    "number": row["number"],
+                    "title": row["title"],
+                    "url": row["url"],
+                    "isDraft": row["isDraft"],
+                    "updatedAt": row["updatedAt"],
+                    "blocked": merge_block_reason(row),
+                }
+            )
+    set_aside = {
+        (name, row["kind"], row["number"])
+        for name in known
+        for row in deferred.list_deferred(name)["deferred"]
+    }
+    prs = sorted(
+        (r for r in prs if (r["repo"], "pr", r["number"]) not in set_aside),
+        key=_pr_order,
+    )
+    ready = [r for r in prs if r["blocked"] is None]
     return {
         "repo": ALL_REPOS,
         "updated_at": time.time(),
         "attention": items,
-        "merge_ready": {"count": 0, "top": []},
+        "merge_ready": {"count": len(ready), "top": ready[:MERGE_READY_TOP]},
         "runs": _runs_summary(),
+        "prs": prs,
+        "issues": [
+            {
+                "repo": r["repo"],
+                "number": r.get("number"),
+                "title": r.get("title", ""),
+                "url": r.get("url", ""),
+                "hold": _has_label(r, "hold"),
+                "ready": _has_label(r, "ready"),
+            }
+            for r in issue_feed["issues"]
+            if (r["repo"], "issue", r.get("number")) not in set_aside
+        ],
+        "unchecked": sorted(unchecked),
     }
 
 

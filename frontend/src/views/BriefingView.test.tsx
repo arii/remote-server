@@ -5,7 +5,6 @@ import type { BriefingResponse, LedgerEntry } from '../apiTypes';
 import {
   ACTIVITY_WINDOWS,
   actionableAttention,
-  actionableWorkflowLines,
   activityWindowSeconds,
   boardStatusForBranch,
   BriefingBody,
@@ -625,7 +624,7 @@ describe('actionable briefing (issue #839)', () => {
     );
   }
 
-  it('shows Review and Queue counts instead of an all-clear claim (issue #2054)', () => {
+  it('shows the Review count instead of an all-clear claim (issue #2054)', () => {
     const noop = () => {};
     const html = renderToStaticMarkup(
       <BriefingBody
@@ -635,11 +634,9 @@ describe('actionable briefing (issue #839)', () => {
         onOpenHistory={noop}
         onOpenReview={noop}
         openIssueCount={17}
-        queueCount={22}
       />,
     );
     expect(html).toContain('Review: 17 open issues');
-    expect(html).toContain('Queue: 22 items');
     expect(html).not.toContain('Nothing open');
     expect(html).not.toContain('briefing-clear');
   });
@@ -795,23 +792,16 @@ describe('actionable briefing (issue #839)', () => {
     expect(html).not.toContain('href=');
   });
 
-  it('filters non-required runs from actionable lines (issue #1109.1)', () => {
+  it('counts a failing console-e2e run instead of saying nothing is open', () => {
+    const line = '- failing: console-e2e on main (workflow_dispatch) — failed: console E2E';
     const data = briefing({
-      attention: ['Failing run: console-e2e on main (push) — likely cause: t'],
-      workflow_lines: [
-        '- failing: console-e2e on main (push) — failed: t',
-        '- failing: CI on main (push) — failed: t',
-      ],
+      attention: ['Failing run: console-e2e on main (workflow_dispatch) — likely cause: console E2E'],
+      workflow_lines: [line],
+      narrative: 'The top risk is console-e2e.',
     });
-    expect(actionableWorkflowLines(data)).toEqual(['- failing: CI on main (push) — failed: t']);
     expect(actionableAttention(data)).toEqual([]);
-    // A required failure on a console-e2e-named branch stays visible.
-    const branched = briefing({
-      workflow_lines: ['- failing: CI on console-e2e-flake-fix (push) — failed: t'],
-    });
-    expect(actionableWorkflowLines(branched)).toEqual([
-      '- failing: CI on console-e2e-flake-fix (push) — failed: t',
-    ]);
+    expect(briefingSummary(data)).toBe('1 failing run');
+    expect(renderBody(data)).not.toContain('Nothing open');
   });
 
   it('splits run URLs into View run links (issue #1109.4)', () => {

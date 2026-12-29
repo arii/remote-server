@@ -12,7 +12,7 @@ test('Now preserves settled spend below eight decimal places', async ({ page }) 
     },
   }));
   await page.goto('/');
-  await page.getByTestId('nav-now').click();
+  await page.getByTestId('now-system').locator('summary').first().click();
   await expect(page.getByTestId('now-twt').getByText('nebius: $0.000000001 · 1 unsettled', { exact: true })).toBeVisible();
 });
 
@@ -21,9 +21,9 @@ test('Now reports the live TwT ledger or an explicit outage', async ({ page }) =
   test.skip(!socket, 'Set TWT_UDS to the isolated TwT canary socket or an absent socket to test an outage');
   const gatewayAvailable = existsSync(socket!);
 
-  await page.goto('/');
   const response = page.waitForResponse((r) => r.url().endsWith('/api/system/twt/observability'));
-  await page.getByTestId('nav-now').click();
+  await page.goto('/');
+  await page.getByTestId('now-system').locator('summary').first().click();
   const section = page.getByTestId('now-twt');
   const result = await response;
   const report = await result.json();

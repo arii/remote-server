@@ -66,6 +66,8 @@ def parse_issue_number(val) -> int | None:
 class IssueList(BaseModel):
     repo: str = ""
     issues: list = Field(default_factory=list)
+    # repo=all only: repos whose issues could not be read.
+    unchecked: list[str] = Field(default_factory=list)
 
 
 class CreateIssueRequest(BaseModel):
@@ -289,29 +291,33 @@ def list_open_issues(repo: str) -> list:
 
 def rollup_issues() -> dict:
     """All-repos open-issue discovery: fan out per repo in parallel,
-    tagging each row with its repo. A repo whose gh read fails is skipped
-    (discovery degrades; the per-repo path still 500s loudly)."""
+    tagging each row with its repo. A repo whose gh read fails is named in
+    `unchecked`, so the caller can say so (the per-repo path 500s)."""
     import concurrent.futures
 
     repo_names = list_issue_repo_names()
 
-    def _fetch_repo(name: str) -> list[dict]:
+    def _fetch_repo(name: str) -> list[dict] | None:
         try:
             rows = list_open_issues(name)
         except Exception:
-            return []
+            return None
         if not isinstance(rows, list):
-            return []
+            return None
         return [{**row, "repo": name} for row in rows if isinstance(row, dict)]
 
     tagged = []
+    unchecked = []
     with concurrent.futures.ThreadPoolExecutor(
         max_workers=min(len(repo_names) or 1, 8)
     ) as ex:
-        for repo_rows in ex.map(_fetch_repo, repo_names):
-            tagged.extend(repo_rows)
+        for name, repo_rows in zip(repo_names, ex.map(_fetch_repo, repo_names)):
+            if repo_rows is None:
+                unchecked.append(name)
+            else:
+                tagged.extend(repo_rows)
 
-    return {"repo": ALL_ISSUES, "issues": tagged}
+    return {"repo": ALL_ISSUES, "issues": tagged, "unchecked": unchecked}
 
 
 @router.get("/issues", response_model=IssueList)

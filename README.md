@@ -11,7 +11,7 @@ a PR and deploying that image are separate steps.
 
 Open `/buttons/` for the React console (`frontend/`) backed by FastAPI
 (`backend/`). The navigation offers Chat, Now, History and Browser, with
-Review, Jobs, Queue and Briefing sections. Reads gather repository state;
+Review, Jobs and Briefing sections. Reads gather repository state;
 writes use validated backend actions and approval gates.
 
 - **Chat:** `/api/chat/stream` starts `backend/agents/deep_chat.py` and streams
@@ -83,10 +83,9 @@ The terminal image defaults to the published
 `.env.example` for pinning or local builds. Pulling an image alone does not
 replace a running container.
 
-## Issue coding and queue history
+## Issue coding
 
 Use the [cross-repo runbook](docs/xrepo-lane-runbook.md) to run approved issue coding with a CLI agent.
-The console Queue view reads existing history; it cannot enqueue or launch work.
 
 ## CI and local checks
 

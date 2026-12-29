@@ -1,6 +1,5 @@
 import type {
   BriefingResponse,
-  DispatchQueueResponse,
   JobRecord,
   JobsResponse,
   LedgerIntakeRow,
@@ -676,7 +675,7 @@ export function warmViewCaches(repo: string): Promise<void> {
  * Background precache for instant tab switches (issue #936): warm the
  * view-cache entry behind every nav destination on boot and on repo
  * switch, fire-and-forget, so the first visit to Chat, Briefing,
- * History, Review, Jobs, or Queue renders from cache instead of a
+ * History, Review or Jobs renders from cache instead of a
  * loading flash. Every read rides the shared cached fetches, so this
  * costs one request per endpoint and dedups against any view (or nav
  * badge refresh) fetching the same payload concurrently. Failures are
@@ -686,11 +685,9 @@ export function warmViewCaches(repo: string): Promise<void> {
  */
 export function prefetchTabPayloads(repo: string): Promise<void> {
   const reads: Array<Promise<unknown>> = [
-    fetchInbox(repo),
+    fetchInbox('all'),
     fetchJobs(),
     fetchLedger('all', 100),
-    fetchDispatchQueue(),
-    fetchAllIssues(),
   ];
   if (repo !== 'all') {
     reads.push(
@@ -739,6 +736,26 @@ export function fetchAttention(repo: string): Promise<import('./attentionTypes')
   );
 }
 
+export interface NowPr {
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  isDraft: boolean;
+  // Why it cannot merge yet; null when it is ready.
+  blocked: string | null;
+}
+
+export interface NowIssue {
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  // GitHub labels: hold is parked, ready can go to a coding agent.
+  hold: boolean;
+  ready: boolean;
+}
+
 export interface InboxFeed {
   repo: string;
   updated_at: number;
@@ -751,6 +768,11 @@ export interface InboxFeed {
     active: { id: string; action: string; started: number | null } | null;
     recent: Array<{ id: string; action: string; exit: number | null }>;
   };
+  // Filled for repo=all only: pull requests in "do next" order, open
+  // issues, and the repos that could not be read.
+  prs: NowPr[];
+  issues: NowIssue[];
+  unchecked: string[];
 }
 
 export function fetchInbox(repo: string): Promise<InboxFeed> {
@@ -1452,25 +1474,6 @@ export function fetchIssues(repo: string): Promise<IssueListResponse> {
     path,
     VIEW_CACHE_SHORT_TTL_MS,
     () => getJson<IssueListResponse>(path),
-  );
-}
-
-// Cross-repo open-issue discovery (issue #882): one tagged list
-// across every checkout, no picker switching.
-function fetchAllIssues(): Promise<IssueListResponse> {
-  const path = 'api/issues?repo=all';
-  return cachedViewFetch<IssueListResponse>(
-    path,
-    VIEW_CACHE_SHORT_TTL_MS,
-    () => getJson<IssueListResponse>(path),
-  );
-}
-
-// Cross-repo lane queue history.
-export function fetchDispatchQueue(): Promise<DispatchQueueResponse> {
-  const path = 'api/dispatch/queue';
-  return cachedViewFetch<DispatchQueueResponse>(path, VIEW_CACHE_SHORT_TTL_MS, () =>
-    getJson<DispatchQueueResponse>(path),
   );
 }
 

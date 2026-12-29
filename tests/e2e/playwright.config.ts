@@ -25,7 +25,6 @@ const webEnv: Record<string, string> = {
   BUTTONS_LEDGER_PATH: join(stateDir, 'ledger.jsonl'),
   BUTTONS_SNOOZE_PATH: join(stateDir, 'attention_snooze.json'),
   BUTTONS_DEFERRED_PATH: join(stateDir, 'deferred.json'),
-  BUTTONS_DISPATCH_QUEUE_PATH: join(stateDir, 'dispatch_queue.json'),
   BUTTONS_JOBS_RUNS_PATH: join(stateDir, 'jobs_runs.json'),
   BUTTONS_JOBS_SCHEDULE_PATH: join(stateDir, 'jobs_schedules.json'),
   BUTTONS_DIGEST_SCHEDULE_PATH: join(stateDir, 'digest_schedule.json'),

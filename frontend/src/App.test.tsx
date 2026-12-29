@@ -4,8 +4,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import App, { HEALTH_POLL_MS, NAV_ENTRIES, navPressed, RollupGate, singleFlight } from './App';
 import AgentDrawer, { pumpTurn } from './views/AgentDrawer';
-import InboxStrips from './views/InboxStrips';
-import type { AgentRun, InboxFeed, SystemHealthResponse } from './apiClient';
+import type { AgentRun, SystemHealthResponse } from './apiClient';
 import TriageHint from './components/TriageHint';
 import RepoPicker, { repoOptionLabel, repoRowSecondary } from './components/RepoPicker';
 import BriefingView, {
@@ -991,13 +990,10 @@ describe('merge relevance', () => {
 });
 
 describe('app', () => {
-  it('App opens on the conversation with the status strip (D5 chat-first)', () => {
+  it('App opens on Now', () => {
     const html = renderToStaticMarkup(<App />);
-    // Chat-first home: the conversation mounts by default; Now's
-    // loading state does not exist until the operator navigates.
-    expect(html).toContain('data-testid="chat-view"');
-    expect(html).not.toContain('data-testid="now-loading"');
-    expect(html).toContain('data-testid="status-strip"');
+    expect(html).toContain('data-testid="now-loading"');
+    expect(html).not.toContain('data-testid="chat-view"');
     expect(html).toContain('data-testid="repo-picker"');
     expect(html).toContain('for="repo-picker"');
     expect(html).not.toContain('data-testid="repo-chip"');
@@ -1037,7 +1033,7 @@ describe('app', () => {
     expect(html).not.toContain('aria-label="Sections"');
     expect(html).toContain('data-testid="topbar"');
     expect(html).not.toContain('data-testid="bottombar"');
-    for (const label of ['Now', 'Chat', 'Briefing', 'History', 'Review', 'Jobs', 'Queue']) {
+    for (const label of ['Now', 'Chat', 'Briefing', 'History', 'Review', 'Jobs']) {
       expect(html).toContain(`>${label}</button>`);
     }
     expect(html).toContain('data-testid="report-bug-header"');
@@ -1064,15 +1060,15 @@ describe('app', () => {
 
   it('navPressed lights exactly the visible destination (D5)', () => {
     const entry = (id: string) => NAV_ENTRIES.find((e) => e.id === id)!;
-    expect(NAV_ENTRIES.map((e) => e.id)).toEqual(['chat', 'now', 'history', 'browser', 'review', 'jobs', 'queue', 'briefing', 'ledger']);
+    expect(NAV_ENTRIES.map((e) => e.id)).toEqual(['chat', 'now', 'history', 'browser', 'review', 'jobs', 'briefing', 'ledger']);
     expect(navPressed('chat', null, entry('chat'))).toBe(true);
     expect(navPressed('browser', null, entry('browser'))).toBe(true);
     expect(navPressed('browser', null, entry('chat'))).toBe(false);
     expect(navPressed('chat', null, entry('now'))).toBe(false);
     expect(navPressed('now', null, entry('now'))).toBe(true);
-    expect(navPressed('chat', null, entry('queue'))).toBe(false);
+    expect(navPressed('chat', null, entry('jobs'))).toBe(false);
     for (const tab of ['chat', 'now', 'history', 'browser'] as const) {
-      for (const section of ['review', 'jobs', 'queue', 'briefing', 'ledger'] as const) {
+      for (const section of ['review', 'jobs', 'briefing', 'ledger'] as const) {
         expect(NAV_ENTRIES.filter((candidate) => navPressed(tab, section, candidate))).toEqual([entry(section)]);
       }
     }
@@ -1114,62 +1110,6 @@ describe('keyboard shortcuts (issue #808)', () => {
 
   it('closed cheatsheet renders nothing', () => {
     expect(renderToStaticMarkup(<ShortcutCheatsheet open={false} onClose={() => {}} />)).toBe('');
-  });
-});
-
-describe('inbox strips', () => {
-  const feed: InboxFeed = {
-    repo: 'remote-server',
-    updated_at: 1,
-    attention: [],
-    merge_ready: {
-      count: 2,
-      top: [
-        { number: 12, title: 'Fix it' },
-        { number: 13, title: 'Ship it' },
-      ],
-    },
-    runs: {
-      active: { id: 'abc', action: 'run-td', started: 1 },
-      recent: [{ id: 'def', action: 'logs', exit: 0 }],
-    },
-  };
-
-  it('renders actionable PR rows and the active-run strip without repeating the Review preview', () => {
-    const html = renderToStaticMarkup(
-      <InboxStrips
-        feed={feed}
-        repo="r"
-        deferred={[]}
-        onDeferredChange={() => {}}
-        onOpenReview={() => {}}
-        onOpenJobs={() => {}}
-      />,
-    );
-    expect(html).not.toContain('Ready to merge');
-    expect(html).toContain('>Review</button>');
-    expect(html).toContain('#12 Fix it');
-    expect(html).toContain('data-testid="inbox-active-run"');
-    expect(html).toContain('Active: run-td');
-  });
-
-  it.each([0, 2])('renders nothing without actionable rows even if the summary count is %i', (count) => {
-    const empty: InboxFeed = {
-      ...feed,
-      merge_ready: { count, top: [] },
-      runs: { active: null, recent: [] },
-    };
-    const html = renderToStaticMarkup(
-      <InboxStrips
-        feed={empty}
-        repo="r"
-        deferred={[]}
-        onDeferredChange={() => {}}
-        onOpenReview={() => {}}
-        onOpenJobs={() => {}}
-      />,
-    );
-    expect(html).toBe('');
   });
 });
 
@@ -1258,7 +1198,7 @@ describe('p2 a11y batch', () => {
   it('loading states across views use role=status', () => {
     const noop = () => {};
     expect(renderToStaticMarkup(
-      <NowView repo="r" health={null} reportContext="" onAskAgent={noop} onOpenTab={noop}
+      <NowView repo="r" health={null} reportContext="" onAskAgent={noop} onOpenTab={noop} onOpenHistoryQuery={noop}
         onViewDiff={noop} onOpenChat={noop}
         onRepoAction={async () => { throw new Error('Unexpected action in loading-state test'); }} />,
     )).toContain('data-testid="now-loading" role="status"');
