@@ -328,6 +328,15 @@ function sevClass(severity: string): string {
   return 'sev sev-info';
 }
 
+// The pill says the severity in a word. The internal kind
+// ("failing-run") is not shown: the title already says what failed.
+function sevLabel(severity: string): string {
+  const s = severity.toLowerCase();
+  if (s === 'crit' || s === 'critical') return 'critical';
+  if (s === 'warn' || s === 'warning') return 'warning';
+  return 'info';
+}
+
 export function ReportDialog({
   initialBody,
   availableLabels = [],
@@ -944,7 +953,7 @@ export function AttentionRow({
         </h3>
       </div>
       <p className="row-meta">
-        {item.kind} · <span className={sevClass(item.severity)}>{item.severity}</span>
+        <span className={sevClass(item.severity)}>{sevLabel(item.severity)}</span>
         {' · '}
         <span title={formatStamp(item.created_at)}>
           {relativeStamp(item.created_at)}
@@ -1059,7 +1068,7 @@ export function AttentionGroupRow({
             {group.title} ×{group.items.length}
           </h3>
           <span className="row-meta">
-            {group.kind} · <span className={sevClass(group.severity)}>{group.severity}</span>
+            <span className={sevClass(group.severity)}>{sevLabel(group.severity)}</span>
             {' · '}
             {groupSeenText(group)}
           </span>
