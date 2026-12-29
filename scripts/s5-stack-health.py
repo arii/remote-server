@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -159,6 +160,50 @@ def twt_receipts(socket_path):
     return {}
 
 
+SPEND_LIMIT_KEYS = ("TWT_DAILY_BUDGET_USD", "TWT_SESSION_CAP_USD")
+
+
+def read_env_file(path):
+    """KEY=VALUE pairs from an env file. A later key replaces an earlier."""
+    pairs = {}
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        pairs[key.strip()] = value.strip().strip("'\"")
+    return pairs
+
+
+def twt_spend_limits(root):
+    """The spend limits the twt service will start with: the tracked
+    defaults, then the untracked twt.env on top, as Compose loads them.
+    The day cap is the only limit on hosted chat spend, so a typo in
+    it should fail a check and not wait to be noticed on a bill."""
+    root = Path(root)
+    settings = read_env_file(root / "twt.defaults.env")
+    override = root / "twt.env"
+    if override.exists():
+        settings.update(read_env_file(override))
+    limits = {}
+    for key in SPEND_LIMIT_KEYS:
+        raw = settings.get(key, "")
+        try:
+            value = float(raw)
+        except ValueError:
+            value = math.nan
+        if not math.isfinite(value) or value <= 0:
+            raise CheckFailure(
+                f"{key} must be a dollar amount above 0; fix it in twt.env and recreate twt"
+            )
+        limits[key] = value
+    if limits["TWT_SESSION_CAP_USD"] > limits["TWT_DAILY_BUDGET_USD"]:
+        raise CheckFailure(
+            "TWT_SESSION_CAP_USD is above TWT_DAILY_BUDGET_USD; fix it in twt.env and recreate twt"
+        )
+    return {}
+
+
 def terminal_parity():
     result = subprocess.run(
         ["node", "terminal/check-boomtick-parity.cjs"],
@@ -267,6 +312,8 @@ def main():
             checks[name] = {"status": "blocked", "diagnostic": "OAuth refresh failed"}
     run_check(checks, "twt_models", lambda: twt_health(args.twt_socket))
     run_check(checks, "twt_receipts", lambda: twt_receipts(args.twt_socket))
+    # Run from the repo root, as the Buttons probe and the runbook do.
+    run_check(checks, "twt_spend_limits", lambda: twt_spend_limits("."))
     run_check(checks, "terminal_td_mcp_parity", terminal_parity)
     healthy = all(check["status"] == "ok" for check in checks.values())
     if args.json:

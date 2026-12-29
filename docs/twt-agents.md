@@ -23,7 +23,7 @@ Configure provider credentials in the untracked `twt.env` (mode 0600).
 The tracked `twt.defaults.env` enables Groq, NVIDIA, OpenRouter, SambaNova,
 Cloudflare, Google, and Nebius, and sets a $5.00 UTC-day cap
 (`TWT_DAILY_BUDGET_USD`) and a $1.00 session cap (`TWT_SESSION_CAP_USD`).
-A key set in `twt.env` replaces the default. TwT reserves each paid attempt
+A key set in `twt.env` replaces the default. Both caps must be dollar amounts above 0, and the session cap must not exceed the day cap: the stack health probe (`scripts/s5-stack-health.py`, shown on Now as TwT) fails its `twt_spend_limits` check otherwise. One key is the exception: `OPENAI_API_KEY` comes from the stack's `.env` through Compose's `environment`, which beats both files, so set it in `.env` and not in `twt.env`. TwT reserves each paid attempt
 against the configured UTC-day cap before dispatch, and refuses one whose cost
 it cannot bound. That cap is the only spending limit on chats through the TwT
 socket: `NEBIUS_SPEND_CAP_USD` covers direct Nebius and OpenRouter calls, and
