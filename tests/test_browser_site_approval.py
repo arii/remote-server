@@ -171,7 +171,11 @@ class BrowserSiteApprovalTest(unittest.TestCase):
             (urllib.request, "urlopen", urlopen),
             (browser_view, "CDPBridge", Chrome),
             (browser_view, "_grid_live_session", lambda: "session-1"),
-            (deep_chat, "build_model", lambda prefer=None: (model, spec)),
+            (
+                deep_chat,
+                "build_model",
+                lambda prefer=None, session_id=None: (model, spec),
+            ),
         ):
             self.enterContext(patch.object(target, name, value))
 

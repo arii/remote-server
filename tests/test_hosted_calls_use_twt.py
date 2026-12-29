@@ -24,6 +24,16 @@ class ChatCloud(unittest.TestCase):
         self.assertEqual(chat.CHAT_PREFER["cloud"], "twt")
         self.assertNotIn("nebius", chat.CHAT_PREFER.values())
 
+    def test_a_chat_names_its_thread_to_twt(self):
+        from backend.shared import model_router
+
+        spec = {"provider": "twt", "model": "default", "base_url": "http://twt/v1"}
+        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "unused"}):
+            named, _ = model_router.build_chat_model(dict(spec), session_id="t-1")
+            bare, _ = model_router.build_chat_model(dict(spec))
+        self.assertEqual(named.default_headers, {"X-Session-Id": "t-1"})
+        self.assertFalse(bare.default_headers)
+
 
 class Narrator(unittest.TestCase):
     def narrate(self, post):
@@ -44,13 +54,16 @@ class Narrator(unittest.TestCase):
     def test_twt_narrates_and_files_the_gateway_receipt(self):
         seen = []
 
-        def post(url, payload, timeout):
-            seen.append((url, payload["model"]))
+        def post(url, payload, timeout, headers):
+            seen.append((url, payload["model"], headers))
             return REPLY, HEADERS
 
         text, rows = self.narrate(post)
         self.assertEqual(text, "Deploy failed.")
-        self.assertEqual(seen, [("http://twt/v1/chat/completions", "default")])
+        url, route, sent = seen[0]
+        self.assertEqual((url, route), ("http://twt/v1/chat/completions", "default"))
+        self.assertRegex(sent["X-Session-Id"], r"^briefing-\d{4}-\d\d-\d\d$")
+        self.assertEqual(sent["X-Max-Cost-Usd"], "0.02")
         self.assertEqual(len(rows), 1)
         row = rows[0]
         self.assertEqual((row["script"], row["provider"]), ("briefing", "twt"))
@@ -59,7 +72,7 @@ class Narrator(unittest.TestCase):
         self.assertEqual(meta["model_name"], "openai/gpt-oss-120b")
 
     def test_gateway_outage_gives_no_intro_and_no_other_call(self):
-        def post(url, payload, timeout):
+        def post(url, payload, timeout, headers):
             raise ConnectionError("no socket")
 
         with self.assertLogs(briefing.logger, "WARNING") as logs:
