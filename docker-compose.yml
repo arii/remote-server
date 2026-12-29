@@ -353,6 +353,10 @@ services:
       # Who may call this API from inside the Compose network (#2017):
       # the terminal directly, and Caddy when it forwards for the OAuth
       # proxy. Other services get 403. See backend/core/service_boundary.py.
+      # Model pins and prices live on the data volume, so an edit with
+      # `python3 -m backend.shared.model_registry` survives a rebuild
+      # (#2008). Until the file exists, readers use the built-in seed.
+      MODEL_REGISTRY_DB: /var/lib/buttons/model_registry.sqlite3
       BUTTONS_BOUNDARY_PROXY: caddy
       BUTTONS_BOUNDARY_PROXY_CLIENTS: oauth2-proxy
       BUTTONS_BOUNDARY_DIRECT: terminal
