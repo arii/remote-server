@@ -15,7 +15,7 @@ Environment (all optional)::
     TD_BIN             maintenance entrypoint, shlex-split (default
                        "python3 -m dev_tools.maintenance").
                        The installed CLI must support --preview-url; when it is
-                       stale (see docs/follow-ups.md section 3) point at a
+                       stale, point at a
                        checkout, e.g. TD_BIN="python3 -m dev_tools.maintenance"
                        with TD_CWD=/srv/repos/boomtick/cli.
     TD_CWD             working directory for TD_BIN (default: none)

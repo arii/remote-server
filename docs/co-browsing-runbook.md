@@ -60,7 +60,7 @@ so the viewer shows the post-handoff state. See the
 ## Interpreting failures
 
 - Stage `ENV_MISSING` on `td_impact` mentioning stale td: reinstall
-  or repin td (see `docs/follow-ups.md` §3), or export `TD_BIN` /
+  or repin td, or export `TD_BIN` /
   `TD_CWD` as above.
 - `pause_halts` / `resume_refresh` HTTP errors: the backend is down
   or unreachable — `docker compose ps`, then check buttons health.

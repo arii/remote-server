@@ -217,14 +217,6 @@ RUN TWT_UDS=/run/twt/gateway.sock pi --no-mcp --list-models strong \
 COPY terminal/pi-config/APPEND_SYSTEM.md /root/.pi/agent/APPEND_SYSTEM.md
 COPY terminal/pi-config/AGENTS.md /root/.pi/agent/AGENTS.md
 
-# Cross-repo BoomTick skills auto-discovery for CLI coding agents (agy, kiro-cli)
-# regardless of cwd (/srv/remote-server vs /srv/repos/*). Targets resolve through
-# the /srv/repos bind mount at runtime (see docker-compose.yml).
-RUN mkdir -p /root/.agents/skills \
- && for skill in issue-coder agent-ledger-intake actions-health-check add-boomtick-review; do \
-      ln -sfn "/srv/repos/boomtick/.agents/skills/${skill}" "/root/.agents/skills/${skill}"; \
-    done
-
 WORKDIR /srv/remote-server
 EXPOSE 7681
 # CMD comes from docker-compose.yml: ttyd <flags> zellij attach --create main

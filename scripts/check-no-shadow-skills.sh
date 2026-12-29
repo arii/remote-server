@@ -30,7 +30,7 @@ except Exception:
     pass
 PY
     git -C "$ROOT" ls-files .agents/skills 2>/dev/null | cut -d/ -f3
-    find "$CANONICAL" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null
+    find "$CANONICAL" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null || true
   } | sort -u
 )"
 

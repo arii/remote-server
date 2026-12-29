@@ -97,7 +97,6 @@ tap. Coordinate lanes before editing Ask/Suggest/chat-stream code
 ## 6. Conventions (repo-wide, non-negotiable)
 
 - Single-user box, GitHub OAuth edge; secrets stay in `.env`, never in code.
-- Commit authorship and PR flow per `docs/agent-guide.md`; no force-push to
-  shared branches; no history rewrites.
+- No force-push to shared branches; no history rewrites.
 - `gh-data` volume persists `gh` auth; `BROWSER_MCP_HOME` persists the
   BrowserMCP daemon identity — don't move either.

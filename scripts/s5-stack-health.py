@@ -9,17 +9,13 @@ import sys
 from collections import Counter
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
-from ledger_post import (
-    DEFAULT_SHEET_ID,
-    DEFAULT_TOKEN_PATH,
-    INTAKE_TAB,
-    access_token,
-    require_container_on_s5,
-)
-
+DEFAULT_SHEET_ID = "1UGejaFVAPUhNaJS34pBFgfp5m2Lz_n4DkD64EMFzm0U"
+DEFAULT_TOKEN_PATH = "/srv/remote-server/gdocs-access/token.json"
+DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token"
+INTAKE_TAB = "Form Responses 1"
 INBOX_ID = "1Ilt0n4MxgWBbuiMEYul0Mt0yJwJp28jHHAHS3kbB-K4"
 TRACKER_ID = "1O9GiOpbFNJwDxJXkTX9LvOFEEAOM6TBCrcHOokkmHjc"
 TIMEOUT = 15
@@ -27,6 +23,42 @@ TIMEOUT = 15
 
 class CheckFailure(Exception):
     """A diagnostic safe to print without exposing response data."""
+
+
+def require_container_on_s5() -> None:
+    """Fail loudly if invoked directly on the S5 host outside Docker."""
+    if (
+        not os.path.exists("/.dockerenv")
+        and os.path.exists("/home/ari/remote-server/docker-compose.yml")
+        and os.environ.get("S5_ALLOW_HOST_EXEC") != "1"
+    ):
+        raise SystemExit(
+            "Refusing to run on the S5 host outside Docker. "
+            "Run inside remote-terminal-1 instead: "
+            "docker exec remote-terminal-1 bash -c 'cd /srv/remote-server && ...'"
+        )
+
+
+def access_token(token_path: str) -> str:
+    """Mint a fresh access token from the refresh token in an authorized-user file."""
+    with open(token_path) as handle:
+        info = json.load(handle)
+    body = urlencode(
+        {
+            "client_id": info["client_id"],
+            "client_secret": info["client_secret"],
+            "refresh_token": info["refresh_token"],
+            "grant_type": "refresh_token",
+        }
+    ).encode()
+    request = Request(
+        info.get("token_uri") or DEFAULT_TOKEN_URI, data=body, method="POST"
+    )
+    with urlopen(request, timeout=TIMEOUT) as response:
+        token = json.load(response).get("access_token")
+    if not token:
+        raise RuntimeError("token refresh returned no access_token")
+    return token
 
 
 def google_get(url, token):

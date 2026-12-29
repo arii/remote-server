@@ -12,20 +12,15 @@ repo per context (proven `deep-agent/triage_fanout.py`).
 
 ## What's installed
 
-- `.agents/skills/` — 22 LangChain skills provisioned from
-  `langchain-ai/langchain-skills` (integrity hashes in
-  `skills-lock.json`, enforced by `scripts/verify-skills.sh`).
-  Covers Deep Agents, LangChain, LangGraph,
-  middleware/memory/persistence, RAG, eval engineering, and quickstarts.
+- `.agents/skills/` — the three skills in `skills-lock.json`
+  (`chrome-extensions`, `impeccable`, `karpathy-guidelines`), with
+  integrity hashes enforced by `scripts/verify-skills.sh`.
 - Both are **untracked by design** (see `.gitignore`): they live on the
   host checkout, so container recreates are safe, but a fresh clone
   needs them reinstalled from the source repo. Never commit them.
   After (re)installing, run `bash scripts/verify-skills.sh` as the
   post-install step — it fails on hash mismatch, missing, or unknown
   skills.
-- Start with the `ecosystem-primer` skill (framework selection), then a
-  language quickstart (`langchain-python-quickstart`,
-  `deepagents-python-quickstart`, or the TypeScript equivalents).
 
 ## Skills integrity
 
@@ -69,7 +64,6 @@ Bump procedure (intentionally update a skill + re-pin):
 - The BoomTick MCP `repo` override convention still applies: derive
   `owner/repo` from cwd, pass `"repo"` explicitly off the default, never
   `null` (see `AGENTS.md`).
-- Agent commits attribute to `onasafari` per `docs/agent-guide.md`.
 - Secrets live only in `.env` (git-ignored). No key material in skills,
   prompts, or docs.
 
