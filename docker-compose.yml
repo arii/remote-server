@@ -568,7 +568,7 @@ services:
     # running in prod at pin time (was :latest) — byte-identical, no upgrade.
     # Upgrade: run the candidate, smoke opening /code in a browser,
     # then bump tag+digest together and note old/new versions in the PR.
-    image: codercom/code-server:4.144.0@sha256:b9e8056bb74bd0c4f90284c7559eddeccd38400cfedc28e64c9d3ca50fef1f83
+    image: codercom/code-server:4.144.0-39@sha256:bd9a1a6dc28aab740d50b6e72dddf79454b5260d05acb1f4a63f8d0517773726
     command:
       - --auth
       - none
