@@ -8,6 +8,16 @@ updates:
     directory: "/terminal"
     schedule:
       interval: "weekly"
+  # Digest-pinned bases of the Buttons image and the images Compose
+  # pulls (issue #2021): a new digest arrives as a reviewed PR.
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "docker-compose"
+    directory: "/"
+    schedule:
+      interval: "weekly"
   # SHA-pinned agent workflows (issue #529): this entry makes action bumps
   # (including boomtick SHAs) arrive as reviewed PRs — verify the boomtick
   # diff before merging. Batched into one PR per cycle (issue #1081).
