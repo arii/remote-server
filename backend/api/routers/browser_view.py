@@ -1696,7 +1696,9 @@ async def self_test():
             got.append((time.monotonic(), len(params["data"])))
 
         await bridge.start_screencast(on_frame)
-        await bridge.navigate("http://caddy:8080/buttons/")
+        # A page the shared browser may load: it is not on Caddy's
+        # network and Buttons refuses it everything but this (#2017).
+        await bridge.navigate("http://buttons:8000" + PROFILE_PROBE_FIXTURE)
         await asyncio.sleep(3)
         # Screencast is repaint-driven: force continuous visual change.
         await bridge.call(

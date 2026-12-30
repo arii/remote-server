@@ -21,7 +21,9 @@ what).
   exists, else opens its own. First input pauses the agent.
 - `AGENT_API` (default `http://buttons:8000/api/agent`)
 - `PREVIEW_URL` (default `http://caddy:8080/buttons/` — the console
-  itself, the meaningful visual-audit target)
+  itself). Since #2017 the shared browser is not on Caddy's network
+  and cannot load that default: set `PREVIEW_URL` to a page the
+  browser can reach.
 - `TD_BIN` + `TD_CWD` (default `td`; installed td 0.19.2+
   ships `--preview-url`, verified 6/6 PASS 2026-11-06 — only point
   at a checkout if the installed td regresses:
