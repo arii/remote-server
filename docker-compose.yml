@@ -31,6 +31,8 @@ services:
   # TLS edge + GitHub OAuth gate. Terminates TLS itself with Ari's existing
   # Let's Encrypt certs (mounted read-only from the host certbot dir).
   oauth2-proxy:
+    networks:
+      - operator
     # Pinned to v7.15.2, not the old v7.9.0: CVE-2026-41059 lets
     # 7.5.0-7.15.1 with --reverse-proxy + skip-auth rules be bypassed
     # via a spoofed X-Forwarded-Uri header, and the webhook below
@@ -90,6 +92,16 @@ services:
   # Browser terminal: ttyd (xterm.js) running zellij (phone-friendly multiplexer).
   # Closing the browser tab "detaches"; reopening re-attaches to the live session.
   terminal:
+    networks:
+      operator:
+        aliases:
+          - terminal-operator # ttyd binds to this address only
+      models:
+        aliases:
+          - terminal-models
+      browsing:
+        aliases:
+          - terminal-browsing
     build:
       context: .
       dockerfile: terminal/Dockerfile
@@ -108,11 +120,16 @@ services:
         # loudly itself and reruns cleanly by hand.
         bash /srv/remote-server/scripts/setup-hermes.sh \
           || echo "WARNING: Hermes provision failed; terminal continues without Hermes (issue #2025)"
-        exec ttyd "$$@"
+        # ttyd has no login of its own, so it listens only on the
+        # operator network, where Caddy is. The browser and Ollama
+        # share other networks with this container and cannot open the
+        # shell (#2017).
+        addr="$$(getent hosts terminal-operator | cut -d' ' -f1)"
+        [ -n "$$addr" ] || { echo "FATAL: terminal has no address on the operator network" >&2; exit 1; }
+        exec ttyd --interface="$$addr" "$$@"
       - --
     command:
       - --port=7681
-      - --interface=0.0.0.0
       - --writable # ttyd >= 1.7.5 is READ-ONLY by default; without this the shell is view-only
       - --max-clients=1 # single active browser connection at a time; takeover via button
       - -I
@@ -242,7 +259,7 @@ services:
       skills-provisioner:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:7681/ > /dev/null"]
+      test: ["CMD-SHELL", "curl -fsS \"http://$$(getent hosts terminal-operator | cut -d' ' -f1):7681/\" > /dev/null"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -279,6 +296,8 @@ services:
   # Local LLM inference, CPU-only. Loopback-published only.
   # Active since 2026-10-27 for Pi (see docs/pi-setup.md).
   ollama:
+    networks:
+      - models
     # Pinned 2026-11-04 (#478): digest of ollama 0.40.12, the version
     # running in prod at pin time (was :latest) — byte-identical, no upgrade.
     # Upgrade: run the candidate, smoke `ollama list` + one chat completion,
@@ -318,6 +337,10 @@ services:
   # against the host daemon, and compose resolves relative paths
   # against the project directory as seen by the CLI.
   buttons:
+    networks:
+      - operator
+      - models
+      - browsing
     build:
       context: .
       dockerfile: Dockerfile
@@ -353,13 +376,16 @@ services:
       # Who may call this API from inside the Compose network (#2017):
       # the terminal directly, and Caddy when it forwards for the OAuth
       # proxy. Other services get 403. See backend/core/service_boundary.py.
+      # The terminal shares three networks with Buttons and Docker's
+      # name lookup gives one address per name, so it is named once
+      # per network.
+      BUTTONS_BOUNDARY_PROXY: caddy
+      BUTTONS_BOUNDARY_PROXY_CLIENTS: oauth2-proxy
+      BUTTONS_BOUNDARY_DIRECT: terminal-operator,terminal-models,terminal-browsing
       # Model pins and prices live on the data volume, so an edit with
       # `python3 -m backend.shared.model_registry` survives a rebuild
       # (#2008). Until the file exists, readers use the built-in seed.
       MODEL_REGISTRY_DB: /var/lib/buttons/model_registry.sqlite3
-      BUTTONS_BOUNDARY_PROXY: caddy
-      BUTTONS_BOUNDARY_PROXY_CLIENTS: oauth2-proxy
-      BUTTONS_BOUNDARY_DIRECT: terminal
       BROWSER_PROFILE_DIR: /data/shared-browser/agent
       # GitHub webhook HMAC secret (see .env.example). Empty/unset =
       # webhook endpoint refuses everything (fail closed).
@@ -449,6 +475,8 @@ services:
 
   # Internal router: oauth2-proxy -> caddy -> terminal (/) / buttons (/buttons) / code-server (/code).
   caddy:
+    networks:
+      - operator
     image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
     volumes:
@@ -509,6 +537,8 @@ services:
   # routed at /browser*); agents drive it over CDP (:4444). Replaces
   # the decommissioned browserless head.
   browser:
+    networks:
+      - browsing
     # Pinned 2026-11-06: digest of selenium/standalone-chromium at
     # Solution-A bring-up (was :latest) — byte-identical, no upgrade.
     image: selenium/standalone-chromium@sha256:d0e779c70b1a656007100111274aebef9e40075a24bb6c138de2025de092e1b3
@@ -564,17 +594,26 @@ services:
   # --auth none: the GitHub OAuth gate is the boundary, same as ttyd.
   # Mounts repos checkouts, stack checkout, and persistent config/extensions volumes.
   code-server:
+    networks:
+      operator:
+        aliases:
+          - code-server-operator # code-server binds to this address only
+      models:
     # Pinned 2026-11-04 (#478): digest of code-server 4.144.0, the version
     # running in prod at pin time (was :latest) — byte-identical, no upgrade.
     # Upgrade: run the candidate, smoke opening /code in a browser,
     # then bump tag+digest together and note old/new versions in the PR.
     image: codercom/code-server:4.144.0-39@sha256:bd9a1a6dc28aab740d50b6e72dddf79454b5260d05acb1f4a63f8d0517773726
-    command:
-      - --auth
-      - none
-      - --bind-addr
-      - 0.0.0.0:8080
-      - /srv/repos
+    # Like ttyd, code-server has no login here, so it listens only on
+    # the operator network. Ollama shares the models network with this
+    # container and cannot open the editor (#2017).
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        addr="$$(getent hosts code-server-operator | cut -d' ' -f1)"
+        [ -n "$$addr" ] || { echo "FATAL: code-server has no address on the operator network" >&2; exit 1; }
+        exec /usr/bin/entrypoint.sh --auth none --bind-addr "$$addr:8080" /srv/repos
     volumes:
       - ${HOST_HOME:-/home/ari}/repos:/srv/repos
       - .:/srv/remote-server
@@ -593,7 +632,7 @@ services:
     expose:
       - "8080" # compose network only; ingress is via oauth2-proxy -> caddy (/code)
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/ > /dev/null"]
+      test: ["CMD-SHELL", "curl -fsS \"http://$$(getent hosts code-server-operator | cut -d' ' -f1):8080/\" > /dev/null"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -612,6 +651,8 @@ services:
     restart: unless-stopped
 
   twt:
+    networks:
+      - twt
     build:
       context: https://github.com/arii/boomtick.git#main:tokens-with-taste
       dockerfile: Dockerfile
@@ -635,6 +676,8 @@ services:
   # sync. This syncs at start and every 12 hours. A failed sync exits 1
   # after 10 minutes, so the restart count shows it.
   twt-sync:
+    networks:
+      - twt
     image: remote-twt:local
     user: "1000:1000"
     env_file:
@@ -656,6 +699,22 @@ services:
     depends_on:
       - twt
     restart: unless-stopped
+
+# One network per kind of traffic, so a service reaches only what it
+# uses (#2017). Docker networks are all-or-nothing between members, so
+# ttyd and code-server also bind to their operator address only, and
+# Buttons checks every caller (backend/core/service_boundary.py).
+#   operator  the signed-in way in: oauth2-proxy -> caddy -> terminal,
+#             code-server, buttons. The terminal calls Buttons here.
+#   models    Ollama and its three users.
+#   browsing  the shared browser and the two services that drive it.
+#   twt       the gateway and its sync job. Callers use its socket.
+# skills-provisioner names no network and stays alone on the default.
+networks:
+  operator:
+  models:
+  browsing:
+  twt:
 
 volumes:
   ollama-data:

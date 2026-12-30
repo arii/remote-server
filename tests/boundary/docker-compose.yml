@@ -1,14 +1,21 @@
 # Throwaway project for scripts/check-service-boundary.sh (#2017). The
 # service names match the real stack, because the boundary tells
-# callers apart by name. oauth2-proxy, terminal and browser are idle
-# containers the script sends requests from.
+# callers apart by name, and so do the networks. oauth2-proxy, browser
+# and ollama are idle containers the script sends requests from.
+# terminal and code-server answer on their operator address only, the
+# way ttyd and code-server do in the real stack.
 x-caller: &caller
   image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
   command: ["sleep", "infinity"]
   stop_grace_period: 1s
 
+x-listener: &listener
+  image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+  stop_grace_period: 1s
+
 services:
   buttons:
+    networks: [operator, models, browsing]
     image: python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
     working_dir: /src
     volumes:
@@ -17,7 +24,7 @@ services:
       PYTHONDONTWRITEBYTECODE: "1"
       BUTTONS_BOUNDARY_PROXY: caddy
       BUTTONS_BOUNDARY_PROXY_CLIENTS: oauth2-proxy
-      BUTTONS_BOUNDARY_DIRECT: terminal
+      BUTTONS_BOUNDARY_DIRECT: terminal-operator,terminal-models,terminal-browsing
     command:
       - sh
       - -ec
@@ -35,6 +42,41 @@ services:
     volumes:
       - ../../caddy/Caddyfile:/etc/caddy/Caddyfile:ro
     stop_grace_period: 1s
-  oauth2-proxy: *caller
-  terminal: *caller
-  browser: *caller
+    networks: [operator]
+  oauth2-proxy:
+    <<: *caller
+    networks: [operator]
+  browser:
+    <<: *caller
+    networks: [browsing]
+  ollama:
+    <<: *caller
+    networks: [models]
+  terminal:
+    <<: *listener
+    networks:
+      operator:
+        aliases: [terminal-operator]
+      models:
+        aliases: [terminal-models]
+      browsing:
+        aliases: [terminal-browsing]
+    command:
+      - sh
+      - -ec
+      - exec caddy respond --listen "$$(getent hosts terminal-operator | cut -d' ' -f1):7681" --body shell
+  code-server:
+    <<: *listener
+    networks:
+      operator:
+        aliases: [code-server-operator]
+      models:
+    command:
+      - sh
+      - -ec
+      - exec caddy respond --listen "$$(getent hosts code-server-operator | cut -d' ' -f1):8080" --body editor
+
+networks:
+  operator:
+  models:
+  browsing:

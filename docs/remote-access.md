@@ -229,30 +229,44 @@ The consequences:
   trust (only used for admin VPN, not the terminal path); GitHub's own
   security.
 
-## Inside the Compose network (issue #2017)
+## Inside the Compose stack (issue #2017)
 
-The OAuth gate guards the public way in. Inside the Compose network
-every service could also reach `buttons:8000` directly, and Buttons
-holds the Docker socket. A page open in the shared browser could send
-requests there.
+The OAuth gate guards the public way in. Inside the stack three things
+keep a service from reaching what it does not use.
 
-Buttons now serves a request only when it comes from Buttons itself,
-from the terminal, or from Caddy forwarding for the OAuth proxy or the
-terminal. Any other service gets 403, also when it goes through
-`caddy:8080`. `/health` and the profile probe's static page stay open.
-The rule is `backend/core/service_boundary.py`, switched on by three
-`BUTTONS_BOUNDARY_*` variables in `docker-compose.yml`.
+1. Four networks in `docker-compose.yml`, one per kind of traffic:
 
-Check it on a throwaway project, not the live stack:
-`bash scripts/check-service-boundary.sh` (9 callers, about 20 seconds).
+   | Network | Members | For |
+   |---|---|---|
+   | `operator` | oauth2-proxy, caddy, terminal, code-server, buttons | The signed-in way in, and the terminal's calls to Buttons |
+   | `models` | ollama, terminal, code-server, buttons | Local model calls |
+   | `browsing` | browser, terminal, buttons | Driving the shared browser |
+   | `twt` | twt, twt-sync | The gateway's own outbound calls. Callers use its socket |
 
-Still open on the same network:
+2. ttyd and code-server have no login of their own, so each listens
+   only on its `operator` address. The browser and Ollama share other
+   networks with the terminal and get no reply from `terminal:7681`.
 
-- The terminal's ttyd (`terminal:7681`) and code-server have no check
-  of their own, so another service can reach them directly or through
-  `caddy:8080`. The terminal is a root shell with the Docker socket.
-- Callers are told apart by source address. A container that can forge
-  addresses on the bridge could pass as the terminal.
+3. Buttons checks every caller. It serves a request only when it comes
+   from Buttons itself, from the terminal, or from Caddy forwarding for
+   the OAuth proxy or the terminal. Any other service gets 403.
+   `/health` and the profile probe's static page stay open. The rule is
+   `backend/core/service_boundary.py`, switched on by three
+   `BUTTONS_BOUNDARY_*` variables in `docker-compose.yml`.
+
+The shared browser can no longer open the console at `caddy:8080`: it
+is not on that network.
+
+Check all of it on a throwaway project, not the live stack:
+`bash scripts/check-service-boundary.sh` (22 requests, about 25 seconds).
+
+Still open:
+
+- The terminal, code-server and Buttons share the `operator` network,
+  so each can reach the other two and Caddy. All three are operator
+  tools, and Buttons still refuses code-server.
+- Buttons tells callers apart by source address. A container that can
+  forge addresses on a bridge it is on could pass as the terminal.
 
 ## What I could not verify
 
