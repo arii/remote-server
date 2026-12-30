@@ -252,6 +252,23 @@ def checkout_dirs(
     return candidates
 
 
+def checkouts_with_remote() -> list[str]:
+    """Names of the checkouts that can be on GitHub, sorted. Read from the
+    git config, not by running git. A .git that is broken or was never
+    given a remote is left out; a worktree's .git file is kept."""
+    names = []
+    for name, path in checkout_dirs():
+        if (path / ".git").is_dir():
+            try:
+                config = (path / ".git" / "config").read_text(errors="replace")
+            except OSError:
+                continue
+            if "[remote " not in config:
+                continue
+        names.append(name)
+    return sorted(names)
+
+
 def list_repos(
     repos_dir: Path | str | None = None, stack_dir: Path | str | None = None, run=None
 ) -> list[dict[str, Any]]:
