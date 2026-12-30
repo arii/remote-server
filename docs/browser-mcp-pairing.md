@@ -51,3 +51,7 @@ remaining stable across container recreates without tracking container IPs.
 - One browser at a time: a second Chrome (e.g. phone + laptop) replaces the
   first; the replaced one gets the connection back when the other goes away.
 - The daemon exits after 10 idle minutes; agents respawn it on next use.
+  Until an agent uses the browser, the status check answers 502.
+- `browser-relay` shows `Exited` after the terminal was recreated without
+  it: run `docker compose up -d terminal browser-relay`. Always recreate
+  the two together (`scripts/check-terminal-recreate.sh` checks this).

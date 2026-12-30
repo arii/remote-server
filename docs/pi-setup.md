@@ -203,7 +203,7 @@ mkdir -p ~/repos
 grep -q github.com ~/.ssh/known_hosts || ssh-keyscan github.com >> ~/.ssh/known_hosts
 cd ~/repos && git clone git@github.com:arii/boomtick.git
 # add BOOMTICK_GITHUB_TOKEN=<fine-grained PAT, repo scope> to .env
-docker compose pull terminal && docker compose up -d terminal
+docker compose pull terminal && docker compose up -d terminal browser-relay
 # Shared MCP config and skill links are generated automatically at terminal startup.
 ```
 
