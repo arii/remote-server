@@ -22,6 +22,7 @@ validator (#1253) and refuses to run an invalid skill.
 from __future__ import annotations
 
 from backend.browser_safety import (
+    BrowserDriverError,
     HumanWheelPaused,
     require_human_not_driving as _require_human_not_driving,
 )
@@ -91,6 +92,9 @@ def _perform(driver, action: str, kwargs: dict, trace: dict) -> str:
     except HumanWheelPaused:
         trace["executed"] = False
         raise
+    except BrowserDriverError as exc:
+        trace["executed"] = False
+        return f"driver refused: {exc}"
     except Exception as exc:
         return f"driver failed: {exc}"
     return ""

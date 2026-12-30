@@ -21,6 +21,8 @@ os.environ.update(
     DEEP_AGENT_STATE_DIR=STATE,
     DEEP_AGENT_JOB_STATE_DIR=STATE,
     BROWSER_ACTIVITY_FILE=os.path.join(STATE, "activity.jsonl"),
+    BROWSER_RUNS_FILE=os.path.join(STATE, "runs.jsonl"),
+    AGENT_CONTROL_STATE_FILE=os.path.join(STATE, "control.json"),
 )
 
 from fastapi import FastAPI  # noqa: E402
@@ -29,10 +31,12 @@ from langchain_core.language_models.chat_models import BaseChatModel  # noqa: E4
 from langchain_core.messages import AIMessage  # noqa: E402
 from langchain_core.outputs import ChatGeneration, ChatResult  # noqa: E402
 
-from backend import proposals  # noqa: E402
+from backend import proposals, skill_replay  # noqa: E402
 from backend.agents import deep_chat  # noqa: E402
 from backend.api.routers import browser_drive, browser_view  # noqa: E402
+from backend.browser_safety import BrowserDriverError  # noqa: E402
 from backend.shared import browser_origins  # noqa: E402
+from backend import skill_drivers  # noqa: E402
 
 REPO = "arii/remote-server"
 PROMPT = base64.b64encode(b"Fill in the form in my browser.").decode()
@@ -320,6 +324,41 @@ class BrowserSiteApprovalTest(unittest.TestCase):
         res = self.server.post("/api/browser/drive", json=body)
         self.assertEqual(res.status_code, 403)
         self.assertIn(GITHUB, res.json()["detail"])
+        self.assertEqual(self.events, [])
+
+    def test_grid_skill_driver_uses_the_same_session_gate(self):
+        driver = skill_drivers.GridCDPDriver()
+        with self.assertRaises(BrowserDriverError):
+            driver.type_text("no session")
+        driver = skill_drivers.GridCDPDriver(self.thread)
+        with self.assertRaises(BrowserDriverError):
+            driver.type_text("not approved")
+        self.assertEqual(self.events, [])
+
+        browser_origins.approve(self.thread, GITHUB)
+        driver.type_text("hello")
+        self.assertEqual(self.events, [("type", "hello")])
+
+    def test_replay_marks_a_driver_refusal_as_not_executed(self):
+        result = skill_replay.run_skill(
+            {
+                "skill": "approval-gate",
+                "version": 1,
+                "source_url": GITHUB,
+                "steps": [
+                    {
+                        "n": 1,
+                        "action": "type",
+                        "selector": "[data-testid='name']",
+                        "value": "hello",
+                        "check": {"type": "value_equals", "expected": "hello"},
+                    }
+                ],
+            },
+            skill_drivers.GridCDPDriver(self.thread),
+        )
+        self.assertFalse(result["passed"])
+        self.assertFalse(result["steps"][0]["executed"])
         self.assertEqual(self.events, [])
 
     def test_tools_built_without_a_thread_refuse_input(self):
