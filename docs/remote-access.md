@@ -249,24 +249,25 @@ keep a service from reaching what it does not use.
 
 3. Buttons checks every caller. It serves a request only when it comes
    from Buttons itself, from the terminal, or from Caddy forwarding for
-   the OAuth proxy or the terminal. Any other service gets 403.
-   `/health` and the profile probe's static page stay open. The rule is
-   `backend/core/service_boundary.py`, switched on by three
-   `BUTTONS_BOUNDARY_*` variables in `docker-compose.yml`.
+   the OAuth proxy or the terminal, and the operator caller presents the
+   shared Basic-auth credential. OAuth2-Proxy injects that credential
+   after login; terminal clients send it directly. Any other service gets
+   403, even with a valid credential. `/health` and the profile probe's
+   static page stay open. The rule is `backend/core/service_boundary.py`,
+   switched on by four `BUTTONS_BOUNDARY_*` variables in
+   `docker-compose.yml`.
 
 The shared browser can no longer open the console at `caddy:8080`: it
 is not on that network.
 
 Check all of it on a throwaway project, not the live stack:
-`bash scripts/check-service-boundary.sh` (22 requests, about 25 seconds).
+`bash scripts/check-service-boundary.sh` (26 requests, about 25 seconds).
 
 Still open:
 
 - The terminal, code-server and Buttons share the `operator` network,
   so each can reach the other two and Caddy. All three are operator
   tools, and Buttons still refuses code-server.
-- Buttons tells callers apart by source address. A container that can
-  forge addresses on a bridge it is on could pass as the terminal.
 
 ## What I could not verify
 

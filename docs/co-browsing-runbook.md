@@ -20,6 +20,10 @@ what).
   backend), which attaches to the live agent session when one
   exists, else opens its own. First input pauses the agent.
 - `AGENT_API` (default `http://buttons:8000/api/agent`)
+- `BUTTONS_BOUNDARY_TOKEN` — the shared operator Basic-auth password.
+  The preflight sends it only on Buttons API requests; other agent
+  clients must use the deployment's authenticated ingress or send the
+  same credential directly.
 - `PREVIEW_URL` (default `http://caddy:8080/buttons/` — the console
   itself). Since #2017 the shared browser is not on Caddy's network
   and cannot load that default: set `PREVIEW_URL` to a page the

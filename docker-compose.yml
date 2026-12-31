@@ -74,6 +74,7 @@ services:
       OAUTH2_PROXY_CLIENT_ID: ${OAUTH2_PROXY_CLIENT_ID}
       OAUTH2_PROXY_CLIENT_SECRET: ${OAUTH2_PROXY_CLIENT_SECRET}
       OAUTH2_PROXY_COOKIE_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET}
+      OAUTH2_PROXY_BASIC_AUTH_PASSWORD: ${BUTTONS_BOUNDARY_TOKEN:-}
       OAUTH2_PROXY_GITHUB_USER: ${GITHUB_USER:?GITHUB_USER must be set to your GitHub username (see .env.example)}
       OAUTH2_PROXY_REDIRECT_URL: ${OAUTH2_PROXY_REDIRECT_URL}
     ports:
@@ -241,6 +242,7 @@ services:
       # CDP sessions. The service must exist; there is no fail-safe.
       BROWSER_ENDPOINT: http://browser:4444
       AGENT_API: http://buttons:8000/api/agent
+      BUTTONS_BOUNDARY_TOKEN: ${BUTTONS_BOUNDARY_TOKEN:-}
       # Same pause-state file as buttons (#1104); /tmp is per-container
       # and would split-brain the pause across the takeover boundary.
       AGENT_CONTROL_STATE_FILE: /var/lib/buttons/agent_control_state.json
@@ -375,13 +377,15 @@ services:
       BROWSER_GRID_URL: http://browser:4444
       # Who may call this API from inside the Compose network (#2017):
       # the terminal directly, and Caddy when it forwards for the OAuth
-      # proxy. Other services get 403. See backend/core/service_boundary.py.
+      # proxy, with the shared operator credential. Other services get
+      # 403. See backend/core/service_boundary.py.
       # The terminal shares three networks with Buttons and Docker's
       # name lookup gives one address per name, so it is named once
       # per network.
       BUTTONS_BOUNDARY_PROXY: caddy
       BUTTONS_BOUNDARY_PROXY_CLIENTS: oauth2-proxy
       BUTTONS_BOUNDARY_DIRECT: terminal-operator,terminal-models,terminal-browsing
+      BUTTONS_BOUNDARY_TOKEN: ${BUTTONS_BOUNDARY_TOKEN:-}
       # Model pins and prices live on the data volume, so an edit with
       # `python3 -m backend.shared.model_registry` survives a rebuild
       # (#2008). Until the file exists, readers use the built-in seed.

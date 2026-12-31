@@ -486,7 +486,8 @@ def action_steps(action, repo, gh, td_cwd, td_argv=None):
                 "--build buttons"
             ),
             exec_argv(
-                "for i in $(seq 1 30); do if curl -sf "
+                "for i in $(seq 1 30); do if curl -sf --basic "
+                '--user "terminal:${BUTTONS_BOUNDARY_TOKEN}" '
                 "http://buttons:8000/api/status >/dev/null; "
                 "then echo buttons up; exit 0; fi; sleep 2; done; "
                 "HOST_HOME=/home/ari HOME=/home/ari docker compose "
