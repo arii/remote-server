@@ -10,6 +10,8 @@ Environment (all optional)::
     BROWSER_HTTP       Selenium Grid base URL (default http://browser:4444).
                        The headed browser service must exist; no fail-safe.
     AGENT_API          agent-control API base (default http://buttons:8000/api/agent)
+    BUTTONS_BOUNDARY_TOKEN
+                       shared Basic-auth password for Buttons API calls
     PREVIEW_URL        page the visual audit loads (default
                        http://caddy:8080/buttons/ -- the console itself)
     TD_BIN             maintenance entrypoint, shlex-split (default
@@ -27,6 +29,7 @@ tool is missing (playwright/td) or the stack is unreachable.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shlex
@@ -46,6 +49,14 @@ TD_CWD = os.environ.get("TD_CWD") or None
 REPO = os.environ.get("REPO", "/srv/remote-server")
 
 
+def _operator_headers():
+    token = os.environ.get("BUTTONS_BOUNDARY_TOKEN", "")
+    if not token:
+        return {}
+    credential = base64.b64encode(f"terminal:{token}".encode()).decode("ascii")
+    return {"Authorization": f"Basic {credential}"}
+
+
 class CheckFailed(Exception):
     """A stage ran and its assertion did not hold."""
 
@@ -54,9 +65,12 @@ class MissingTool(Exception):
     """A stage cannot run: dependency or service unreachable."""
 
 
-def http_get(url, timeout=10):
+def http_get(url, timeout=10, *, operator=False):
+    request = (
+        urllib.request.Request(url, headers=_operator_headers()) if operator else url
+    )
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        with urllib.request.urlopen(request, timeout=timeout) as resp:
             return resp.status, resp.read()
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read()
@@ -64,10 +78,11 @@ def http_get(url, timeout=10):
         raise MissingTool(f"{url} unreachable: {exc}")
 
 
-def http_post(url, timeout=10):
-    req = urllib.request.Request(
-        url, data=b"{}", method="POST", headers={"Content-Type": "application/json"}
-    )
+def http_post(url, timeout=10, *, operator=False):
+    headers = {"Content-Type": "application/json"}
+    if operator:
+        headers.update(_operator_headers())
+    req = urllib.request.Request(url, data=b"{}", method="POST", headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.status, resp.read()
@@ -77,12 +92,15 @@ def http_post(url, timeout=10):
         raise MissingTool(f"{url} unreachable: {exc}")
 
 
-def http_post_json(url, payload, timeout=25):
+def http_post_json(url, payload, timeout=25, *, operator=False):
+    headers = {"Content-Type": "application/json"}
+    if operator:
+        headers.update(_operator_headers())
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
         method="POST",
-        headers={"Content-Type": "application/json"},
+        headers=headers,
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -240,7 +258,7 @@ def stage_screenshot_integrity(png_path):
 
 
 def _agent_state():
-    status, body = http_get(AGENT_API.rstrip("/") + "/state")
+    status, body = http_get(AGENT_API.rstrip("/") + "/state", operator=True)
     if status != 200:
         raise CheckFailed(f"agent state HTTP {status}")
     return json.loads(body.decode("utf-8"))
@@ -249,7 +267,7 @@ def _agent_state():
 def stage_pause_halts():
     """Stage 4: POST pause flips the shared state the pipeline honors
     (the wait itself is covered by tests/test_co_browsing_pause.py)."""
-    status, _ = http_post(AGENT_API.rstrip("/") + "/pause")
+    status, _ = http_post(AGENT_API.rstrip("/") + "/pause", operator=True)
     if status != 200:
         raise CheckFailed(f"pause HTTP {status}")
     state = _agent_state()
@@ -263,7 +281,7 @@ def stage_pause_halts():
 def stage_resume_refresh():
     """Stage 5: POST resume returns to RUNNING with a re-snapshot
     scheduled (fresh DOM before the next automated action)."""
-    status, _ = http_post(AGENT_API.rstrip("/") + "/resume")
+    status, _ = http_post(AGENT_API.rstrip("/") + "/resume", operator=True)
     if status != 200:
         raise CheckFailed(f"resume HTTP {status}")
     state = _agent_state()
@@ -392,13 +410,13 @@ def stage_chat_drive():
     the fix. Navigates to the neutral console page — the same page
     a fresh viewer starts on — never an arbitrary site."""
     base = _browser_base()
-    status, body = http_get(base + "/state")
+    status, body = http_get(base + "/state", operator=True)
     if status != 200:
         raise CheckFailed(f"browser state HTTP {status}")
     seen = json.loads(body.decode("utf-8"))
     if "human_driving" not in seen or "agent_state" not in seen:
         raise CheckFailed(f"browser state shape changed: {sorted(seen)}")
-    status, body = http_get(base + "/snapshot")
+    status, body = http_get(base + "/snapshot", operator=True)
     if status == 409:
         raise MissingTool(
             "no shared Grid session — open the drawer viewer (or "
@@ -411,7 +429,7 @@ def stage_chat_drive():
         if key not in snap:
             raise CheckFailed(f"snapshot missing {key}: {sorted(snap)}")
     status, body = http_post_json(
-        base + "/drive", {"op": "navigate", "url": PREVIEW_URL}
+        base + "/drive", {"op": "navigate", "url": PREVIEW_URL}, operator=True
     )
     if status == 409:
         raise CheckFailed(f"drive refused on a live session: {body[:160]!r}")

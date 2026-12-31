@@ -19,7 +19,9 @@
 
 	handle /code* {
 		uri strip_prefix /code
-		reverse_proxy code-server:8080
+		reverse_proxy code-server:8080 {
+			header_up -Authorization
+		}
 	}
 
 	# CDP-direct shared viewer: raw screencast over one websocket +

@@ -25,6 +25,7 @@ services:
       BUTTONS_BOUNDARY_PROXY: caddy
       BUTTONS_BOUNDARY_PROXY_CLIENTS: oauth2-proxy
       BUTTONS_BOUNDARY_DIRECT: terminal-operator,terminal-models,terminal-browsing
+      BUTTONS_BOUNDARY_TOKEN: ${BUTTONS_BOUNDARY_TOKEN:-boundary-test-token}
     command:
       - sh
       - -ec
@@ -54,6 +55,8 @@ services:
     networks: [models]
   terminal:
     <<: *listener
+    environment:
+      BUTTONS_BOUNDARY_TOKEN: ${BUTTONS_BOUNDARY_TOKEN:-boundary-test-token}
     networks:
       operator:
         aliases: [terminal-operator]

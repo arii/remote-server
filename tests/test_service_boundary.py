@@ -1,5 +1,6 @@
 """Only the proxy and the terminal may call the Buttons API (#2017)."""
 
+import base64
 import os
 import unittest
 from unittest import mock
@@ -17,6 +18,11 @@ ADDRESSES = {
     "terminal": {"172.18.0.4"},
 }
 BROWSER = "172.18.0.6"
+TOKEN = "test-token"
+AUTH_HEADERS = {
+    "Authorization": "Basic "
+    + base64.b64encode(f"terminal:{TOKEN}".encode()).decode("ascii")
+}
 
 
 def client(peer, addresses=ADDRESSES):
@@ -41,9 +47,10 @@ def client(peer, addresses=ADDRESSES):
         proxy=["caddy"],
         proxy_clients=["oauth2-proxy"],
         direct=["terminal"],
+        token=TOKEN,
         resolve=lambda name: set(addresses.get(name, ())),
     )
-    return TestClient(app, client=(peer, 50000))
+    return TestClient(app, client=(peer, 50000), headers=AUTH_HEADERS)
 
 
 def post(peer, forwarded=None):
@@ -107,6 +114,7 @@ class Settings(unittest.TestCase):
         service_boundary.PROXY_ENV,
         service_boundary.PROXY_CLIENTS_ENV,
         service_boundary.DIRECT_ENV,
+        service_boundary.TOKEN_ENV,
     )
 
     def settings(self, **env):
@@ -117,13 +125,15 @@ class Settings(unittest.TestCase):
     def test_off_when_nothing_is_set(self):
         self.assertIsNone(self.settings())
 
-    def test_reads_all_three(self):
+    def test_reads_all_four(self):
         got = self.settings(
             BUTTONS_BOUNDARY_PROXY="caddy",
             BUTTONS_BOUNDARY_PROXY_CLIENTS="oauth2-proxy",
             BUTTONS_BOUNDARY_DIRECT="terminal, hrm",
+            BUTTONS_BOUNDARY_TOKEN=TOKEN,
         )
         self.assertEqual(got["direct"], ("terminal", "hrm"))
+        self.assertEqual(got["token"], TOKEN)
 
     def test_a_half_set_boundary_refuses_to_start(self):
         with self.assertRaises(ValueError):
