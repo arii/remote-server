@@ -168,8 +168,32 @@ async def _receiving_frames(bridge, body: DriveRequest, table: dict, top: str) -
     return [*frames, None]
 
 
+def _session_refusal(body: DriveRequest) -> str:
+    if not body.thread_id.strip():
+        return (
+            "REJECTED: browser input requires the chat or Browser drawer "
+            "session id in thread_id; no input was sent."
+        )
+    return ""
+
+
+def _origins_refusal(body: DriveRequest, origins: list[str]) -> str:
+    for origin in origins:
+        if not browser_origins.is_approved(body.thread_id, origin):
+            return (
+                "REJECTED: the human has not approved typing and clicking on "
+                f"{origin} for this session, or the approval has ended. Ask "
+                "the human to approve it out of band; chat callers can call "
+                f"propose_action(kind='browser', origin='{origin}') once, "
+                "then STOP and wait."
+            )
+    return ""
+
+
 async def _site_refusal(bridge, body: DriveRequest) -> str:
-    """Why the thread may not send this input right now, or ""."""
+    """Why the session may not send this input right now, or ""."""
+    if refusal := _session_refusal(body):
+        return refusal
     try:
         tree = (await bridge.call("Page.getFrameTree"))["frameTree"]
         table = _frame_table(tree)
@@ -183,15 +207,61 @@ async def _site_refusal(bridge, body: DriveRequest) -> str:
             "REJECTED: cannot tell which site would receive the input, so "
             f"it is not allowed ({str(exc)[:200]})"
         )
-    for origin in origins:
-        if not browser_origins.is_approved(body.thread_id, origin):
-            return (
-                "REJECTED: the human has not approved typing and clicking on "
-                f"{origin} in this chat, or the approval has ended. Call "
-                f"propose_action(kind='browser', origin='{origin}') once, "
-                "then STOP and wait."
-            )
-    return ""
+    return _origins_refusal(body, origins)
+
+
+def _receiving_frames_sync(bridge, body: DriveRequest, table: dict, top: str) -> list:
+    if body.op == "click":
+        hit = bridge.call("DOM.getNodeForLocation", {"x": body.x, "y": body.y})
+        node = bridge.call("DOM.describeNode", {"backendNodeId": hit["backendNodeId"]})[
+            "node"
+        ]
+        frame_id = node.get("frameId") or hit.get("frameId") or top
+        return [frame_id if frame_id in table else None]
+    frames = []
+    frame_id = top
+    for _ in range(FRAME_DEPTH_MAX):
+        world = bridge.call(
+            "Page.createIsolatedWorld", {"frameId": frame_id, "worldName": "site-gate"}
+        )
+        focused = bridge.call(
+            "Runtime.evaluate",
+            {
+                "expression": "document.activeElement",
+                "contextId": world["executionContextId"],
+            },
+        )["result"]
+        if not focused.get("objectId"):
+            return frames
+        node = bridge.call("DOM.describeNode", {"objectId": focused["objectId"]})[
+            "node"
+        ]
+        frame_id = node.get("frameId")
+        if not frame_id:
+            return frames
+        if frame_id not in table:
+            return [*frames, None]
+        frames.append(frame_id)
+    return [*frames, None]
+
+
+def _site_refusal_sync(bridge, body: DriveRequest) -> str:
+    if refusal := _session_refusal(body):
+        return refusal
+    try:
+        tree = bridge.call("Page.getFrameTree")["frameTree"]
+        table = _frame_table(tree)
+        top = tree["frame"]["id"]
+        frames = [top, *_receiving_frames_sync(bridge, body, table, top)]
+        if None in frames:
+            return OTHER_SITE_FRAME
+        origins = list(dict.fromkeys(_frame_origin(table, f) for f in frames))
+    except Exception as exc:
+        return (
+            "REJECTED: cannot tell which site would receive the input, so "
+            f"it is not allowed ({str(exc)[:200]})"
+        )
+    return _origins_refusal(body, origins)
 
 
 @contextlib.asynccontextmanager

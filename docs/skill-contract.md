@@ -96,9 +96,13 @@ The Grid profile path must also be valid inside the browser container.
 
 ## Driver interface
 
-`backend.skill_drivers.get_driver()` selects the configured driver. There is no
-automatic switch to another backend on failure. Implement this synchronous
-`BrowserDriver` protocol; `check_driver(driver)` reports missing methods:
+`backend.skill_drivers.get_driver(session_id="operator-session")` selects the
+configured driver. The operator approves sites separately with
+`backend.shared.browser_origins.approve(session_id, origin)`; skill code must not
+approve its own input. Grid click/type/key calls use the gated drive route, and
+local Playwright uses the same CDP frame check. There is no automatic switch to
+another backend on failure. Implement this synchronous `BrowserDriver` protocol;
+`check_driver(driver)` reports missing methods:
 
 ```python
 class Driver:
@@ -169,6 +173,7 @@ from backend import skill_patch, skill_runs, skill_store
 from backend.api.routers import browser_view
 from backend.skill_drivers import PlaywrightDriver
 from backend.skill_format import validate_skill
+from backend.shared import browser_origins
 
 started = time.monotonic()
 root = Path(tempfile.mkdtemp(prefix="skill-demo-", dir=Path.home()))
@@ -177,7 +182,9 @@ os.environ.update(BROWSER_DATA_DIR=str(root),
     BROWSER_NOTES_FILE=str(root / "notes.md"),
     BROWSER_SKILLS_DIR=str(root / "skills"),
     BROWSER_RUNS_FILE=str(root / "runs.jsonl"),
-    AGENT_CONTROL_STATE_FILE=str(root / "control.json"))
+    AGENT_CONTROL_STATE_FILE=str(root / "control.json"),
+    DEEP_AGENT_STATE_DIR=str(root),
+    DEEP_AGENT_JOB_STATE_DIR=str(root))
 doc = Path("docs/skill-contract.md").read_text()
 skill = json.loads(doc.split("```json\n", 1)[1].split("\n```", 1)[0])
 assert not validate_skill(skill)
@@ -185,7 +192,9 @@ expected_values = [step["value"] for step in skill["steps"] if step["action"] ==
 url = skill["source_url"]
 fixture = Path("tests/fixtures/browser/form.html").read_text()
 changed, blocked = False, []
-driver = PlaywrightDriver(headless=True)
+session_id = "skill-contract-demo"
+browser_origins.approve(session_id, browser_origins.origin_of_url(url))
+driver = PlaywrightDriver(headless=True, session_id=session_id)
 try:
     page = driver._ensure()
     def serve(route):

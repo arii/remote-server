@@ -21,7 +21,9 @@ import asyncio
 import os
 from typing import Protocol, runtime_checkable
 
-from backend.browser_safety import BrowserDriverError
+from fastapi import HTTPException
+
+from backend.browser_safety import BrowserDriverError, require_human_not_driving
 
 
 @runtime_checkable
@@ -59,14 +61,14 @@ def check_driver(driver) -> list:
 DRIVERS = ("grid", "playwright")
 
 
-def get_driver(name: str | None = None):
-    """Build the configured driver. One config line swaps it:
+def get_driver(name: str | None = None, session_id: str = ""):
+    """Build the configured driver. Input needs the operator's session id:
     BROWSER_DRIVER=grid|playwright (default grid)."""
     which = (name or os.environ.get("BROWSER_DRIVER", "grid")).strip()
     if which == "grid":
-        return GridCDPDriver()
+        return GridCDPDriver(session_id)
     if which == "playwright":
-        return PlaywrightDriver()
+        return PlaywrightDriver(session_id=session_id)
     raise BrowserDriverError(
         f"unknown driver {which!r}; want one of {', '.join(DRIVERS)}"
     )
@@ -75,6 +77,9 @@ def get_driver(name: str | None = None):
 class GridCDPDriver:
     """Drive the S5 shared Grid session. Attach-only: raises
     BrowserDriverError when no shared session exists."""
+
+    def __init__(self, session_id: str = ""):
+        self.session_id = session_id
 
     def _acquire(self):
         from backend.api.routers import browser_view
@@ -118,6 +123,19 @@ class GridCDPDriver:
             if owned is not None:
                 browser_view._viewer_release(owned)
 
+    def _input(self, op, **kwargs):
+        from backend.api.routers import browser_drive
+
+        body = browser_drive.DriveRequest(op=op, thread_id=self.session_id, **kwargs)
+        if refusal := browser_drive._session_refusal(body):
+            raise BrowserDriverError(refusal)
+        try:
+            return asyncio.run(browser_drive.drive(body))
+        except BrowserDriverError:
+            raise
+        except HTTPException as exc:
+            raise BrowserDriverError(str(exc.detail)) from exc
+
     def snapshot(self) -> dict:
         from backend.api.routers import browser_drive
 
@@ -140,22 +158,13 @@ class GridCDPDriver:
         self._run(go)
 
     def click(self, x: int, y: int) -> None:
-        async def go(bridge):
-            await bridge.click(x, y)
-
-        self._run(go)
+        self._input("click", x=x, y=y)
 
     def type_text(self, text: str) -> None:
-        async def go(bridge):
-            await bridge.type_text(text)
-
-        self._run(go)
+        self._input("type", text=text)
 
     def key(self, key: str) -> None:
-        async def go(bridge):
-            await bridge.key(key, key)
-
-        self._run(go)
+        self._input("key", key=key, code=key)
 
     def wheel(self, x: int, y: int, dx: int, dy: int) -> None:
         async def go(bridge):
@@ -164,16 +173,26 @@ class GridCDPDriver:
         self._run(go)
 
 
+class _PlaywrightBridge:
+    def __init__(self, session):
+        self.session = session
+
+    def call(self, method, params=None):
+        return self.session.send(method, params or {})
+
+
 class PlaywrightDriver:
     """Local Chromium via Playwright. Headed when BROWSER_HEADLESS=0."""
 
-    def __init__(self, headless: bool | None = None):
+    def __init__(self, headless: bool | None = None, session_id: str = ""):
         if headless is None:
             headless = os.environ.get("BROWSER_HEADLESS", "1") != "0"
         self.headless = headless
+        self.session_id = session_id
         self._pw = None
         self._browser = None
         self._page = None
+        self._cdp = None
 
     def _ensure(self):
         if self._page is not None:
@@ -190,6 +209,7 @@ class PlaywrightDriver:
         self._pw = sync_playwright().start()
         self._browser = self._pw.chromium.launch(headless=self.headless)
         self._page = self._browser.new_page()
+        self._cdp = self._page.context.new_cdp_session(self._page)
         self._snapshot_js = browser_drive.SNAPSHOT_JS
         return self._page
 
@@ -203,7 +223,17 @@ class PlaywrightDriver:
                         handle.stop()
                 except Exception:
                     pass
-        self._browser = self._pw = self._page = None
+        self._browser = self._pw = self._page = self._cdp = None
+
+    def _check_input(self, op, **kwargs):
+        from backend.api.routers import browser_drive
+
+        self._ensure()
+        require_human_not_driving()
+        body = browser_drive.DriveRequest(op=op, thread_id=self.session_id, **kwargs)
+        refusal = browser_drive._site_refusal_sync(_PlaywrightBridge(self._cdp), body)
+        if refusal:
+            raise BrowserDriverError(refusal)
 
     def snapshot(self) -> dict:
         page = self._ensure()
@@ -225,6 +255,7 @@ class PlaywrightDriver:
 
     def click(self, x: int, y: int) -> None:
         try:
+            self._check_input("click", x=x, y=y)
             page = self._ensure()
             page.mouse.click(x, y)
             page.evaluate("void 0")
@@ -233,12 +264,14 @@ class PlaywrightDriver:
 
     def type_text(self, text: str) -> None:
         try:
+            self._check_input("type", text=text)
             self._ensure().keyboard.type(text)
         except Exception as exc:
             raise BrowserDriverError(f"type failed: {exc}") from exc
 
     def key(self, key: str) -> None:
         try:
+            self._check_input("key", key=key, code=key)
             self._ensure().keyboard.press(key)
         except Exception as exc:
             raise BrowserDriverError(f"key failed: {exc}") from exc
