@@ -10,7 +10,7 @@
 # 1.0 LTS line or newer, langchain-core is pinned explicitly (not left
 # to transitive resolution), no langchain-community catch-all (dedicated
 # langchain-* integration packages only).
-deepagents==0.7.57
+deepagents==0.7.58
 langchain==1.7.1
 langchain-core==1.9.7
 langchain-openai==1.8.11
