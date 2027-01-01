@@ -17,6 +17,7 @@ Briefing reads are NOT ledgered: reads are not actions.
 import json
 import logging
 import os
+import sqlite3
 import subprocess
 import threading
 import time
@@ -33,7 +34,6 @@ from backend.core.env_config import (
 )
 from backend.core.intake_risk import risk_categories
 from backend.core.validation import require_confirm, validate_repo_name
-from backend.exec import turn_engine
 from backend.shared import ledger as run_ledger
 from backend.shared import local_model, model_registry, model_router
 from backend.shared import twt_transport
@@ -53,10 +53,10 @@ logger = logging.getLogger(__name__)
 # failure degrades to data-without-prose (today's briefing).
 #
 # Cutoff story: local-first. BRIEFING_NARRATOR takes
-# "ollama:<model>" (default when unset: ASK_MODEL or qwen3:8b) or
-# "twt" as an explicit metered opt-in; "off" disables. Unknown values
-# disable. "twt" sends the call to the TwT gateway, which picks the
-# model, holds the budget and prices the call. No langchain in backend/.
+# "ollama:<model>" (default when unset: ASK_MODEL or the current briefing
+# registry pin) or "twt" as an explicit metered opt-in; "off" disables.
+# Unknown values disable. "twt" sends the call to the TwT gateway, which picks
+# the model, holds the budget and prices the call. No langchain in backend/.
 NARRATOR_ENV = "BRIEFING_NARRATOR"
 # The gateway refuses a TwT intro that could cost more than this. The
 # intro stays on the default route: on 2026-12-29 the fast route
@@ -121,10 +121,6 @@ NARRATOR_SKIP_KEYS = frozenset(
     {"narrative", "narrative_at", "narrative_mode", "cached", "stale", "generated_at"}
 )
 DEFAULT_NARRATOR_OLLAMA_URL = "http://ollama:11434"
-# The one default model name (D2): turn_engine owns it.
-DEFAULT_NARRATOR_OLLAMA_MODEL = (
-    model_registry.pin_for("briefing") or turn_engine.DEFAULT_MODEL
-)
 
 
 class Briefing(BaseModel):
@@ -569,6 +565,24 @@ def _narrator_env(name: str, default: str = "") -> str:
     return val
 
 
+def _ollama_narrator_spec(model: str = "") -> dict | None:
+    try:
+        resolved = (
+            model or _narrator_env("ASK_MODEL") or model_registry.pin_for("briefing")
+        )
+    except (OSError, sqlite3.Error) as exc:
+        logger.error("briefing: model registry unavailable: %s", exc)
+        return None
+    if not resolved:
+        logger.error("briefing: ASK_MODEL or a briefing registry pin is required")
+        return None
+    return {
+        "provider": "ollama",
+        "model": resolved,
+        "base_url": _narrator_env("OLLAMA_URL", DEFAULT_NARRATOR_OLLAMA_URL),
+    }
+
+
 def narrator_spec() -> dict | None:
     """Parse BRIEFING_NARRATOR into {provider, model, base_url}.
 
@@ -577,22 +591,14 @@ def narrator_spec() -> dict | None:
     """
     raw = _narrator_env(NARRATOR_ENV)
     if not raw:
-        return {
-            "provider": "ollama",
-            "model": _narrator_env("ASK_MODEL", DEFAULT_NARRATOR_OLLAMA_MODEL),
-            "base_url": _narrator_env("OLLAMA_URL", DEFAULT_NARRATOR_OLLAMA_URL),
-        }
+        return _ollama_narrator_spec()
     text = raw.strip()
     low = text.lower()
     if low in NARRATOR_OFF_VALUES:
         return None
     if low == "ollama" or low.startswith("ollama:"):
         model = text.split(":", 1)[1].strip() if ":" in text else ""
-        return {
-            "provider": "ollama",
-            "model": model or _narrator_env("ASK_MODEL", DEFAULT_NARRATOR_OLLAMA_MODEL),
-            "base_url": _narrator_env("OLLAMA_URL", DEFAULT_NARRATOR_OLLAMA_URL),
-        }
+        return _ollama_narrator_spec(model)
     if low == "twt":
         # The gateway picks the model from its live catalog at send.
         return {

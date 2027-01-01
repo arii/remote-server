@@ -77,10 +77,16 @@ class TestCutoffDrill(unittest.TestCase):
     def test_narrator_default_is_ollama(self):
         from backend.api.routers.briefing import narrator_prompt, narrator_spec
 
-        with mock.patch.dict(os.environ, {}, clear=True):
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.object(
+                model_router.model_registry, "pin_for", return_value="local-test"
+            ),
+        ):
             spec = narrator_spec()
         self.assertIsNotNone(spec)
         self.assertEqual(spec["provider"], "ollama")
+        self.assertEqual(spec["model"], "local-test")
         prompt = narrator_prompt(
             {"repo": "x", "attention": [], "narrative": "stale prose"}
         )
@@ -127,36 +133,30 @@ class TestCutoffDrill(unittest.TestCase):
             mock.patch.dict(os.environ, {"OLLAMA_STRICT": "1"}, clear=True),
             mock.patch.object(model_router, "ollama_reachable", return_value=True),
             mock.patch.object(model_router, "_catalog_model") as catalog,
+            mock.patch.object(
+                model_router.model_registry, "pin_for", return_value="local-test"
+            ),
         ):
             for prefer in (None, "ollama"):
                 with self.subTest(prefer=prefer):
                     spec = model_router.resolve_llm(prefer=prefer)
                     self.assertEqual(spec["provider"], "ollama")
-                    self.assertEqual(
-                        spec["model"], model_router._default_ollama_model()
-                    )
+                    self.assertEqual(spec["model"], "local-test")
         catalog.assert_not_called()
 
-    def test_catalog_model_requires_live_presence_before_using_seed(self):
-        with (
-            mock.patch.object(
-                model_router.model_registry,
-                "best_model_for_provider",
-                return_value="registry-seed",
-            ),
-            mock.patch.object(
-                model_router,
-                "_live_catalog",
-                return_value=[
-                    {
-                        "provider": "nebius",
-                        "model_id": "live-candidate",
-                        "chat": True,
-                        "tools": True,
-                        "json_schema": True,
-                    }
-                ],
-            ),
+    def test_catalog_model_uses_live_catalog_candidates(self):
+        with mock.patch.object(
+            model_router,
+            "_live_catalog",
+            return_value=[
+                {
+                    "provider": "nebius",
+                    "model_id": "live-candidate",
+                    "chat": True,
+                    "tools": True,
+                    "json_schema": True,
+                }
+            ],
         ):
             self.assertEqual(model_router._catalog_model("nebius"), "live-candidate")
 

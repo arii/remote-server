@@ -18,6 +18,7 @@ from unittest import mock
 
 from backend.agents import deep_chat
 from backend.shared import ledger
+from backend.shared import model_registry
 from backend.shared import model_router
 from backend.shared.cli import repo_root
 
@@ -94,28 +95,34 @@ class MeteredTotals(unittest.TestCase):
                 "usage": {"input_tokens": 100000, "output_tokens": 50000},
             },
         ]
-        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as handle:
-            for entry in lines:
-                handle.write(json.dumps(entry) + "\n")
-            path = handle.name
-        try:
-            self.assertEqual(
-                runs.total_metered_spend(path),
-                {"spent": 0.05, "unknown": 0},
-            )
-        finally:
-            os.unlink(path)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "ledger.jsonl")
+            registry_path = os.path.join(tmp, "registry.sqlite3")
+            with mock.patch.dict(os.environ, {"MODEL_REGISTRY_DB": registry_path}):
+                model_registry.add_model("nebius", "Qwen/Qwen3-235B-A22B-Instruct-2507")
+                model_registry.set_price(
+                    "Qwen/Qwen3-235B-A22B-Instruct-2507", 0.20, 0.60
+                )
+                with open(path, "w", encoding="utf-8") as handle:
+                    for entry in lines:
+                        handle.write(json.dumps(entry) + "\n")
+                self.assertEqual(
+                    runs.total_metered_spend(path),
+                    {"spent": 0.05, "unknown": 0},
+                )
 
 
 class PrefixedOpenRouterUsageMissing(unittest.TestCase):
-    """#1960: prefixed free OpenRouter labels keep $0 when usage_missing is True."""
+    """Registry free/paid rows control labels when usage_missing is True."""
 
-    def _record(self, model, provider=None, extra_env=None):
+    def _record(self, model, provider=None, extra_env=None, registry_models=()):
         with tempfile.TemporaryDirectory() as tmp:
             ledger_path = os.path.join(tmp, "ledger.jsonl")
+            registry_path = os.path.join(tmp, "registry.sqlite3")
             env = {
                 "EVAL_LEDGER": ledger_path,
                 "DEEP_AGENT_STATE_DIR": tmp,
+                "MODEL_REGISTRY_DB": registry_path,
             }
             if extra_env:
                 env.update(extra_env)
@@ -124,6 +131,12 @@ class PrefixedOpenRouterUsageMissing(unittest.TestCase):
                 if not extra_env or "METERED_RATE_IN_PER_1M" not in extra_env:
                     os.environ.pop("METERED_RATE_IN_PER_1M", None)
                     os.environ.pop("METERED_RATE_OUT_PER_1M", None)
+                for registry_provider, identifier, free, rate in registry_models:
+                    model_registry.add_model(
+                        registry_provider, identifier, is_free=free
+                    )
+                    if rate is not None:
+                        model_registry.set_price(identifier, *rate)
                 entry = ledger.record(
                     "deep_chat.py",
                     model,
@@ -141,7 +154,9 @@ class PrefixedOpenRouterUsageMissing(unittest.TestCase):
         for provider in (None, "openrouter"):
             with self.subTest(provider=provider):
                 entry, spend = self._record(
-                    "openrouter:openrouter/free", provider=provider
+                    "openrouter:openrouter/free",
+                    provider=provider,
+                    registry_models=(("openrouter", "openrouter/free", True, None),),
                 )
                 self.assertEqual(entry["provider"], "openrouter")
                 self.assertEqual(entry["cost_usd"], 0.0)
@@ -149,7 +164,11 @@ class PrefixedOpenRouterUsageMissing(unittest.TestCase):
                 self.assertEqual(spend, {"spent": 0.0, "unknown": 0})
 
     def test_unprefixed_openrouter_free_router_with_provider_keeps_zero_cost(self):
-        entry, spend = self._record("openrouter/free", provider="openrouter")
+        entry, spend = self._record(
+            "openrouter/free",
+            provider="openrouter",
+            registry_models=(("openrouter", "openrouter/free", True, None),),
+        )
         self.assertEqual(entry["provider"], "openrouter")
         self.assertEqual(entry["cost_usd"], 0.0)
         self.assertTrue(entry["metered"])
@@ -159,6 +178,14 @@ class PrefixedOpenRouterUsageMissing(unittest.TestCase):
         entry, spend = self._record(
             "openrouter:meta-llama/llama-3.3-70b-instruct:free",
             provider="openrouter",
+            registry_models=(
+                (
+                    "openrouter",
+                    "meta-llama/llama-3.3-70b-instruct:free",
+                    True,
+                    None,
+                ),
+            ),
         )
         self.assertEqual(entry["provider"], "openrouter")
         self.assertEqual(entry["cost_usd"], 0.0)
@@ -171,7 +198,18 @@ class PrefixedOpenRouterUsageMissing(unittest.TestCase):
             ("zai-org/GLM-5.3-Flash", "nebius"),
         ):
             with self.subTest(model=model, provider=provider):
-                entry, spend = self._record(model, provider=provider)
+                entry, spend = self._record(
+                    model,
+                    provider=provider,
+                    registry_models=(
+                        (
+                            "nebius",
+                            "zai-org/GLM-5.3-Flash",
+                            False,
+                            (0.15, 0.50),
+                        ),
+                    ),
+                )
                 self.assertIsNone(entry["cost_usd"])
                 self.assertTrue(entry["metered"])
                 self.assertEqual(spend["unknown"], 1)
@@ -211,6 +249,7 @@ class SpendLimitPerPath(unittest.TestCase):
                 "NEBIUS_MODEL": "zai-org/GLM-5.3-Flash",
                 "OPENROUTER_API_KEY": "test-only-placeholder",
                 "OPENROUTER_MODEL": "openrouter/free",
+                "OPENROUTER_ALLOW_PAID": "1",
                 "NEBIUS_SPEND_CAP_USD": "2.00",
                 **env,
             }

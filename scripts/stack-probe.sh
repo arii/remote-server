@@ -36,9 +36,27 @@ report "$?" "td search-context returns hits (index non-empty)"
 curl -s -m 10 http://ollama:11434/api/tags 2>/dev/null | grep -q '"models"'
 report "$?" "ollama /api/tags lists models"
 
-curl -s -m 120 -X POST http://ollama:11434/api/generate \
-  -d '{"model":"qwen3:8b","prompt":"ok","stream":false}' 2>/dev/null | grep -q '"response"'
-report "$?" "ollama generate returns a response"
+python3 - <<'PY' 2>/dev/null
+import json
+import urllib.request
+
+from backend.shared.model_registry import pin_for
+
+model = pin_for("default")
+if not model:
+    raise RuntimeError("default model pin is missing from the model registry")
+request = urllib.request.Request(
+    "http://ollama:11434/api/generate",
+    data=json.dumps({"model": model, "prompt": "ok", "stream": False}).encode(),
+    headers={"Content-Type": "application/json"},
+    method="POST",
+)
+with urllib.request.urlopen(request, timeout=120) as response:
+    payload = json.load(response)
+if not isinstance(payload.get("response"), str):
+    raise RuntimeError("Ollama generate returned no response")
+PY
+report "$?" "ollama generate returns a response for the registry default"
 
 python3 -c "from backend.shared.model_router import resolve_llm; print(resolve_llm(prefer='nebius'))" >/dev/null 2>&1
 report "$?" "nebius fallback resolves via resolve_llm(prefer=nebius)"
