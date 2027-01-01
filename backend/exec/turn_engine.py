@@ -4,8 +4,9 @@ The rebuild audit (Blueprint art_OYSkk5K4, D4) found the chat runner
 and the one-shot agent runner duplicating the timeout/grace/kill
 constants — three copies that drifted. This module is the single
 source: env-resolvable turn timeouts sized for ~6 tok/s local decode,
-the kill-escalation ladder (SIGTERM → bounded grace → SIGKILL), the
-slow-turn heartbeat interval, and the one default model name.
+the kill-escalation ladder (SIGTERM → bounded grace → SIGKILL), and the
+slow-turn heartbeat interval. Model selection belongs to the registry-backed
+router.
 
 Stdlib-only (same contract as engine.py/context_budget.py): the
 deep-agent child imports it, and system python can too. The SSE
@@ -17,10 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-
-# The one default model name (D2): qwen3:8b. model_router surfaces it
-# through ASK_MODEL; no other module may define a competing default.
-DEFAULT_MODEL = "qwen3:8b"
 
 # Bounded wait after SIGTERM before SIGKILL, in seconds. Chat and
 # agent turns share one number: a half-dead child is a half-dead

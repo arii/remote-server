@@ -225,16 +225,16 @@ services:
       OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
       TWT_BASE_URL: http://twt/v1
       TWT_UDS: /run/twt/gateway.sock
+      MODEL_REGISTRY_DB: /var/lib/buttons/model_registry.sqlite3
       # Pi OpenAI provider key (#2025): burns the December grant. Present
       # in .env but never reached the running container until recreate.
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
-      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-openrouter/free}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-}
       OPENROUTER_ALLOW_PAID: ${OPENROUTER_ALLOW_PAID:-0}
       NEBIUS_API_KEY: ${NEBIUS_API_KEY:-}
-      # Default mirrors backend/shared/model_router.py DEFAULT_NEBIUS_MODEL;
-      # keep both in sync so sessions never stall on model choice.
-      NEBIUS_MODEL: ${NEBIUS_MODEL:-zai-org/GLM-5.3-Flash}
+      # Optional emergency override; unset uses the registry/live catalog.
+      NEBIUS_MODEL: ${NEBIUS_MODEL:-}
       NEBIUS_BASE_URL: ${NEBIUS_BASE_URL:-}
       NEBIUS_SPEND_CAP_USD: ${NEBIUS_SPEND_CAP_USD:-2.00}
       # Shared headed browser (Solution A): Selenium Grid base for agent
@@ -384,7 +384,7 @@ services:
       BUTTONS_BOUNDARY_DIRECT: terminal-operator,terminal-models,terminal-browsing
       # Model pins and prices live on the data volume, so an edit with
       # `python3 -m backend.shared.model_registry` survives a rebuild
-      # (#2008). Until the file exists, readers use the built-in seed.
+      # (#2008). Terminal and Buttons read this same authoritative DB.
       MODEL_REGISTRY_DB: /var/lib/buttons/model_registry.sqlite3
       BROWSER_PROFILE_DIR: /data/shared-browser/agent
       # GitHub webhook HMAC secret (see .env.example). Empty/unset =
@@ -403,13 +403,12 @@ services:
       GITHUB_TOKEN: ${BOOMTICK_GITHUB_TOKEN:-}
       GH_TOKEN: ${BOOMTICK_GITHUB_TOKEN:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
-      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-openrouter/free}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-}
       OPENROUTER_ALLOW_PAID: ${OPENROUTER_ALLOW_PAID:-0}
-      # Nebius fallback for the local-model router (mirrors terminal).
-      # Model default mirrors backend/shared/model_router.py; host env
-      # overrides both. Cap defaults to $2.00 (spend-gate default).
+      # Direct-provider diagnostics use the same registry as automatic routing.
+      # Host environment remains an emergency override. Cap defaults to $2.00.
       NEBIUS_API_KEY: ${NEBIUS_API_KEY:-}
-      NEBIUS_MODEL: ${NEBIUS_MODEL:-zai-org/GLM-5.3-Flash}
+      NEBIUS_MODEL: ${NEBIUS_MODEL:-}
       NEBIUS_BASE_URL: ${NEBIUS_BASE_URL:-}
       # Metered-spend cap for direct Nebius and OpenRouter calls (gate +
       # budget UI). TwT has its own daily budget, in twt.env.

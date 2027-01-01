@@ -33,7 +33,7 @@ Env contract:
   its own daily budget instead.
 
 Without a model override, hosted provider preferences are resolved from the
-TwT catalog. Ollama uses the local adapter's configured model.
+registry and TwT catalog. Ollama uses the registry's current default pin.
 """
 
 import json
@@ -52,24 +52,6 @@ from backend.shared import model_registry
 from backend.shared import pricing
 from backend.shared import runs
 from backend.shared.pricing import PROVIDERS
-
-try:
-    from backend.shared import model_registry
-except ImportError:
-    import importlib.util
-
-    _pyc_name = (
-        f"model_registry.cpython-{sys.version_info.major}{sys.version_info.minor}.pyc"
-    )
-    _pyc_path = os.path.join(os.path.dirname(__file__), "__pycache__", _pyc_name)
-    _spec = importlib.util.spec_from_file_location(
-        "backend.shared.model_registry", _pyc_path
-    )
-    if _spec is None or _spec.loader is None:
-        raise
-    model_registry = importlib.util.module_from_spec(_spec)
-    _spec.loader.exec_module(model_registry)
-    sys.modules[_spec.name] = model_registry
 
 logger = logging.getLogger(__name__)
 
@@ -212,12 +194,12 @@ class _BoundedHistory:
 
 
 def _default_ollama_model():
-    """The one default model name (D2): registry-backed with a
-    lazy fallback to backend/exec/turn_engine.py so the module stays
-    importable where the repo root is not on sys.path."""
-    from backend.exec.turn_engine import DEFAULT_MODEL
+    """Return the current default pin or fail when none is configured."""
 
-    return model_registry.pin_for("default") or DEFAULT_MODEL
+    model = model_registry.pin_for("default")
+    if not model:
+        raise RuntimeError("default model pin is missing from the model registry")
+    return model
 
 
 def _env(name, default=""):
@@ -346,9 +328,6 @@ def _live_catalog(provider, *, free_only=False):
 
 def _catalog_model(provider, *, free_only=False):
     candidates = _live_catalog(provider, free_only=free_only)
-    seeded = model_registry.best_model_for_provider(provider, free_only=free_only)
-    if seeded and any(row["model_id"] == seeded for row in candidates):
-        return seeded
     if not candidates:
         raise RuntimeError(f"No eligible {provider} model in the TwT catalog")
     return min(
@@ -386,10 +365,15 @@ def _twt_spec():
 
 
 def _validate_openrouter_model(model):
-    if (
-        not pricing.is_free_openrouter(f"openrouter:{model}")
-        and _env("OPENROUTER_ALLOW_PAID") != "1"
-    ):
+    if _env("OPENROUTER_ALLOW_PAID") == "1":
+        return
+    row = next(
+        (row for row in _live_catalog("openrouter") if row["model_id"] == model),
+        None,
+    )
+    if row is None:
+        raise RuntimeError("OpenRouter model is absent from the live TwT catalog")
+    if row.get("free") is not True:
         raise RuntimeError(
             "OpenRouter requires a free model unless OPENROUTER_ALLOW_PAID=1"
         )
@@ -431,8 +415,8 @@ def resolve_llm(prefer=None):
     ``requested``, ``served_by`` and ``substituted`` and a warning is logged.
 
     ``prefer`` selects a provider strictly. Default is TwT per-task routing
-    from the catalog; TwT owns the free-tier/paid waterfall. Ollama is
-    last-resort only with no gateway configured (or forced by
+    from the live catalog, without a local free-first or fixed provider order.
+    Ollama is last-resort only with no gateway configured (or forced by
     S5_LOCAL_ONLY=1 / prefer="ollama").
     OLLAMA_STRICT=1 disables the fallback on the default path too.
     """

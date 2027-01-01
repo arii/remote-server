@@ -3,7 +3,7 @@
 Usage: triage_fanout.py [--prefer=ollama|nebius|auto] [owner/repo ...]
 Defaults to arii/tech-dancer + arii/boomtick. Each scout is stateless:
 complete instructions go in its single task call. auto (the default)
-uses Nebius when keyed, else the local model.
+uses the router's current per-task route.
 """
 
 import json
@@ -19,17 +19,12 @@ from deepagents import create_deep_agent
 
 from backend.shared import cli
 from backend.shared import ledger
-from backend.shared import model_registry
 from backend.shared import model_router
 from backend.agents import observe
 from backend.agents import triage_common
 
 ChatOpenAI = None
 
-FANOUT_MODEL_PIN = model_registry.pin_for("triage") or "nvidia/Nemotron-3_5-Lightning"
-# Blank-tolerant: a set-but-empty NEBIUS_MODEL falls back to the pin
-# instead of sending model='' to the provider (#620).
-MODEL_ID = model_router._env("NEBIUS_MODEL", FANOUT_MODEL_PIN)
 DEFAULT_REPOS = ["arii/tech-dancer", "arii/boomtick"]
 
 
@@ -185,10 +180,8 @@ def extract_prefer(argv):
         if isinstance(arg, str) and arg.startswith("--prefer="):
             value = arg.split("=", 1)[1].strip().lower()
             if value not in (*model_router.PROVIDERS, "auto"):
-                raise ValueError(
-                    f"bad --prefer={value!r}: want 'ollama', 'openrouter', 'nebius', "
-                    "or 'auto'"
-                )
+                choices = ", ".join((*model_router.PROVIDERS, "auto"))
+                raise ValueError(f"bad --prefer={value!r}: want {choices}")
             return value
     return "auto"
 
@@ -241,8 +234,6 @@ def main() -> int:
     if model_router.local_only():
         prefer = "ollama"
     elif prefer_opt == "auto":
-        # Do not default to paid Nebius; use None so resolve_llm routes
-        # through local Ollama first, then TwT free-tier waterfall (#1481).
         prefer = None
     else:
         prefer = prefer_opt
@@ -271,9 +262,6 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
-    if provider == "nebius":
-        model_id = model_router._env("NEBIUS_MODEL", FANOUT_MODEL_PIN)
-        spec = dict(spec, model=model_id)
     if provider == "ollama" and keyless_auto:
         print(
             "fanout: no Nebius key — triage on local model (weaker)",

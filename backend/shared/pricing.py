@@ -1,17 +1,10 @@
 """Per-turn cost quotes over ledger usage (issue #398). Stdlib-only.
 
 quote(model, usage) -> (cost_usd | None, metered): ollama:* is local.
-OpenRouter free variants and openrouter/free quote zero as remote usage.
-Paid OpenRouter models require METERED_RATE_* overrides; the card below
-prices Nebius models. Unrated remote usage has cost None and fails the
-shared spend gate closed.
-
-Rates are $/1M tokens (input, output), re-verified 2026-11-06
-against the live Token Factory catalog
-(GET /v1/models?verbose=true, per-model pricing.prompt /
-pricing.completion per token x 1M). The catalog moves:
-METERED_RATE_IN_PER_1M / METERED_RATE_OUT_PER_1M override the
-rate for models missing from the card without a code push.
+Model free/paid flags and rates come from the configured registry. The
+METERED_RATE_* environment pair is an emergency override for models
+without a registry price row. Unrated remote usage has cost None and fails
+the shared spend gate closed. Rates are $/1M tokens (input, output).
 Never raises.
 """
 
@@ -19,30 +12,15 @@ import os
 
 from backend.shared import model_registry
 
-# Model-id substring -> ($/1M in, $/1M out). Longest match wins so
-# GLM-5.3-Flash never falls into the full-size GLM-5 bucket; Nebius
-# deprecated the GLM-5 family, so only the exact 5.3-Flash entry stays.
-RATE_CARD = {
-    "zai-org/GLM-5.3-Flash": (0.15, 0.50),
-    "Qwen/Qwen3-235B-A22B-Instruct-2507": (0.20, 0.60),
-    "Qwen/Qwen3-30B-A3B-Instruct-2507": (0.10, 0.30),
-    # Nemotron rates verified 2026-11-06 against the live Token
-    # Factory catalog (per-token pricing.prompt/completion x 1M).
-    # Missing these fail-closed the whole Nebius fallback on one
-    # unrated vision row (Nemotron-3_5-Lightning).
-    "nvidia/Nemotron-3_5-Lightning": (0.06, 0.24),
-    "nvidia/Nemotron-3.5-Super-VL": (0.30, 0.90),
-}
-
 FREE_PREFIX = "ollama:"
 PROVIDERS = ("ollama", "openrouter", "nebius", "twt")
 
 
-def is_free_openrouter(model):
-    if not isinstance(model, str) or not model.startswith("openrouter:"):
-        return False
-    identifier = model[len("openrouter:") :]
-    return identifier == "openrouter/free" or identifier.endswith(":free")
+def _model_identifier(model):
+    prefix, separator, identifier = model.partition(":")
+    if separator and prefix in PROVIDERS:
+        return identifier
+    return model
 
 
 # Sorry-sentinel model labels: the harness records these when no
@@ -96,7 +74,7 @@ def spend_cap():
 
 
 def _env_rates():
-    """Override rate for uncarded models, or None. Never raises."""
+    """Override rate for models without a registry price, or None."""
     try:
         raw_in = os.environ.get("METERED_RATE_IN_PER_1M")
         raw_out = os.environ.get("METERED_RATE_OUT_PER_1M")
@@ -105,14 +83,6 @@ def _env_rates():
         return (float(raw_in), float(raw_out))
     except (TypeError, ValueError):
         return None
-
-
-def _card_rate(model):
-    best = None
-    for key, rate in RATE_CARD.items():
-        if key in model and (best is None or len(key) > len(best[0])):
-            best = (key, rate)
-    return best[1] if best else None
 
 
 def _tokens(usage):
@@ -130,34 +100,33 @@ def _tokens(usage):
 
 
 def rate_for(model):
-    """(in, out) $/1M card rate for a metered model, else None.
+    """(in, out) $/1M registry rate for a metered model, else None.
 
-    DB rows win first; the hardcoded card and env override remain the
-    fallback so the tree still works before the registry is seeded.
-    Free (ollama:) models and unrated models yield None — the caller
-    shows 'free' or a bare 'metered' tag instead of an invented
-    number. Never raises."""
+    Registry free/paid flags and current price rows are authoritative. The
+    environment pair prices only models without a registry price row. Local
+    and TwT route labels have no direct rate here; unrated models yield None
+    so the caller fails the spend gate closed. Never raises.
+    """
     try:
         if not isinstance(model, str) or not model:
             return None
-        if model.startswith(FREE_PREFIX):
+        if model.startswith(FREE_PREFIX) or model.startswith("twt:"):
             return None
-        row = model_registry.pricing_row(model)
+        identifier = _model_identifier(model)
+        prefix = model.partition(":")[0]
+        registry_row = model_registry.model_row(identifier)
+        if (
+            prefix in PROVIDERS
+            and registry_row is not None
+            and registry_row["is_free"] == 1
+        ):
+            return (0.0, 0.0)
+        row = model_registry.pricing_row(identifier)
         if row is not None:
             return (float(row["prompt_per_1m"]), float(row["completion_per_1m"]))
-        return _model_rate(model)
+        return _env_rates()
     except Exception:
         return None
-
-
-def _model_rate(model):
-    if model.startswith("twt:"):
-        return None
-    if is_free_openrouter(model):
-        return (0.0, 0.0)
-    if model.startswith("openrouter:"):
-        return _env_rates()
-    return _card_rate(model) or _env_rates()
 
 
 def _is_sorry_zero(model, usage):
@@ -199,7 +168,7 @@ def quote(model, usage, provider=None):
         model = model_label(model, provider)
         if model.startswith(FREE_PREFIX):
             return 0.0, False
-        rate = _model_rate(model)
+        rate = rate_for(model)
         if rate is None:
             return None, True
         n_in, n_out = _tokens(usage)

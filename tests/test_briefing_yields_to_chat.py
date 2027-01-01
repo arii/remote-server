@@ -53,7 +53,14 @@ class BriefingYieldsToChat(unittest.TestCase):
         threading.Thread(target=self.model.serve_forever, daemon=True).start()
         url = f"http://127.0.0.1:{self.model.server_port}"
         self.enterContext(
-            mock.patch.dict(os.environ, {"OLLAMA_URL": url, "BRIEFING_NARRATOR": ""})
+            mock.patch.dict(
+                os.environ,
+                {
+                    "OLLAMA_URL": url,
+                    "BRIEFING_NARRATOR": "",
+                    "ASK_MODEL": "test-local-model",
+                },
+            )
         )
         self.enterContext(mock.patch.object(local_model, "_chats", []))
 

@@ -197,11 +197,15 @@ is how local runs stay separate from live-deployment checks.
 
 ## Model registry
 
-Model pins (which model a task such as `triage` or `briefing` uses) and
-prices come from `backend/shared/model_registry.py`. It reads a SQLite
-file on the state volume, `/var/lib/buttons/model_registry.sqlite3`, and
-uses its built-in seed until that file exists. Edit it from the Buttons
-container:
+Model pins (which model a task such as `triage` or `briefing` uses), provider
+metadata, route policies, and prices come from `backend/shared/model_registry.py`.
+Terminal and Buttons read the same SQLite file on the state volume,
+`/var/lib/buttons/model_registry.sqlite3`. There is no built-in model or price
+fallback: a missing database or required pin fails explicitly, and Briefing
+logs the error and omits only its optional narrative. Before deploying the
+strict reader, verify that the existing volume contains every required pin,
+price, and direct-provider free/paid row; missing rows fail closed. Edit the
+registry from the Buttons container:
 
 ```sh
 docker compose exec buttons python3 -m backend.shared.model_registry show
@@ -211,9 +215,12 @@ docker compose exec buttons python3 -m backend.shared.model_registry price <mode
 ```
 
 A pin adds a row to the history and never overwrites one. To undo a pin,
-pin the earlier model again with a new reason. A new chat turn reads the
-registry afresh. Pins that Buttons reads once at start (`briefing`,
-`triage`) apply after `docker compose up -d buttons`.
+pin the earlier model again with a new reason. Chat, triage, and Briefing
+read the current row for each new resolution, so a pin change does not require
+a restart. On a new volume, `add-model` creates the empty schema; add the
+models and prices before setting their pins. Hosted TwT routes continue to
+select per task from their live catalog; the registry does not impose a
+free-first or fixed provider order.
 
 ## Deploy
 
